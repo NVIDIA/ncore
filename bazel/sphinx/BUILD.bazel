@@ -30,6 +30,7 @@ py_binary(
         requirement("packaging"),  # docs/conf.py: normalized version of the documented release
         requirement("sphinx_copybutton"),
         "@ncore_repo//ncore/data:pylib",
+        "@ncore_repo//ncore/data/decoders:pylib",
         "@ncore_repo//ncore/data/stores:pylib",
         "@ncore_repo//ncore/data/v4:pylib",
         "@ncore_repo//ncore/data_converter:pylib",

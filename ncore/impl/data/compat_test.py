@@ -46,7 +46,14 @@ ASYNC_PROTOCOLS: Dict[Type[Any], Type[Any]] = {
 # Synchronous methods reading data from storage, which have asynchronous ``*_async`` variants
 SYNC_READS: Dict[Type[Any], List[str]] = {
     compat.SensorProtocol: ["get_frame_generic_data"],
-    compat.CameraSensorProtocol: ["get_frame_data", "get_mask_images"],
+    compat.CameraSensorProtocol: [
+        "get_frame_data",
+        "get_mask_images",
+        "get_frame_image",
+        "get_frame_image_array",
+        "get_frame_images",
+        "get_frame_image_arrays",
+    ],
     compat.CameraSensorProtocol.EncodedImageDataHandleProtocol: ["get_data"],
     compat.RayBundleSensorProtocol: [
         "get_frame_ray_bundle_direction",

@@ -12,6 +12,7 @@
 
    data.v4
    data.stores
+   data.decoders
 
 JSON Types
 ----------
