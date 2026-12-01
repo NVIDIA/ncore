@@ -37,6 +37,7 @@ from upath import UPath
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.common.util import unpack_optional
 from ncore.impl.data import nodes, stores
+from ncore.impl.data.frame_codecs.image import ImageEncoding
 from ncore.impl.data.itar import IndexedTarArchive
 from ncore.impl.data.json_types import JsonDocument
 from ncore.impl.data.nodes import BloscCompression
@@ -4281,6 +4282,26 @@ class TestCameraImageFormat(unittest.TestCase):
 
         self.assertEqual(camera_reader.image_format, "png")
         self.assertEqual(camera_reader.frames_count, 2)
+
+    def test_camera_image_formats_are_normalized(self) -> None:
+        """Image formats are stored with their canonical names (aliases / case of well-known formats, e.g., of file
+        extensions, are the same format)"""
+        self.camera_writer.store_frame(self._png(), "PNG", np.array([0, 1], dtype=np.uint64), {}, {})
+        self.camera_writer.store_frame(
+            self._png(), ImageEncoding.Codec.PNG, np.array([1_000, 1_001], dtype=np.uint64), {}, {}
+        )
+        camera_reader = SequenceComponentGroupsReader(self.writer.finalize()).open_component_readers(
+            CameraSensorComponent.Reader
+        )["camera"]
+        self.assertEqual(camera_reader.image_format, "png")
+        self.assertEqual(camera_reader.image_encoding, ImageEncoding(ImageEncoding.Codec.PNG))
+        self.assertEqual(camera_reader.get_frame_data(1).get_encoded_image_format(), "png")
+        self.assertEqual(camera_reader.get_frame_image(1001).size, (6, 4))
+
+    def test_camera_image_formats_are_supported_codecs(self) -> None:
+        """Writers reject image formats not supported by NCore (supporting further codecs is an update of NCore)"""
+        with self.assertRaisesRegex(ValueError, "Unsupported image format 'custom-format'"):
+            self._store("custom-format", 0)
 
     def test_camera_image_format_legacy_component(self) -> None:
         """Components written without the component-level image format (ncore <= 20.0) read back without it"""

@@ -31,6 +31,7 @@ from ncore.impl.data import compat
 ASYNC_PROTOCOLS: Dict[Type[Any], Type[Any]] = {
     compat.AsyncSequenceLoaderProtocol: compat.SequenceLoaderProtocol,
     compat.AsyncSensorProtocol: compat.SensorProtocol,
+    compat.AsyncCameraSensorFramesProtocol: compat.CameraSensorFramesProtocol,
     compat.AsyncCameraSensorProtocol: compat.CameraSensorProtocol,
     compat.AsyncCameraSensorProtocol.EncodedImageDataHandleProtocol: (
         compat.CameraSensorProtocol.EncodedImageDataHandleProtocol
@@ -46,7 +47,21 @@ ASYNC_PROTOCOLS: Dict[Type[Any], Type[Any]] = {
 # Synchronous methods reading data from storage, which have asynchronous ``*_async`` variants
 SYNC_READS: Dict[Type[Any], List[str]] = {
     compat.SensorProtocol: ["get_frame_generic_data"],
-    compat.CameraSensorProtocol: ["get_frame_data", "get_mask_images"],
+    compat.CameraSensorFramesProtocol: [
+        "get_mask_images",
+        "get_frame_image",
+        "get_frame_image_array",
+        "get_frame_images",
+        "get_frame_image_arrays",
+    ],
+    compat.CameraSensorProtocol: [
+        "get_frame_data",
+        "get_mask_images",
+        "get_frame_image",
+        "get_frame_image_array",
+        "get_frame_images",
+        "get_frame_image_arrays",
+    ],
     compat.CameraSensorProtocol.EncodedImageDataHandleProtocol: ["get_data"],
     compat.RayBundleSensorProtocol: [
         "get_frame_ray_bundle_direction",
@@ -104,7 +119,9 @@ class TestAsyncCompatProtocols(unittest.TestCase):
 
     def test_every_sync_read_has_an_async_variant(self) -> None:
         for sync_protocol, methods in SYNC_READS.items():
-            async_protocols = [a for a in ASYNC_PROTOCOLS if sync_protocol in a.__mro__]
+            # (the asynchronous protocols of the protocol, not of protocols extending it: e.g., image camera reads add a
+            # decoder parameter to the reads of the camera frames protocol)
+            async_protocols = [a for a, s in ASYNC_PROTOCOLS.items() if s is sync_protocol]
             self.assertTrue(async_protocols, sync_protocol.__qualname__)
             for async_protocol in async_protocols:
                 for method in methods:
@@ -146,6 +163,24 @@ class TestAsyncCompatProtocols(unittest.TestCase):
                         referenced & sync_protocol_names,
                         "returns a synchronous protocol type, narrow it to the asynchronous protocol",
                     )
+
+
+class TestCameraSensorFramesProtocol(unittest.TestCase):
+    """The frames protocol is the common API of all camera sensor types"""
+
+    def test_camera_protocols_are_frames_protocols(self) -> None:
+        self.assertIn(compat.CameraSensorFramesProtocol, compat.CameraSensorProtocol.__mro__)
+        self.assertIn(compat.AsyncCameraSensorFramesProtocol, compat.AsyncCameraSensorProtocol.__mro__)
+
+    def test_reduced_api(self) -> None:
+        """The frames protocol has no encoded frame access and no decoder choice (decoders are camera type specific)"""
+        members = _protocol_members(compat.AsyncCameraSensorFramesProtocol)
+        for name in ("get_frame_handle", "get_frame_data", "get_frame_data_async"):
+            self.assertNotIn(name, members)
+        for name in ("get_frame_image", "get_frame_image_arrays", "get_frame_images_async"):
+            self.assertNotIn(
+                "decoder", inspect.signature(getattr(compat.AsyncCameraSensorFramesProtocol, name)).parameters
+            )
 
 
 if __name__ == "__main__":

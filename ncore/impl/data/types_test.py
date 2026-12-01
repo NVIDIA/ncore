@@ -31,7 +31,8 @@ import PIL.Image as PILImage
 from typing_extensions import Self
 
 from ncore.impl.common.transformations import PoseGraphInterpolator
-from ncore.impl.data import util
+from ncore.impl.data import types, util
+from ncore.impl.data.frame_codecs.image import EncodedImageData
 from ncore.impl.data.types import (
     _CAMERA_MODEL_PARAMETERS_BY_TYPE,
     _EXTERNAL_DISTORTION_PARAMETERS_BY_TYPE,
@@ -39,7 +40,6 @@ from ncore.impl.data.types import (
     EXTERNAL_DISTORTION_TYPE_KEY,
     CameraLabelDescriptor,
     CameraModelParameters,
-    EncodedImageData,
     ExternalDistortionParameters,
     FThetaCameraModelParameters,
     IdealPinholeCameraModelParameters,
@@ -376,6 +376,12 @@ def _encode_png(arr: np.ndarray) -> bytes:
 
 class TestEncodedImageData(unittest.TestCase):
     """Tests for EncodedImageData decode."""
+
+    def test_deprecated_alias(self) -> None:
+        """EncodedImageData moved to the codecs, its earlier name is a deprecated alias"""
+        with self.assertWarnsRegex(DeprecationWarning, "ncore.data.frame_codecs.EncodedImageData"):
+            alias = getattr(types, "EncodedImageData")
+        self.assertIs(alias, EncodedImageData)
 
     @staticmethod
     def _sample_png() -> bytes:

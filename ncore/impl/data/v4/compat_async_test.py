@@ -46,9 +46,9 @@ from ncore.impl.data.compat import (
     AsyncSequenceLoaderProtocol,
     RayBundleSensorProtocol,
 )
+from ncore.impl.data.frame_codecs.image import EncodedImageData
 from ncore.impl.data.types import (
     CameraLabelDescriptor,
-    EncodedImageData,
     FrameTimepoint,
     LabelEncoding,
     LabelSchema,

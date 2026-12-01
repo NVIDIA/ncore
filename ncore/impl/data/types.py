@@ -16,7 +16,6 @@
 from __future__ import annotations
 
 import dataclasses
-import io
 import math
 import sys
 
@@ -33,6 +32,7 @@ from typing import (
     Literal,
     Mapping,
     Optional,
+    Protocol,
     Tuple,
     Type,
     TypedDict,
@@ -43,14 +43,18 @@ from typing import (
 
 import dataclasses_json
 import numpy as np
-import PIL.Image as PILImage
 
 from dataclasses_json.core import Json
 from numpy.polynomial import polynomial as np_polynomial
+from typing_extensions import runtime_checkable
 
 
 if TYPE_CHECKING:
     import numpy.typing as npt
+
+    # (deprecated alias of ncore.impl.data.frame_codecs.image.EncodedImageData, see __getattr__: visible to type
+    # checkers, imported on use at runtime)
+    from ncore.impl.data.frame_codecs.image import EncodedImageData as EncodedImageData  # ty: ignore[import-not-found]
 
 from ncore.impl.common.transformations import PoseGraphInterpolator, transform_bbox, transform_point_cloud
 from ncore.impl.data import util
@@ -1934,35 +1938,42 @@ class PointCloud:
         )
 
 
-class EncodedImageData:
-    """Represents encoded image data of a specific format in memory"""
+@dataclass(frozen=True)
+class Device:
+    """A device processing data, e.g., the device a decoder decodes on, and returns its decoded data in the memory of"""
 
-    def __init__(self, encoded_image_data: bytes, encoded_image_format: str) -> None:
-        self._encoded_image_data = encoded_image_data
-        self._encoded_image_format = encoded_image_format
-        self._decoded_image: Optional[PILImage.Image] = None
+    kind: Literal["cpu", "cuda"]
+    #: Index of the device of its kind (e.g., of the GPU)
+    index: int = 0
 
-    def get_encoded_image_data(self) -> bytes:
-        """Returns encoded image data"""
-        return self._encoded_image_data
+    @property
+    def is_cpu(self) -> bool:
+        return self.kind == "cpu"
 
-    def get_encoded_image_format(self) -> str:
-        """Returns encoded image format"""
-        return self._encoded_image_format
+    def __str__(self) -> str:
+        return "cpu" if self.is_cpu else f"{self.kind}:{self.index}"
 
-    def get_decoded_image(self) -> PILImage.Image:
-        """Returns decoded image from image data.
 
-        The result is memoized per instance. (Using ``functools.lru_cache`` on a
-        method is avoided here: it keys the cache on ``self`` and keeps a global,
-        process-wide strong reference to the instance, which both leaks memory and
-        survives ``fork()`` into DataLoader workers in whatever state it held.)
-        """
-        if self._decoded_image is None:
-            self._decoded_image = PILImage.open(
-                io.BytesIO(self.get_encoded_image_data()), formats=[self.get_encoded_image_format()]
-            )
-        return self._decoded_image
+#: The CPU device
+CPU_DEVICE = Device("cpu")
+
+
+@runtime_checkable
+class DLPackArray(Protocol):
+    """A reference to an array (of any shape and dtype) in the memory of a device, implementing the DLPack protocol
+    (https://dmlc.github.io/dlpack/latest/python_spec.html): e.g., a numpy array, or a torch tensor in GPU memory.
+    DLPack arrays are consumed without copies via ``numpy.from_dlpack()`` / ``torch.from_dlpack()``, so that no array
+    library beyond numpy is required."""
+
+    # (the signatures of array libraries differ in their optional arguments, e.g., `stream` / `max_version`)
+    def __dlpack__(self, *args: Any, **kwargs: Any) -> object:
+        """Exports the array as DLPack capsule"""
+        ...
+
+    def __dlpack_device__(self) -> Tuple[int, int]:
+        """The DLPack device type (the ``DLDeviceType`` enum of the DLPack specification, e.g., 1: CPU, 2: CUDA) and
+        the index of the device of the array, as defined by the DLPack protocol for all devices"""
+        ...
 
 
 class LabelTypeDict(TypedDict):
@@ -2059,3 +2070,23 @@ class CameraLabelDescriptor(dataclasses_json.DataClassJsonMixin):
             raise ValueError(f"label_schema must be a LabelSchema, got {type(self.label_schema).__name__}")
         if not isinstance(self.label_source, LabelSource):
             raise ValueError(f"label_source must be a LabelSource, got {type(self.label_source).__name__}")
+
+
+def __getattr__(name: str) -> object:
+    if name == "EncodedImageData":
+        # (deprecated alias of ncore.impl.data.frame_codecs.image.EncodedImageData, imported on use: the codecs depend
+        # on this module)
+        import importlib
+        import warnings
+
+        warnings.warn(
+            "ncore.impl.data.types.EncodedImageData is deprecated, use ncore.data.frame_codecs.EncodedImageData",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        # (warns once: later lookups find the alias in the module, e.g., lookups per frame of earlier readers)
+        alias = globals()["EncodedImageData"] = importlib.import_module(
+            "ncore.impl.data.frame_codecs.image"
+        ).EncodedImageData
+        return alias
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
