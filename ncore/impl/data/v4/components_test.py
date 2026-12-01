@@ -4065,3 +4065,68 @@ class TestReaderOpenConsolidated(unittest.TestCase):
             self.assertEqual(opened_consolidated, ["auto"] * 4)
             for reader in readers:
                 self.assertEqual(sorted(reader.open_component_readers(PosesComponent.Reader)), ["a", "b"])
+
+
+@parameterized_class(("store_type", "zarr_format"), STORE_TYPES_AND_ZARR_FORMATS)
+class TestCameraImageFormat(unittest.TestCase):
+    """The image format of the frames of a camera sensor component is constant, and stored at component level"""
+
+    store_type: Literal["itar", "directory"]
+    zarr_format: nodes.ZarrFormat
+
+    def setUp(self):
+        _require_zarr_format(self, self.zarr_format)
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.writer = SequenceComponentGroupsWriter(
+            output_dir_path=UPath(self._tmp.name),
+            store_base_name="seq",
+            sequence_id="seq",
+            sequence_timestamp_interval_us=HalfClosedInterval(0, 10_001),
+            generic_meta_data={},
+            store_type=self.store_type,
+            zarr_format=self.zarr_format,
+        )
+        self.camera_writer = self.writer.register_component_writer(CameraSensorComponent.Writer, "camera", "cameras")
+
+    @staticmethod
+    def _png() -> bytes:
+        with io.BytesIO() as buffer:
+            PILImage.fromarray(np.zeros((4, 6, 3), dtype=np.uint8)).save(buffer, format="png")
+            return buffer.getvalue()
+
+    def _store(self, image_format: str, index: int) -> None:
+        self.camera_writer.store_frame(
+            self._png(), image_format, np.array([index * 1_000, index * 1_000 + 1], dtype=np.uint64), {}, {}
+        )
+
+    def test_camera_image_format_is_constant(self) -> None:
+        self._store("png", 0)
+        with self.assertRaisesRegex(ValueError, "image format"):
+            self._store("jpeg", 1)
+
+        self._store("png", 1)
+        camera_reader = SequenceComponentGroupsReader(self.writer.finalize()).open_component_readers(
+            CameraSensorComponent.Reader
+        )["camera"]
+
+        self.assertEqual(camera_reader.image_format, "png")
+        self.assertEqual(camera_reader.frames_count, 2)
+
+    def test_camera_image_format_legacy_component(self) -> None:
+        """Components written without the component-level image format (ncore <= 20.0) read back without it"""
+        self._store("png", 0)
+        frames_group = self.camera_writer._frames_group
+        finalize_frames_group_attrs = frames_group.update_attrs
+
+        def without_image_format(attributes: Any) -> None:
+            finalize_frames_group_attrs({key: value for key, value in attributes.items() if key != "image_format"})
+
+        with mock.patch.object(frames_group, "update_attrs", side_effect=without_image_format):
+            paths = self.writer.finalize()
+        camera_reader = SequenceComponentGroupsReader(paths).open_component_readers(CameraSensorComponent.Reader)[
+            "camera"
+        ]
+
+        self.assertIsNone(camera_reader.image_format)
+        self.assertEqual(camera_reader.get_frame_image(1).size, (6, 4))
