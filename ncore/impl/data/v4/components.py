@@ -1675,6 +1675,18 @@ class CameraSensorComponent:
             """Returns the version of the current camera sensor component"""
             return "v1"
 
+        def __init__(self, component_group: nodes.Group, sequence_timestamp_interval_us: HalfClosedInterval) -> None:
+            super().__init__(component_group, sequence_timestamp_interval_us)
+
+            # The image format of all frames (constant per component, set by the first frame)
+            self._image_format: Optional[str] = None
+
+        def finalize(self) -> None:
+            super().finalize()
+
+            if self._image_format is not None:
+                self._frames_group.update_attrs({"image_format": self._image_format})
+
         def store_frame(
             self,
             # image data
@@ -1686,6 +1698,15 @@ class CameraSensorComponent:
             generic_data: Dict[str, npt.NDArray[Any]],
             generic_meta_data: JsonDocumentLike,
         ) -> "Self":
+            # All frames of a camera share their image format
+            if self._image_format is None:
+                self._image_format = image_format
+            elif image_format != self._image_format:
+                raise ValueError(
+                    f"All frames of a camera must share their image format, got image format {image_format!r} for a "
+                    f"camera with frames of image format {self._image_format!r}"
+                )
+
             # Initialize frame
             frame_group = self._store_base_frame(frame_timestamps_us, generic_data, generic_meta_data)
 
@@ -1706,6 +1727,13 @@ class CameraSensorComponent:
         def supports_component_version(version: str) -> bool:
             """Returns true if the component version is supported by the reader"""
             return version == "v1"
+
+        @property
+        def image_format(self) -> Optional[str]:
+            """The image format shared by all frames of the camera (None for components written by ncore <= 20.0,
+            which only store the format per frame, and for cameras without frames)"""
+            frames_attrs = self._group.group("frames").attrs
+            return cast(str, frames_attrs["image_format"]) if "image_format" in frames_attrs else None
 
         class EncodedImageDataHandle:
             """References encoded image data without loading it"""
