@@ -12,6 +12,7 @@
 
    data.v4
    data.stores
+   data.frame_codecs
 
 JSON Types
 ----------

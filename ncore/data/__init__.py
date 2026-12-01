@@ -13,10 +13,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Package exposing methods related to NCore's basic data types and abstract APIs"""
+"""Package exposing methods related to NCore's basic data types and abstract APIs
+
+``EncodedImageData`` is a deprecated alias of :class:`ncore.data.frame_codecs.EncodedImageData` (it moved to the
+codecs of camera frames).
+"""
+
+from typing import TYPE_CHECKING
 
 from ncore.impl.data.compat import (
     AsyncCameraLabelsProtocol,
+    AsyncCameraSensorFramesProtocol,
     AsyncCameraSensorProtocol,
     AsyncLidarSensorProtocol,
     AsyncPointCloudsSourceProtocol,
@@ -26,6 +33,7 @@ from ncore.impl.data.compat import (
     AsyncSensorProtocol,
     AsyncSequenceLoaderProtocol,
     CameraLabelsProtocol,
+    CameraSensorFramesProtocol,
     CameraSensorProtocol,
     EncodedImageHandle,
     LidarSensorProtocol,
@@ -38,6 +46,7 @@ from ncore.impl.data.compat import (
 )
 from ncore.impl.data.json_types import Json, JsonDocument, JsonDocumentLike, JsonLike
 from ncore.impl.data.types import (
+    CPU_DEVICE,
     BBox3,
     BivariateWindshieldModelParameters,
     CameraLabelDescriptor,
@@ -46,7 +55,8 @@ from ncore.impl.data.types import (
     ConcreteExternalDistortionParametersUnion,
     ConcreteLidarModelParametersUnion,
     CuboidTrackObservation,
-    EncodedImageData,
+    Device,
+    DLPackArray,
     ExternalDistortionParameters,
     FrameTimepoint,
     FThetaCameraModelParameters,
@@ -75,6 +85,11 @@ from ncore.impl.data.types import (
 from ncore.impl.data.util import FOV
 
 
+if TYPE_CHECKING:
+    # (deprecated alias of ncore.data.frame_codecs.EncodedImageData, see __getattr__)
+    from ncore.impl.data.frame_codecs.image import EncodedImageData as EncodedImageData
+
+
 __all__ = [
     # regular data types
     "LabelSource",
@@ -93,7 +108,6 @@ __all__ = [
     "ParaxialPinholeGeometry",
     "SpinningLidarModelParameters",
     "StructuredSpinningLidarModelParameters",
-    "EncodedImageData",
     "EncodedImageHandle",
     "CameraModelParameters",
     "ConcreteCameraModelParametersUnion",
@@ -112,6 +126,10 @@ __all__ = [
     "LabelSchema",
     "CameraLabelDescriptor",
     "FOV",
+    # devices and arrays on devices (e.g., of decoded camera frames)
+    "Device",
+    "CPU_DEVICE",
+    "DLPackArray",
     # JSON values of attributes / meta data (as read, and accepted for writing)
     "Json",
     "JsonDocument",
@@ -120,6 +138,7 @@ __all__ = [
     # compat protocols
     "SequenceLoaderProtocol",
     "SensorProtocol",
+    "CameraSensorFramesProtocol",
     "CameraSensorProtocol",
     "LidarSensorProtocol",
     "RadarSensorProtocol",
@@ -130,6 +149,7 @@ __all__ = [
     # asynchronous compat protocols
     "AsyncSequenceLoaderProtocol",
     "AsyncSensorProtocol",
+    "AsyncCameraSensorFramesProtocol",
     "AsyncCameraSensorProtocol",
     "AsyncRayBundleSensorProtocol",
     "AsyncLidarSensorProtocol",
@@ -138,3 +158,20 @@ __all__ = [
     "AsyncRayBundleSensorPointCloudsSourceAdapter",
     "AsyncCameraLabelsProtocol",
 ]
+
+
+def __getattr__(name: str) -> object:
+    if name == "EncodedImageData":
+        import warnings
+
+        from ncore.impl.data.frame_codecs.image import EncodedImageData
+
+        warnings.warn(
+            "ncore.data.EncodedImageData is deprecated, use ncore.data.frame_codecs.EncodedImageData",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        # (warns once: later lookups find the alias in the package)
+        globals()["EncodedImageData"] = EncodedImageData
+        return EncodedImageData
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

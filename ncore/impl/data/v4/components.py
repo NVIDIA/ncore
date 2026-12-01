@@ -55,6 +55,7 @@ from ncore.impl.common.async_util import run_in_thread
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.common.util import MD5Hasher, unpack_optional
 from ncore.impl.data import nodes, stores, types, util
+from ncore.impl.data.frame_codecs.image import EncodedImageData, ImageEncoding
 from ncore.impl.data.itar import DEFAULT_INDEX_TAIL_READ_SIZE, IndexTailRetention, check_index_tail_retention
 from ncore.impl.data.json_types import JsonDocument, JsonDocumentLike, to_json_document
 from ncore.impl.data.types import PointCloud
@@ -1689,9 +1690,10 @@ class CameraSensorComponent:
 
         def store_frame(
             self,
-            # image data
+            # image data, and its image format (an image encoding / codec, or its name, stored as its codec value, see
+            # ImageEncoding.parse: e.g., "jpg" / "JPEG" are stored as "jpeg"; unsupported formats raise ValueError)
             image_binary_data: bytes,
-            image_format: str,
+            image_format: Union[str, ImageEncoding.Codec, ImageEncoding],
             # start-of-frame / end-of-frame timestamps
             frame_timestamps_us: npt.NDArray[np.uint64],
             # generic per-frame data (key-value pairs, *not* dimension / dtype validated) and meta-data
@@ -1699,6 +1701,9 @@ class CameraSensorComponent:
             generic_meta_data: JsonDocumentLike,
         ) -> "Self":
             # All frames of a camera share their image format
+            image_format = (
+                image_format if isinstance(image_format, ImageEncoding) else ImageEncoding.parse(image_format)
+            ).codec.value
             if self._image_format is None:
                 self._image_format = image_format
             elif image_format != self._image_format:
@@ -1735,19 +1740,26 @@ class CameraSensorComponent:
             frames_attrs = self._group.group("frames").attrs
             return cast(str, frames_attrs["image_format"]) if "image_format" in frames_attrs else None
 
+        @property
+        def image_encoding(self) -> Optional[ImageEncoding]:
+            """The encoding of the images of the camera (see :attr:`image_format`; raises ValueError for image formats
+            unsupported by this version of NCore)"""
+            image_format = self.image_format
+            return None if image_format is None else ImageEncoding.parse(image_format)
+
         class EncodedImageDataHandle:
             """References encoded image data without loading it"""
 
             def __init__(self, image_array: nodes.Array) -> None:
                 self._image_array = image_array
 
-            def get_data(self) -> types.EncodedImageData:
+            def get_data(self) -> EncodedImageData:
                 """Loads the referenced encoded image data to memory"""
-                return types.EncodedImageData(self._image_array.read_bytes(), self._image_array.attr_str("format"))
+                return EncodedImageData(self._image_array.read_bytes(), self._image_array.attr_str("format"))
 
-            async def get_data_async(self) -> types.EncodedImageData:
+            async def get_data_async(self) -> EncodedImageData:
                 """Asynchronous :meth:`get_data`"""
-                return types.EncodedImageData(
+                return EncodedImageData(
                     await self._image_array.read_bytes_async(), self._image_array.attr_str("format")
                 )
 
@@ -1755,11 +1767,11 @@ class CameraSensorComponent:
             """Returns the frame's encoded image data"""
             return self.EncodedImageDataHandle(self._group.array(self._frame_path(timestamp_us, "image")))
 
-        def get_frame_data(self, timestamp_us: int) -> types.EncodedImageData:
+        def get_frame_data(self, timestamp_us: int) -> EncodedImageData:
             """Returns the frame's encoded image data"""
             return self.get_frame_handle(timestamp_us).get_data()
 
-        async def get_frame_data_async(self, timestamp_us: int) -> types.EncodedImageData:
+        async def get_frame_data_async(self, timestamp_us: int) -> EncodedImageData:
             """Asynchronous :meth:`get_frame_data`"""
             return await self.get_frame_handle(timestamp_us).get_data_async()
 
