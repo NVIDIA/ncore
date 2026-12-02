@@ -273,16 +273,29 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
             (int(w), int(h)),
         )
 
+    # Cameras with image frames export their encoded images as is, video cameras export decoded frames (as PNG)
+    has_encoded_images = sensor.frame_encoding == "image"
+
     for frame_index in tqdm.tqdm(indices):
-        # Load encoded frame data
-        image_data = sensor.get_frame_data(frame_index)
+        # Load encoded frame data (decoded on use)
+        image_data = sensor.get_frame_data(frame_index) if has_encoded_images else None
+        decoded_rgb: Optional[np.ndarray] = None
+
+        def frame_rgb() -> np.ndarray:
+            nonlocal decoded_rgb
+            if decoded_rgb is None:
+                decoded_rgb = (
+                    np.asarray(image_data.get_decoded_image())
+                    if image_data is not None
+                    else sensor.get_frame_image_array(frame_index)
+                )
+            return decoded_rgb
 
         # Decode the image up front when rectifying (the pixels change, so the encoded
         # source bytes can no longer be passed through verbatim)
         rectified_rgb: Optional[np.ndarray] = None
         if rectificator is not None:
-            source_rgb = np.asarray(image_data.get_decoded_image())
-            rectified_rgb = rectificator.apply(source_rgb).cpu().numpy().astype(np.uint8)
+            rectified_rgb = rectificator.apply(frame_rgb()).cpu().numpy().astype(np.uint8)
 
         # Store frame data to image files
         if params.encode_images:
@@ -292,10 +305,10 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
                 else str(sensor.get_frame_timestamp_us(frame_index))
             )
 
-            if rectified_rgb is not None:
-                # Re-encode the rectified image (cv2 expects BGR)
+            if rectified_rgb is not None or image_data is None:
+                # Encode the rectified / decoded image (cv2 expects BGR)
                 out_file = output_path / Path(fname).with_suffix(".png")
-                cv2.imwrite(str(out_file), rectified_rgb[..., ::-1])
+                cv2.imwrite(str(out_file), (rectified_rgb if rectified_rgb is not None else frame_rgb())[..., ::-1])
             else:
                 with open(
                     output_path / Path(fname).with_suffix(f".{image_data.get_encoded_image_format()}"),
@@ -305,7 +318,7 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
 
         # Encode frame to video
         if video_writer:
-            image_rgb = rectified_rgb if rectified_rgb is not None else np.asarray(image_data.get_decoded_image())
+            image_rgb = rectified_rgb if rectified_rgb is not None else frame_rgb()
             image_bgr = image_rgb[..., ::-1]  # invert last dimension from RGB -> BGR (reverse RGB)
 
             video_writer.write(image_bgr)

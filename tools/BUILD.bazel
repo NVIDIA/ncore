@@ -81,6 +81,8 @@ py_binary(
         ":pylib_cli",
         "//ncore/data:pylib",
         "//ncore/data/v4:pylib",
+        # (the built-in video decoder of video cameras)
+        "//ncore/impl/data:pylib_decoders_nvc",
         "//ncore/impl/data:pylib_types",
         "//ncore/impl/data:pylib_util",
         "//ncore/sensors:pylib",
@@ -102,6 +104,8 @@ py_binary(
         ":pylib_colormaps",
         "//ncore/data:pylib",
         "//ncore/data/v4:pylib",
+        # (the built-in video decoder of video cameras)
+        "//ncore/impl/data:pylib_decoders_nvc",
         "//ncore/geometry:pylib",
         "//ncore/impl/common:pylib_util",
         "//ncore/impl/data:pylib_util",

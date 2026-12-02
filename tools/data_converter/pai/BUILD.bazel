@@ -30,7 +30,9 @@ py_binary(
     main = "converter.py",
     deps = [
         "//ncore:pylib",
+        "//ncore/data/decoders:pylib",
         "//tools/data_converter:pylib_cli",
+        "//tools/data_converter:pylib_video_passthrough",
         "//tools/data_converter/pai/pai_remote:pylib_pai_remote",
         requirement("click"),
         requirement("DracoPy"),
