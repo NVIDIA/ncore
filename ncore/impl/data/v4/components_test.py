@@ -18,7 +18,7 @@ import io
 import tempfile
 import unittest
 
-from typing import Dict, List, Literal, Tuple, cast
+from typing import Any, Dict, List, Literal, Tuple, cast
 from unittest import mock
 
 import numpy as np
@@ -2161,6 +2161,132 @@ class TestPointCloudsComponent(unittest.TestCase):
         self.assertEqual(loaded_gmd["tags"], ["outdoor", "sunny"])
 
         tmpdir.cleanup()
+
+
+@parameterized_class(
+    ("store_type"),
+    [
+        ("itar",),
+        ("directory",),
+    ],
+)
+class TestCuboidsComponent(unittest.TestCase):
+    """Round-trip and decoding tests for the CuboidsComponent Writer/Reader."""
+
+    store_type: Literal["itar", "directory"]
+
+    def _store_and_reload(self, observations: List[CuboidTrackObservation]) -> CuboidsComponent.Reader:
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+
+        store_writer = SequenceComponentGroupsWriter(
+            output_dir_path=UPath(tmpdir.name),
+            store_base_name=(seq_id := "cuboids-test-seq"),
+            sequence_id=seq_id,
+            sequence_timestamp_interval_us=HalfClosedInterval(0, 10_000_001),
+            store_type=self.store_type,
+            generic_meta_data={},
+        )
+        store_writer.register_component_writer(CuboidsComponent.Writer, "default").store_observations(observations)
+
+        reader = SequenceComponentGroupsReader(component_group_paths=store_writer.finalize())
+        return reader.open_component_readers(CuboidsComponent.Reader)["default"]
+
+    def test_observations_roundtrip_without_generic_json_decoding(self) -> None:
+        """Stored observations are read back unchanged, without the slow generic dataclass-JSON decoding (which
+        dominates load times of sequences with many cuboid observations)"""
+
+        ref_observations = [
+            CuboidTrackObservation(
+                track_id=f"track-{i % 3}",
+                class_id=("automobile", "pedestrian")[i % 2],
+                timestamp_us=1_000_000 + i,
+                reference_frame_id="lidar",
+                reference_frame_timestamp_us=2_000_000 + i,
+                bbox3=BBox3(centroid=(1.0 + i, 2.0, 3.0), dim=(4.0, 2.0, 1.5), rot=(0.0, 0.0, 0.1 * i)),
+                source=(LabelSource.AUTOLABEL, LabelSource.GT_ANNOTATION)[i % 2],
+                source_version=None if i % 3 == 0 else f"v{i}",
+            )
+            for i in range(6)
+        ]
+
+        cuboids_reader = self._store_and_reload(ref_observations)
+
+        with mock.patch.object(CuboidTrackObservation, "from_dict", side_effect=AssertionError("from_dict called")):
+            with mock.patch.object(BBox3, "from_dict", side_effect=AssertionError("from_dict called")):
+                observations = list(cuboids_reader.get_observations())
+
+        self.assertEqual(observations, ref_observations)
+        self.assertTrue(all(isinstance(obs.source, LabelSource) for obs in observations))
+
+    @parameterized.expand(
+        [
+            ("float_values", {}),
+            ("null_source_version", {"source_version": None}),
+            ("missing_source_version", {"source_version": ...}),
+            ("additional_keys", {"confidence": 0.5}),
+        ]
+    )
+    def test_record_decoding_matches_dataclass_json(self, _: str, record_update: Dict[str, Any]) -> None:
+        """Records are decoded to the same observations as the generic dataclass-JSON decoding"""
+
+        record: Dict[str, Any] = {
+            "track_id": "track-1",
+            "class_id": "automobile",
+            "timestamp_us": 1_000_000,
+            "reference_frame_id": "lidar",
+            "reference_frame_timestamp_us": 2_000_000,
+            "bbox3": {"centroid": [1.0, 2.0, 3.0], "dim": [4.0, 2.0, 1.5], "rot": [0.0, 0.0, 0.1]},
+            "source": "GT_ANNOTATION",
+            "source_version": "v1",
+        }
+        record.update(record_update)
+        record = {key: value for key, value in record.items() if value is not ...}
+
+        self.assertEqual(
+            CuboidsComponent.Reader._decode_observation(record),
+            CuboidTrackObservation.from_dict(record),
+        )
+
+    def test_record_decoding_converts_integer_bbox_values(self) -> None:
+        """Integer bounding-box values of records are decoded to floats"""
+
+        observation = CuboidsComponent.Reader._decode_observation(
+            {
+                "track_id": "track-1",
+                "class_id": "automobile",
+                "timestamp_us": 1_000_000,
+                "reference_frame_id": "lidar",
+                "reference_frame_timestamp_us": 2_000_000,
+                "bbox3": {"centroid": [1, 2, 3], "dim": [4, 2, 1], "rot": [0, 0, 0]},
+                "source": "AUTOLABEL",
+            }
+        )
+
+        self.assertEqual(observation.bbox3, BBox3(centroid=(1.0, 2.0, 3.0), dim=(4.0, 2.0, 1.0), rot=(0.0, 0.0, 0.0)))
+        for values in (observation.bbox3.centroid, observation.bbox3.dim, observation.bbox3.rot):
+            self.assertTrue(all(type(value) is float for value in values))
+
+    def test_record_decoding_rejects_unknown_source(self) -> None:
+        """Unknown label sources are rejected like by the generic dataclass-JSON decoding"""
+
+        record: Dict[str, Any] = cast(
+            Dict[str, Any],
+            {
+                "track_id": "track-1",
+                "class_id": "automobile",
+                "timestamp_us": 1_000_000,
+                "reference_frame_id": "lidar",
+                "reference_frame_timestamp_us": 2_000_000,
+                "bbox3": {"centroid": [1.0, 2.0, 3.0], "dim": [4.0, 2.0, 1.5], "rot": [0.0, 0.0, 0.1]},
+                "source": "NOT_A_SOURCE",
+            },
+        )
+
+        with self.assertRaises(KeyError):
+            CuboidTrackObservation.from_dict(record)
+        with self.assertRaises(KeyError):
+            CuboidsComponent.Reader._decode_observation(record)
 
 
 @parameterized_class(
