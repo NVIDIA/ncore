@@ -1734,7 +1734,34 @@ class CuboidsComponent:
             """Returns all stored cuboid track observations"""
 
             for obs in self._group["cuboids"].attrs["cuboid_track_observations"]:
-                yield types.CuboidTrackObservation.from_dict(obs)
+                yield self._decode_observation(obs)
+
+        @staticmethod
+        def _decode_observation(record: Dict[str, Any]) -> types.CuboidTrackObservation:
+            """Decodes a single stored cuboid track observation record.
+
+            Equivalent to ``CuboidTrackObservation.from_dict(record)`` for the fixed record layout written by
+            :meth:`CuboidsComponent.Writer.store_observations`, but constructs the dataclasses directly: the generic
+            dataclass-JSON decoding is about two orders of magnitude slower and dominates the load time of sequences
+            with many observations.
+            """
+
+            bbox3 = cast(Dict[str, List[float]], record["bbox3"])
+
+            return types.CuboidTrackObservation(
+                track_id=cast(str, record["track_id"]),
+                class_id=cast(str, record["class_id"]),
+                timestamp_us=int(cast(int, record["timestamp_us"])),
+                reference_frame_id=cast(str, record["reference_frame_id"]),
+                reference_frame_timestamp_us=int(cast(int, record["reference_frame_timestamp_us"])),
+                bbox3=types.BBox3(
+                    centroid=cast(Tuple[float, float, float], tuple(float(v) for v in bbox3["centroid"])),
+                    dim=cast(Tuple[float, float, float], tuple(float(v) for v in bbox3["dim"])),
+                    rot=cast(Tuple[float, float, float], tuple(float(v) for v in bbox3["rot"])),
+                ),
+                source=types.LabelSource.__members__[cast(str, record["source"])],
+                source_version=cast(Optional[str], record.get("source_version")),
+            )
 
 
 class PointCloudsComponent:
