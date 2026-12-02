@@ -17,6 +17,7 @@ import tempfile
 import unittest
 
 from typing import Any, Dict, List, Literal, Tuple, cast
+from unittest import mock
 
 import numpy as np
 
@@ -30,6 +31,7 @@ from ncore.impl.common.util import unpack_optional
 from ncore.impl.data.compat import RayBundleSensorPointCloudsSourceAdapter, SensorProtocol
 from ncore.impl.data.types import (
     CameraLabelDescriptor,
+    CuboidTrackObservation,
     LabelCategory,
     LabelEncoding,
     LabelSchema,
@@ -636,6 +638,26 @@ class TestCompatV4ReferenceValues(unittest.TestCase):
         self.assertEqual(third_obs.track_id, "718b491f98662e3f820a72966e5f6e1ed314aba4")
         self.assertEqual(third_obs.class_id, "automobile")
         self.assertEqual(third_obs.timestamp_us, 1648597318806465)
+
+    def test_cuboid_class_filter_before_and_after_caching(self) -> None:
+        read = self.loader.get_cuboid_track_observations
+        interval = HalfClosedInterval(1648597318800163, 1648597318803918)
+        with mock.patch.object(CuboidTrackObservation, "from_dict", wraps=CuboidTrackObservation.from_dict) as decode:
+            self.assertEqual(list(read(class_ids=set())), [])
+            decode.assert_not_called()
+            selected = list(read(interval, class_ids={"AUTOMOBILE"}))
+            self.assertTrue(selected)
+            self.assertTrue(all(call.args[0]["class_id"].lower() == "automobile" for call in decode.call_args_list))
+            all_observations = list(read())
+            self.assertEqual(len(all_observations), 148)
+            self.assertEqual(
+                selected,
+                [o for o in all_observations if o.timestamp_us in interval and o.class_id.lower() == "automobile"],
+            )
+            decode.reset_mock()
+            self.assertEqual(list(read(interval, class_ids={"Automobile"})), selected)
+            self.assertEqual(list(read(class_ids=set())), [])
+            decode.assert_not_called()
 
     def test_cuboid_observations_timestamp_filtering(self) -> None:
         """Test that timestamp_interval_us correctly filters cuboid track observations"""

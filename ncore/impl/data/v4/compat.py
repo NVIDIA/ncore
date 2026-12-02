@@ -20,9 +20,11 @@ import asyncio
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
+    AbstractSet,
     Any,
     Dict,
     Generator,
+    Iterable,
     List,
     Literal,
     Mapping,
@@ -1032,24 +1034,41 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
 
     @override
     def get_cuboid_track_observations(
-        self, timestamp_interval_us: Optional[HalfClosedInterval] = None
+        self,
+        timestamp_interval_us: Optional[HalfClosedInterval] = None,
+        *,
+        class_ids: Optional[AbstractSet[str]] = None,
     ) -> Generator[CuboidTrackObservation]:
-        """Returns all available cuboid track observations in the sequence.
+        """Yield cuboid track observations matching the requested interval and classes.
+
+        The first read with ``class_ids=None`` caches all observations, even when a timestamp
+        interval is supplied. Subsequent reads on this loader reuse that cache. Before it is
+        populated, each class-filtered read decodes only matching observations and leaves them uncached.
 
         Args:
             timestamp_interval_us: If provided, only observations whose ``timestamp_us``
                 falls within this half-closed interval ``[start, stop)`` are returned.
-                When ``None`` (default), all observations are returned.
+                When ``None`` (default), there is no time restriction.
+            class_ids: Match these class IDs case-insensitively. ``None`` includes all classes;
+                an empty set yields no observations.
         """
 
         # No cuboids reader available, return empty generator
         if self._cuboids_reader is None:
             return
 
-        # Lazily cache all observations on first call to avoid re-reading from storage
-        if self._cuboid_observations_cache is None:
-            self._cuboid_observations_cache = list(self._cuboids_reader.get_observations())
+        observations: Iterable[CuboidTrackObservation]
+        if class_ids is None:
+            if self._cuboid_observations_cache is None:
+                self._cuboid_observations_cache = list(self._cuboids_reader.get_observations())
+            observations = self._cuboid_observations_cache
+        elif self._cuboid_observations_cache is None:
+            # A partial result must never populate the all-class cache.
+            observations = self._cuboids_reader.get_observations(class_ids=class_ids)
+        else:
+            classes = {name.lower() for name in class_ids}
+            observations = (obs for obs in self._cuboid_observations_cache if obs.class_id.lower() in classes)
 
-        for obs in self._cuboid_observations_cache:
+        for obs in observations:
             if timestamp_interval_us is None or obs.timestamp_us in timestamp_interval_us:
                 yield obs

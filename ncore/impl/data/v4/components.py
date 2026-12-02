@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
+    AbstractSet,
     Any,
     Callable,
     Dict,
@@ -2033,11 +2034,16 @@ class CuboidsComponent:
             """Returns true if the component version is supported by the reader"""
             return version == "v1"
 
-        def get_observations(self) -> Generator[types.CuboidTrackObservation]:
-            """Returns all stored cuboid track observations"""
+        def get_observations(
+            self, *, class_ids: Optional[AbstractSet[str]] = None
+        ) -> Generator[types.CuboidTrackObservation]:
+            """Iterate stored observations, decoding only the requested class IDs (case-insensitive)."""
+            classes = None if class_ids is None else {name.lower() for name in class_ids}
 
             for obs in self._group.group("cuboids").attr_list("cuboid_track_observations"):
-                yield types.CuboidTrackObservation.from_dict(cast(JsonDocument, obs))
+                record = cast(JsonDocument, obs)
+                if classes is None or str(record["class_id"]).lower() in classes:
+                    yield types.CuboidTrackObservation.from_dict(record)
 
 
 class PointCloudsComponent:
