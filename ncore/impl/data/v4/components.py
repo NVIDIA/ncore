@@ -2067,6 +2067,33 @@ class CuboidsComponent:
             for obs in self._group.group("cuboids").attr_list("cuboid_track_observations"):
                 yield self._decode_observation(cast(JsonDocument, obs))
 
+        def get_observation_records(self) -> List[JsonDocument]:
+            """Returns all stored cuboid track observations as raw, undecoded records.
+
+            Each record has the layout of :meth:`CuboidTrackObservation.to_dict`, i.e., can be decoded with
+            ``CuboidTrackObservation.from_dict(record)``. Use this to process many observations in bulk without
+            decoding each of them, e.g., to load them into a dataframe and filter them by class, track, or time::
+
+                df = pandas.json_normalize(reader.get_observation_records())
+                pedestrians = df[df["class_id"] == "pedestrian"]
+
+            The records are copies, i.e., modifying them doesn't affect the stored observations.
+            """
+
+            # Copy the records (the stored list is shared with the store's attribute cache): records are flat apart
+            # from 'bbox3', which maps to lists of floats, so this is much cheaper than a generic deep copy
+            return [
+                {
+                    **record,
+                    "bbox3": {
+                        key: list(values) for key, values in cast(Dict[str, List[float]], record["bbox3"]).items()
+                    },
+                }
+                for record in cast(
+                    List[Dict[str, Any]], self._group.group("cuboids").attr_list("cuboid_track_observations")
+                )
+            ]
+
         @staticmethod
         def _decode_observation(record: JsonDocument) -> types.CuboidTrackObservation:
             """Decodes a single stored cuboid track observation record.
