@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from ncore.impl.data import decoders
+from ncore.impl.data import decoders, video, yuv
 
 
 def test_public_names():
@@ -22,4 +22,4 @@ def test_public_names():
 
     assert len(public.__all__) == len(set(public.__all__))
     for name in public.__all__:
-        assert getattr(public, name) is getattr(decoders, name), name
+        assert any(getattr(public, name) is getattr(module, name, None) for module in (decoders, video, yuv)), name

@@ -25,6 +25,8 @@ py_library(
     ],
     deps = [
         "//ncore/impl/data:pylib_decoders",
+        "//ncore/impl/data:pylib_video",
+        "//ncore/impl/data:pylib_yuv",
     ],
 )
 

@@ -18,15 +18,32 @@ decoders are selected)"""
 
 from ncore.impl.data.decoders import (
     CPU_DEVICE,
+    ColorConversion,
     DecodeDevice,
     DLPackArray,
     ImageDecoder,
     ImageEncoding,
     PILImageDecoder,
+    VideoDecoder,
+    VideoFrameDecoder,
     create_image_decoder,
+    create_video_decoder,
     register_image_decoder,
+    register_video_decoder,
     set_default_image_decoder,
+    set_default_video_decoder,
 )
+from ncore.impl.data.video import (
+    DECODE_ONLY_TAG,
+    ChromaFormat,
+    ColorInfo,
+    ColorRange,
+    EncodedVideoClip,
+    PacketTag,
+    VideoCodec,
+    VideoEncoding,
+)
+from ncore.impl.data.yuv import Rounding, YuvMatrix, YuvRange, YuvToRgb, nv12_to_rgb, yuv420_to_rgb
 
 
 __all__ = [
@@ -41,4 +58,27 @@ __all__ = [
     "register_image_decoder",
     "create_image_decoder",
     "set_default_image_decoder",
+    # video encodings / clips
+    "VideoCodec",
+    "ChromaFormat",
+    "ColorInfo",
+    "ColorRange",
+    "VideoEncoding",
+    "EncodedVideoClip",
+    "PacketTag",
+    "DECODE_ONLY_TAG",
+    # video decoders
+    "VideoDecoder",
+    "register_video_decoder",
+    "create_video_decoder",
+    "set_default_video_decoder",
+    "VideoFrameDecoder",
+    # YUV to RGB conversions
+    "ColorConversion",
+    "YuvToRgb",
+    "YuvMatrix",
+    "YuvRange",
+    "Rounding",
+    "yuv420_to_rgb",
+    "nv12_to_rgb",
 ]

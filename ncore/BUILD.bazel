@@ -38,6 +38,8 @@ py_package(
     packages = ["ncore"],
     deps = [
         "@ncore_repo//ncore:pylib",
+        # (the optional PyNvVideoCodec video decoder, imported on use only, see the "video" extra below)
+        "@ncore_repo//ncore/impl/data:pylib_decoders_nvc",
     ],
 )
 
@@ -48,6 +50,11 @@ py_wheel(
     author = "NVIDIA Corporation",
     description_file = "PYPI_README.md",
     distribution = "nvidia-ncore",
+    # Optional dependencies:
+    # - video: the built-in GPU video decoder (NVDEC via PyNvVideoCodec, wheels for python >= 3.10)
+    extra_requires = {
+        "video": ["PyNvVideoCodec; python_version>='3.10'"],
+    },
     homepage = "https://github.com/NVIDIA/ncore",
     license = "Apache-2.0",
     platform = "any",

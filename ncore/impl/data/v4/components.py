@@ -54,7 +54,7 @@ from upath import UPath
 from ncore.impl.common.async_util import run_in_thread
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.common.util import MD5Hasher, unpack_optional
-from ncore.impl.data import nodes, stores, types, util
+from ncore.impl.data import nodes, stores, types, util, video
 from ncore.impl.data.itar import DEFAULT_INDEX_TAIL_READ_SIZE, IndexTailRetention, check_index_tail_retention
 from ncore.impl.data.json_types import JsonDocument, JsonDocumentLike, to_json_document
 from ncore.impl.data.types import PointCloud
@@ -1766,6 +1766,329 @@ class CameraSensorComponent:
         def get_frame_image(self, timestamp_us: int) -> PILImage.Image:
             """Returns the frame's decoded image data"""
             return self.get_frame_data(timestamp_us).get_decoded_image()
+
+
+class CameraVideoSensorComponent:
+    """Camera sensor data component storing the camera's frames as video.
+
+    The compressed video bitstream of the recording is stored as is (passed through without re-encoding, in its
+    container-free form, see :mod:`ncore.impl.data.video`), split into GOPs (a keyframe and the packets following it
+    in decode order up to the next keyframe), together with an index of all packets. Frames (with their timestamps
+    and generic data) are stored as for :class:`CameraSensorComponent`, in display order.
+
+    Packets required to decode frames, but which are not frames of the camera themselves (e.g., packets outside of
+    the sequence time range preceding a cut through a GOP), are stored as *decode-only* packets.
+
+    Frames are decoded from *clips* (see :meth:`Reader.get_clips`): runs of GOPs decodable on their own. A GOP with
+    *leading* frames (displayed before its keyframe, "open GOP") may reference the previous GOP, so its clips start
+    at the previous GOP.
+    """
+
+    COMPONENT_NAME: str = "camera_videos"
+
+    class Writer(BaseSensorComponentWriter):
+        """Video camera sensor data component writer.
+
+        Packets are stored in decode order (as demuxed from the recording), starting with a keyframe, see
+        :meth:`store_packet`.
+        """
+
+        @staticmethod
+        def get_component_name() -> str:
+            return CameraVideoSensorComponent.COMPONENT_NAME
+
+        @staticmethod
+        def get_component_version() -> str:
+            return "v1"
+
+        def __init__(self, component_group: nodes.Group, sequence_timestamp_interval_us: HalfClosedInterval) -> None:
+            super().__init__(component_group, sequence_timestamp_interval_us)
+
+            self._video_group = self._group.create_group("video")
+            self._gops_group = self._video_group.create_group("gops")
+            self._encoding: Optional[video.VideoEncoding] = None
+
+            # Packet index of the stored GOPs (decode order): GOP, byte offset within the GOP, byte size, display rank,
+            # frame id of the packet's frame (its end-of-frame timestamp, None: decode-only packet)
+            self._packet_gops: List[int] = []
+            self._packet_offsets: List[int] = []
+            self._packet_sizes: List[int] = []
+            self._packet_display_ranks: List[int] = []
+            self._packet_frame_ids: List[Optional[int]] = []
+            self._gop_decode_start: List[int] = []
+            self._display_ranks: set = set()
+            self._packet_count = 0
+
+            # GOPs are stored once it is known whether they are required: GOPs without frames are dropped, unless the
+            # following GOP is an open GOP with frames (decoded starting at the previous GOP). The current GOP (packets
+            # being added) and the previous, completed GOP are pending.
+            self._gop_count = 0
+            self._current_gop: List[Tuple[bytes, int, Optional[int]]] = []  # (data, display rank, frame id)
+            self._previous_gop: Optional[List[Tuple[bytes, int, Optional[int]]]] = None
+            self._previous_gop_stored = False
+            self._previous_gop_decode_start = False
+            self._first_keyframe_display_rank = 0
+
+        def set_stream(self, encoding: video.VideoEncoding) -> "Self":
+            """Sets the encoding of the video (once, before storing packets)"""
+            if self._encoding is not None:
+                raise ValueError("The video stream can only be set once")
+            video.check_supported_encoding(encoding)
+            self._encoding = encoding
+            return self
+
+        @property
+        def sequence_timestamp_interval_us(self) -> HalfClosedInterval:
+            """The sequence time range (frames of packets outside of it are stored as decode-only packets)"""
+            return self._sequence_timestamp_interval_us
+
+        def store_packet(
+            self,
+            data: bytes,
+            *,
+            # True for packets starting a GOP (random-access points: H.264 / HEVC IDR / CRA, AV1 key frames)
+            is_keyframe: bool,
+            # Rank of the packet's frame in display order within the stream (unique, including decode-only packets)
+            display_rank: int,
+            # Start-of-frame / end-of-frame timestamps of the packet's frame (None, or outside of the sequence time
+            # range: a decode-only packet)
+            frame_timestamps_us: Optional[npt.NDArray[np.uint64]],
+            # Generic per-frame data and meta-data (of frames only)
+            generic_data: Optional[Dict[str, npt.NDArray[Any]]] = None,
+            generic_meta_data: Optional[JsonDocumentLike] = None,
+        ) -> "Self":
+            """Stores the next packet of the video stream (in decode order, in the container-free bitstream form of
+            the codec)"""
+            if self._encoding is None:
+                raise ValueError("The video stream needs to be set (set_stream) before storing packets")
+            if not data:
+                raise ValueError("Video packets must not be empty")
+            if not self._packet_count and not is_keyframe:
+                raise ValueError("The first packet of a video stream needs to be a keyframe")
+            if display_rank in self._display_ranks:
+                raise ValueError(f"Duplicate display rank {display_rank} of video packets")
+
+            if is_keyframe and not self._packet_count:
+                self._first_keyframe_display_rank = display_rank
+            # Leading frames of the stream's first GOP (displayed before its keyframe, "open GOP") reference frames
+            # preceding the stream: they can't be decoded, and are decode-only
+            undecodable = self._previous_gop is None and display_rank < self._first_keyframe_display_rank
+
+            frame_id: Optional[int] = None
+            if (
+                frame_timestamps_us is not None
+                and not undecodable
+                and all(frame_timestamps_us[i].item() in self._sequence_timestamp_interval_us for i in (0, 1))
+            ):
+                self._store_base_frame(frame_timestamps_us, generic_data or {}, generic_meta_data or {})
+                frame_id = self._frame_id(frame_timestamps_us)
+
+            if is_keyframe and self._current_gop:
+                self._complete_gop()
+
+            self._display_ranks.add(display_rank)
+            self._packet_count += 1
+            self._current_gop.append((data, display_rank, frame_id))
+
+            return self
+
+        @staticmethod
+        def _has_frames(gop: List[Tuple[bytes, int, Optional[int]]]) -> bool:
+            return any(frame_id is not None for _, _, frame_id in gop)
+
+        @staticmethod
+        def _is_open(gop: List[Tuple[bytes, int, Optional[int]]]) -> bool:
+            """Signals if a GOP has leading frames (displayed before its keyframe), which may reference the previous
+            GOP"""
+            return any(rank < gop[0][1] for _, rank, _ in gop[1:])
+
+        def _complete_gop(self) -> None:
+            """Completes the current GOP: stores or drops the previous GOP, which is decided now"""
+            current = self._current_gop
+            if self._previous_gop is not None:
+                if self._has_frames(self._previous_gop) or (self._is_open(current) and self._has_frames(current)):
+                    self._store_gop(self._previous_gop, decode_start_previous=self._previous_gop_decode_start)
+                    self._previous_gop_stored = True
+                else:
+                    self._previous_gop_stored = False
+            # (open GOPs are decoded starting at the previous GOP, if it was stored)
+            self._previous_gop_decode_start = self._is_open(current) and self._previous_gop is not None
+            self._previous_gop = current
+            self._current_gop = []
+
+        def _store_gop(self, gop: List[Tuple[bytes, int, Optional[int]]], decode_start_previous: bool) -> None:
+            index = self._gop_count
+            offset = 0
+            for data, rank, frame_id in gop:
+                self._packet_gops.append(index)
+                self._packet_offsets.append(offset)
+                self._packet_sizes.append(len(data))
+                self._packet_display_ranks.append(rank)
+                self._packet_frame_ids.append(frame_id)
+                offset += len(data)
+            self._gop_decode_start.append(index - 1 if decode_start_previous and self._previous_gop_stored else index)
+            self._gops_group.create_bytes_array(str(index), b"".join(data for data, _, _ in gop))
+            self._gop_count += 1
+
+        def finalize(self) -> None:
+            if self._encoding is None:
+                raise ValueError("The video stream needs to be set (set_stream) before finalizing")
+
+            super().finalize()
+
+            # Decide the last two GOPs (the last GOP is only required for its frames)
+            if self._current_gop:
+                self._complete_gop()
+            if self._previous_gop is not None and self._has_frames(self._previous_gop):
+                self._store_gop(self._previous_gop, decode_start_previous=self._previous_gop_decode_start)
+            self._previous_gop = None
+
+            # Frame indices of the packets (frames are ordered by their end-of-frame timestamps)
+            frame_ids = sorted(f for f in self._packet_frame_ids if f is not None)
+            frame_indices = {frame_id: index for index, frame_id in enumerate(frame_ids)}
+            packet_frame_indices = np.array(
+                [-1 if f is None else frame_indices[f] for f in self._packet_frame_ids], dtype=np.int64
+            )
+            display_ranks = np.array(self._packet_display_ranks, dtype=np.int64)
+
+            # Frames in display order need to be in timestamp order
+            is_frame = packet_frame_indices >= 0
+            if np.any(np.diff(packet_frame_indices[is_frame][np.argsort(display_ranks[is_frame])]) <= 0):
+                raise ValueError("The display order of video frames doesn't match the order of their timestamps")
+
+            gops = np.array(self._packet_gops, dtype=np.int64)
+            gop_count = self._gop_count
+            gop_decode_start = np.array(self._gop_decode_start, dtype=np.int64)
+
+            packets_group = self._video_group.create_group("packets")
+            for name, values in (
+                ("gop", gops),
+                ("byte_offset", np.array(self._packet_offsets, dtype=np.int64)),
+                ("byte_size", np.array(self._packet_sizes, dtype=np.int64)),
+                ("display_rank", display_ranks),
+                ("frame_index", packet_frame_indices),
+            ):
+                packets_group.create_array(name, values)
+            self._video_group.create_array("gop_decode_start", gop_decode_start)
+            self._video_group.create_bytes_array("codec_config", self._encoding.codec_config)
+            self._video_group.update_attrs({"encoding": self._encoding.to_attrs(), "gop_count": gop_count})
+
+    class Reader(BaseSensorComponentReader):
+        """Video camera sensor data component reader (frames are addressed by their frame index, the index into
+        :attr:`frames_timestamps_us`)"""
+
+        @staticmethod
+        def get_component_name() -> str:
+            return CameraVideoSensorComponent.COMPONENT_NAME
+
+        @staticmethod
+        def supports_component_version(version: str) -> bool:
+            return version == "v1"
+
+        def __init__(self, component_instance_name: str, component_group: nodes.Group) -> None:
+            super().__init__(component_instance_name, component_group)
+
+            video_group = self._group.group("video")
+            self._gops_group = video_group.group("gops")
+            self._encoding = video.VideoEncoding.from_attrs(
+                video_group.attr_dict("encoding"), video_group.array("codec_config").read_bytes()
+            )
+            self._gop_count = video_group.attr_int("gop_count")
+
+            # Preload the packet index (a few integers per frame)
+            packets_group = video_group.group("packets")
+            self._packet_gops = packets_group.array("gop").read()
+            self._packet_offsets = packets_group.array("byte_offset").read()
+            self._packet_sizes = packets_group.array("byte_size").read()
+            self._packet_frame_indices = packets_group.array("frame_index").read()
+            self._gop_decode_start = video_group.array("gop_decode_start").read()
+            for array in (self._packet_gops, self._packet_offsets, self._packet_sizes, self._packet_frame_indices):
+                array.setflags(write=False)
+            self._gop_decode_start.setflags(write=False)
+
+            # Packet of each frame, and the packet range of each GOP (packets are in decode order, grouped by GOP)
+            frames = np.nonzero(self._packet_frame_indices >= 0)[0]
+            self._frame_packets = np.empty(len(frames), dtype=np.int64)
+            self._frame_packets[self._packet_frame_indices[frames]] = frames
+            self._gop_packet_starts = np.searchsorted(self._packet_gops, np.arange(self._gop_count + 1))
+
+        @property
+        def encoding(self) -> video.VideoEncoding:
+            """The encoding of the video"""
+            return self._encoding
+
+        @property
+        def gop_count(self) -> int:
+            """The number of GOPs of the video"""
+            return self._gop_count
+
+        @property
+        def gop_decode_start(self) -> npt.NDArray[np.int64]:
+            """The first GOP of the clips decoding each GOP (the previous GOP for GOPs with leading frames)"""
+            return self._gop_decode_start
+
+        def get_gop_data(self, gop: int) -> bytes:
+            """Returns the packets of a GOP, concatenated in decode order"""
+            return self._gops_group.array(str(gop)).read_bytes()
+
+        def gop_of_frame(self, frame_index: int) -> int:
+            """The GOP of a frame"""
+            return int(self._packet_gops[self._frame_packets[frame_index]])
+
+        def frames_of_gop(self, gop: int) -> List[int]:
+            """The frames of a GOP (frame indices, in display order)"""
+            frame_indices = self._packet_frame_indices[self._gop_packet_starts[gop] : self._gop_packet_starts[gop + 1]]
+            return sorted(int(f) for f in frame_indices if f >= 0)
+
+        async def get_gop_data_async(self, gop: int) -> bytes:
+            """Asynchronous :meth:`get_gop_data`"""
+            return await self._gops_group.array(str(gop)).read_bytes_async()
+
+        def _plan_clips(self, frame_indices: Sequence[int]) -> List[Tuple[Tuple[int, int], List[int]]]:
+            """Groups frames into clips: (first GOP, last GOP), frame indices; GOP ranges of overlapping clips are
+            coalesced"""
+            ranges: Dict[Tuple[int, int], List[int]] = {}
+            for frame_index in frame_indices:
+                if not 0 <= frame_index < self.frames_count:
+                    raise IndexError(f"Frame index {frame_index} out of range [0, {self.frames_count})")
+                gop = self.gop_of_frame(frame_index)
+                ranges.setdefault((int(self._gop_decode_start[gop]), gop), []).append(int(frame_index))
+            clips: List[Tuple[Tuple[int, int], List[int]]] = []
+            for (first, last), frames in sorted(ranges.items()):
+                if clips and first <= clips[-1][0][1]:
+                    (previous_first, previous_last), previous_frames = clips[-1]
+                    clips[-1] = ((previous_first, max(previous_last, last)), previous_frames + frames)
+                else:
+                    clips.append(((first, last), frames))
+            return clips
+
+        def _clip(self, gops: Tuple[int, int], frames: List[int], gop_data: Dict[int, bytes]) -> video.EncodedVideoClip:
+            packets: List[Tuple[video.PacketTag, bytes]] = []
+            for gop in range(gops[0], gops[1] + 1):
+                data = gop_data[gop]
+                for packet in range(self._gop_packet_starts[gop], self._gop_packet_starts[gop + 1]):
+                    offset = int(self._packet_offsets[packet])
+                    packets.append(
+                        (
+                            video.PacketTag(int(self._packet_frame_indices[packet])),
+                            data[offset : offset + int(self._packet_sizes[packet])],
+                        )
+                    )
+            packets[0] = (packets[0][0], self._encoding.codec_config + packets[0][1])
+            return video.EncodedVideoClip(self._encoding, tuple(packets), frozenset(video.PacketTag(f) for f in frames))
+
+        def get_clips(self, frame_indices: Sequence[int]) -> List[video.EncodedVideoClip]:
+            """Returns the clips decoding the given frames (frames sharing GOPs share their clip)"""
+            planned = self._plan_clips(frame_indices)
+            gop_data = {g: self.get_gop_data(g) for (first, last), _ in planned for g in range(first, last + 1)}
+            return [self._clip(gops, frames, gop_data) for gops, frames in planned]
+
+        async def get_clips_async(self, frame_indices: Sequence[int]) -> List[video.EncodedVideoClip]:
+            """Asynchronous :meth:`get_clips` (reads the GOPs concurrently)"""
+            planned = self._plan_clips(frame_indices)
+            gops = sorted({g for (first, last), _ in planned for g in range(first, last + 1)})
+            gop_data = dict(zip(gops, await asyncio.gather(*(self.get_gop_data_async(g) for g in gops))))
+            return [self._clip(gops_range, frames, gop_data) for gops_range, frames in planned]
 
 
 class LidarSensorComponent:

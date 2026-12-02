@@ -73,7 +73,7 @@ from upath import UPath
 from ncore.impl.common.async_util import run_in_thread
 from ncore.impl.common.transformations import HalfClosedInterval, PoseGraphInterpolator
 from ncore.impl.data import decoders
-from ncore.impl.data.decoders import ImageDecoder, ImageEncoding
+from ncore.impl.data.decoders import FrameDecoder, ImageDecoder, ImageEncoding
 from ncore.impl.data.json_types import JsonDocument
 from ncore.impl.data.types import (
     CameraLabelDescriptor,
@@ -87,6 +87,7 @@ from ncore.impl.data.types import (
     PointCloud,
 )
 from ncore.impl.data.util import closest_index_sorted
+from ncore.impl.data.video import EncodedVideoClip
 
 
 if TYPE_CHECKING:
@@ -462,29 +463,38 @@ class CameraSensorProtocol(SensorProtocol, Protocol):
         :meth:`get_frame_data`) or as video"""
         return "image"
 
-    def get_frame_image(self, frame_index: int, *, decoder: Optional[ImageDecoder] = None) -> PILImage.Image:
+    def get_frame_image(self, frame_index: int, *, decoder: Optional[FrameDecoder] = None) -> PILImage.Image:
         """Returns the frame's decoded image data"""
         data = self.get_frame_data(frame_index)
         return decoders.to_pil_image(_cpu_image_decoder(data, decoder), data)
 
     def get_frame_image_array(
-        self, frame_index: int, *, decoder: Optional[ImageDecoder] = None
+        self, frame_index: int, *, decoder: Optional[FrameDecoder] = None
     ) -> npt.NDArray[np.uint8]:
         """Returns decoded image data as array [H,W,C]"""
         data = self.get_frame_data(frame_index)
         return decoders.to_numpy(_cpu_image_decoder(data, decoder).decode(data))
 
     def get_frame_images(
-        self, frame_indices: Sequence[int], *, decoder: Optional[ImageDecoder] = None
+        self, frame_indices: Sequence[int], *, decoder: Optional[FrameDecoder] = None
     ) -> List[PILImage.Image]:
         """Returns the decoded images of multiple frames"""
         return _decode_images([self.get_frame_data(i) for i in frame_indices], decoder)
 
     def get_frame_image_arrays(
-        self, frame_indices: Sequence[int], *, decoder: Optional[ImageDecoder] = None
+        self, frame_indices: Sequence[int], *, decoder: Optional[FrameDecoder] = None
     ) -> List[npt.NDArray[np.uint8]]:
         """Returns the decoded images of multiple frames as arrays [H,W,C] (decoded as one batch)"""
         return _decode_image_arrays([self.get_frame_data(i) for i in frame_indices], decoder)
+
+    def get_frame_clips(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
+        """Returns the encoded video clips decoding the given frames of a video camera (frames sharing GOPs share
+        their clip, each frame's packet is tagged with its frame index, see :class:`ncore.data.decoders.VideoDecoder`)
+        """
+        raise NotImplementedError(
+            "Encoded video clips are only available for video cameras, the frames of this camera are images "
+            "(see get_frame_data)"
+        )
 
 
 #: References encoded image data without loading it (e.g., file-based, container-based, memory-based): an alias of
@@ -492,14 +502,21 @@ class CameraSensorProtocol(SensorProtocol, Protocol):
 EncodedImageHandle = CameraSensorProtocol.EncodedImageDataHandleProtocol
 
 
-def _cpu_image_decoder(data: EncodedImageData, decoder: Optional[ImageDecoder]) -> ImageDecoder:
+def _image_decoder(decoder: Optional[FrameDecoder]) -> Optional[ImageDecoder]:
+    """The given decoder of camera frames as image decoder (raises TypeError for video decoders)"""
+    if decoder is not None and decoders.is_video_decoder(decoder):
+        raise TypeError(f"The frames of cameras with image frames need an image decoder, got {decoder!r}")
+    return cast(Optional[ImageDecoder], decoder)
+
+
+def _cpu_image_decoder(data: EncodedImageData, decoder: Optional[FrameDecoder]) -> ImageDecoder:
     """The decoder to decode the encoded image data with, decoding to the CPU"""
-    resolved = decoders.resolve_image_decoder(ImageEncoding(data.get_encoded_image_format()), decoder)
-    decoders.require_cpu_decoder(resolved)
+    resolved = decoders.resolve_image_decoder(ImageEncoding(data.get_encoded_image_format()), _image_decoder(decoder))
+    decoders.require_cpu_device(resolved)
     return resolved
 
 
-def _batch_image_decoder(datas: List[EncodedImageData], decoder: Optional[ImageDecoder]) -> ImageDecoder:
+def _batch_image_decoder(datas: List[EncodedImageData], decoder: Optional[FrameDecoder]) -> ImageDecoder:
     """The CPU decoder to decode a batch of encoded images with (images of a camera share their image format)"""
     resolved = _cpu_image_decoder(datas[0], decoder)
     for data in datas[1:]:
@@ -508,14 +525,14 @@ def _batch_image_decoder(datas: List[EncodedImageData], decoder: Optional[ImageD
     return resolved
 
 
-def _decode_image_arrays(datas: List[EncodedImageData], decoder: Optional[ImageDecoder]) -> List[np.ndarray]:
+def _decode_image_arrays(datas: List[EncodedImageData], decoder: Optional[FrameDecoder]) -> List[np.ndarray]:
     """Decodes encoded images to arrays as one batch"""
     if not datas:
         return []
     return [decoders.to_numpy(array) for array in _batch_image_decoder(datas, decoder).decode_batch(datas)]
 
 
-def _decode_images(datas: List[EncodedImageData], decoder: Optional[ImageDecoder]) -> List[PILImage.Image]:
+def _decode_images(datas: List[EncodedImageData], decoder: Optional[FrameDecoder]) -> List[PILImage.Image]:
     """Decodes encoded images to PIL images as one batch"""
     if not datas:
         return []
@@ -1098,32 +1115,36 @@ class AsyncCameraSensorProtocol(AsyncSensorProtocol, CameraSensorProtocol, Proto
         return await self.get_frame_handle(frame_index).get_data_async()
 
     async def get_frame_image_async(
-        self, frame_index: int, *, decoder: Optional[ImageDecoder] = None
+        self, frame_index: int, *, decoder: Optional[FrameDecoder] = None
     ) -> PILImage.Image:
         """Returns the frame's decoded image data, read asynchronously and decoded on a worker thread"""
         data = await self.get_frame_data_async(frame_index)
         return await run_in_thread(decoders.to_pil_image, _cpu_image_decoder(data, decoder), data)
 
     async def get_frame_image_array_async(
-        self, frame_index: int, *, decoder: Optional[ImageDecoder] = None
+        self, frame_index: int, *, decoder: Optional[FrameDecoder] = None
     ) -> npt.NDArray[np.uint8]:
         """Returns decoded image data as array [H,W,C], read asynchronously and decoded on a worker thread"""
         return (await self.get_frame_image_arrays_async([frame_index], decoder=decoder))[0]
 
     async def get_frame_images_async(
-        self, frame_indices: Sequence[int], *, decoder: Optional[ImageDecoder] = None
+        self, frame_indices: Sequence[int], *, decoder: Optional[FrameDecoder] = None
     ) -> List[PILImage.Image]:
         """Returns the decoded images of multiple frames, read concurrently and decoded on a worker thread"""
         datas = list(await asyncio.gather(*(self.get_frame_data_async(i) for i in frame_indices)))
         return await run_in_thread(_decode_images, datas, decoder)
 
     async def get_frame_image_arrays_async(
-        self, frame_indices: Sequence[int], *, decoder: Optional[ImageDecoder] = None
+        self, frame_indices: Sequence[int], *, decoder: Optional[FrameDecoder] = None
     ) -> List[npt.NDArray[np.uint8]]:
         """Returns the decoded images of multiple frames as arrays [H,W,C], read concurrently and decoded as one batch
         on a worker thread"""
         datas = list(await asyncio.gather(*(self.get_frame_data_async(i) for i in frame_indices)))
         return await run_in_thread(_decode_image_arrays, datas, decoder)
+
+    async def get_frame_clips_async(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
+        """Returns the encoded video clips decoding the given frames of a video camera, read asynchronously"""
+        return self.get_frame_clips(frame_indices)
 
     async def get_mask_images_async(self) -> Dict[str, PILImage.Image]:
         """Returns all available named camera mask images, read asynchronously"""

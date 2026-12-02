@@ -49,6 +49,8 @@ types:
 * :class:`~ncore.data.v4.MasksComponent` - Static masks associated with sensors
 * :class:`~ncore.data.v4.CameraSensorComponent` - Camera frame data including
   images
+* :class:`~ncore.data.v4.CameraVideoSensorComponent` - Camera frame data stored
+  as video (H.264 / HEVC / AV1 bitstreams passed through without re-encoding)
 * :class:`~ncore.data.v4.LidarSensorComponent` - Lidar frame data including
   point clouds
 * :class:`~ncore.data.v4.RadarSensorComponent` - Radar frame data including
@@ -221,9 +223,48 @@ Sensor components (cameras, lidars, radars) share a common frame-based structure
 
 .. code-block:: text
 
-   cameras/{camera_id}/frames/{frame_name}/
-   ├── image () |Sx  (encoded image, attrs: format: str)
-   └── generic_data/...
+   cameras/{camera_id}/frames/
+   ├── {attrs: image_format: str}  (the image format shared by all frames, ncore >= 20.1)
+   └── {frame_name}/
+       ├── image () |Sx  (encoded image, attrs: format: str)
+       └── generic_data/...
+
+*Video Camera Sensor Frames*:
+
+:class:`~ncore.data.v4.CameraVideoSensorComponent` stores the compressed video bitstream of a camera recording as is
+(passed through without re-encoding): H.264 / HEVC as Annex B byte streams, AV1 as OBU streams. The bitstream is split
+into GOPs (a keyframe and the packets following it in decode order up to the next keyframe), indexed per packet.
+Frames (timestamps, generic data) are stored as for cameras with image frames. Packets required to decode frames, but
+which are not frames of the camera themselves (e.g., preceding a cut of the recording to the sequence time range), are
+*decode-only* packets (``frame_index`` -1). GOPs with leading frames ("open GOPs", displayed before their keyframe) are
+decoded starting at the previous GOP (``gop_decode_start``).
+
+.. code-block:: text
+
+   camera_videos/{camera_id}/
+   ├── frames/...  (as for cameras with image frames, without images)
+   └── video/
+       ├── {attrs}
+       │   ├── encoding: {codec: "h264" | "hevc" | "av1", width, height, chroma_format, bit_depth,
+       │   │              color: {primaries, transfer, matrix (ITU-T H.273 code points),
+       │   │                      range: "limited" | "full" | "unspecified"}}  (as stated by the stream)
+       │   └── gop_count: int
+       ├── codec_config () |Sx       (parameter sets / sequence header, prepended to decoded clips)
+       ├── gops/{gop}  () |Sx        (packets of the GOP, concatenated in decode order)
+       ├── gop_decode_start: [G] int64
+       └── packets/                  (per packet, in decode order)
+           ├── gop: [P] int64
+           ├── byte_offset: [P] int64  (within the GOP)
+           ├── byte_size: [P] int64
+           ├── display_rank: [P] int64
+           └── frame_index: [P] int64  (index of the packet's frame, -1: decode-only packet)
+
+Frames of video cameras are decoded by pluggable video decoders (see :mod:`ncore.data.decoders`) from *clips*: runs of
+GOPs decodable on their own. The colour description is stored as stated by the stream (nothing is assumed when
+storing videos): decoders choose the YUV to RGB conversion of unstated fields when decoding.
+
+Video cameras require ncore 20.1 or newer: older versions don't read ``camera_videos`` components (sequences with
+video cameras open without them).
 
 *Lidar Sensor Frames*:
 
