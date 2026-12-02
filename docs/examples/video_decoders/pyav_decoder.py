@@ -1,0 +1,125 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Example CPU video decoder plugin for video cameras, based on PyAV (FFmpeg's libavcodec).
+
+Not part of NCore: an example of a decoder plugin, e.g., for decoding video cameras in data loader worker processes
+without GPUs. Copy it into your project and install PyAV yourself. Note the licensing of the FFmpeg build PyAV links
+against: PyAV's PyPI wheels bundle a GPL build of FFmpeg (with the x264 / x265 encoders); building PyAV from source
+(``pip install --no-binary av av``) links against the system's FFmpeg instead (e.g., an LGPL build).
+
+Usage::
+
+    import ncore.data.decoders as decoders
+    from pyav_decoder import PyAVVideoDecoder
+
+    decoders.set_default_video_decoder(PyAVVideoDecoder())   # or: camera.get_frame_image_array(i, decoder=...)
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, Literal
+
+import av
+import numpy as np
+
+from ncore.data.decoders import (
+    CPU_DEVICE,
+    ChromaFormat,
+    ColorConversion,
+    DecodeDevice,
+    DLPackArray,
+    EncodedVideoClip,
+    PacketTag,
+    VideoCodec,
+    VideoEncoding,
+    register_video_decoder,
+    yuv420_to_rgb,
+)
+
+
+# FFmpeg decoders of the codecs (dav1d: AV1 software decoding, FFmpeg's native AV1 decoder requires hardware)
+_DECODERS = {VideoCodec.H264: "h264", VideoCodec.HEVC: "hevc", VideoCodec.AV1: "libdav1d"}
+
+
+class PyAVVideoDecoder:
+    """Decodes video clips on the CPU with PyAV.
+
+    Args:
+        output: RGB images [H, W, 3] uint8 (converted with the reference conversion, see ``color``), or the decoded
+            NV12 frames [H * 3/2, W] uint8 (the luma plane followed by the interleaved chroma plane)
+        color: YUV to RGB conversion options (the stream's colour description with fallbacks / overrides, rounding,
+            arithmetic)
+        threads: Decoding threads per clip (0: FFmpeg's default)
+    """
+
+    def __init__(
+        self,
+        output: Literal["rgb", "nv12"] = "rgb",
+        color: ColorConversion = ColorConversion(),
+        threads: int = 0,
+    ) -> None:
+        self._output = output
+        self._color = color
+        self._threads = threads
+
+    @property
+    def device(self) -> DecodeDevice:
+        return CPU_DEVICE
+
+    def supports(self, encoding: VideoEncoding) -> bool:
+        if encoding.codec not in _DECODERS or encoding.chroma_format is not ChromaFormat.YUV420:
+            return False
+        try:
+            av.codec.Codec(_DECODERS[encoding.codec], "r")
+        except av.codec.codec.UnknownCodecError:
+            return False
+        return encoding.bit_depth == 8
+
+    def decode(self, clip: EncodedVideoClip) -> Dict[PacketTag, DLPackArray]:
+        conversion = self._color.resolve(clip.encoding.color) if self._output == "rgb" else None
+
+        # A decoder per clip: clips are self-contained, and decoder instances can then be shared across threads
+        context: Any = av.CodecContext.create(_DECODERS[clip.encoding.codec], "r")  # (a video codec context)
+        if self._threads:
+            context.thread_count = self._threads
+
+        out: Dict[PacketTag, DLPackArray] = {}
+
+        def take(frames) -> None:
+            for frame in frames:
+                tag = PacketTag(frame.pts)
+                if tag in clip.wanted:
+                    planes = frame.to_ndarray(format="yuv420p")
+                    height, width = frame.height, frame.width
+                    y = planes[:height]
+                    u = planes[height : height + height // 4].reshape(height // 2, width // 2)
+                    v = planes[height + height // 4 :].reshape(height // 2, width // 2)
+                    uv = np.stack([u, v], axis=-1)
+                    if conversion is None:
+                        out[tag] = np.concatenate([y, uv.reshape(height // 2, width)])
+                    else:
+                        out[tag] = yuv420_to_rgb(y, uv, conversion, arithmetic=self._color.arithmetic)
+
+        for tag, data in clip.packets:
+            packet = av.Packet(data)
+            # (the tag passes through the decoder as presentation timestamp)
+            packet.pts = int(tag)
+            take(context.decode(packet))
+        take(context.decode(None))
+        return out
+
+
+register_video_decoder("pyav-example", PyAVVideoDecoder)
