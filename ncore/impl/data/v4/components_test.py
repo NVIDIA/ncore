@@ -2302,6 +2302,47 @@ class TestCuboidsComponent(unittest.TestCase):
         self.assertEqual(observations, ref_observations)
         self.assertTrue(all(isinstance(obs.source, LabelSource) for obs in observations))
 
+    def test_observation_records(self) -> None:
+        """Raw observation records are exposed in storage order, in the JSON layout of the observations, so that
+        users can process them in bulk (e.g., load them into a dataframe) without decoding every observation"""
+
+        ref_observations = [
+            CuboidTrackObservation(
+                track_id=f"track-{i}",
+                class_id=("automobile", "pedestrian")[i % 2],
+                timestamp_us=1_000_000 + i,
+                reference_frame_id="lidar",
+                reference_frame_timestamp_us=2_000_000 + i,
+                bbox3=BBox3(centroid=(1.0 + i, 2.0, 3.0), dim=(4.0, 2.0, 1.5), rot=(0.0, 0.0, 0.1 * i)),
+                source=LabelSource.GT_ANNOTATION,
+                source_version=f"v{i}",
+            )
+            for i in range(4)
+        ]
+
+        cuboids_reader = self._store_and_reload(ref_observations)
+
+        with mock.patch.object(CuboidTrackObservation, "from_dict", side_effect=AssertionError("from_dict called")):
+            with mock.patch.object(
+                CuboidsComponent.Reader, "_decode_observation", side_effect=AssertionError("decoded")
+            ):
+                records = cuboids_reader.get_observation_records()
+
+        self.assertEqual(records, [obs.to_dict() for obs in ref_observations])
+        self.assertEqual([CuboidTrackObservation.from_dict(record) for record in records], ref_observations)
+
+        # Modifying the returned records doesn't affect the stored observations
+        records[0]["class_id"] = "modified"
+        cast(Dict[str, List[float]], records[0]["bbox3"])["centroid"][0] = -1.0
+        records.pop()
+        self.assertEqual(cuboids_reader.get_observation_records(), [obs.to_dict() for obs in ref_observations])
+        self.assertEqual(list(cuboids_reader.get_observations()), ref_observations)
+
+    def test_observation_records_empty(self) -> None:
+        """An empty cuboids component yields no records"""
+
+        self.assertEqual(self._store_and_reload([]).get_observation_records(), [])
+
     @parameterized.expand(
         [
             ("float_values", {}),
