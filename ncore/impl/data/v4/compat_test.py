@@ -545,7 +545,7 @@ class TestCompatV4ReferenceValues(unittest.TestCase):
         actual_poses = self.loader.pose_graph.evaluate_poses("rig", "world", timestamps)
 
         # Verify each pose matches (use almost_equal due to float32 interpolation precision)
-        for i, ts in enumerate(timestamps):
+        for i, ts in enumerate(reference_poses.keys()):
             np.testing.assert_array_almost_equal(
                 actual_poses[i],
                 reference_poses[ts],

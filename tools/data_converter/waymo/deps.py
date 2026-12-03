@@ -15,12 +15,12 @@
 
 """Proxy module for Waymo Open Dataset dependencies."""
 
-import tensorflow.compat.v1 as tf  # ty:ignore[unresolved-import]
+import tensorflow.compat.v1 as tf  # ty:ignore[import-not-found]
 
-from waymo_open_dataset import dataset_pb2, label_pb2  # ty:ignore[unresolved-import]
-from waymo_open_dataset.protos import camera_segmentation_pb2  # ty:ignore[unresolved-import]
-from waymo_open_dataset.utils import range_image_utils as waymo_range_image_utils  # ty:ignore[unresolved-import]
-from waymo_open_dataset.utils import transform_utils as waymo_transform_utils  # ty:ignore[unresolved-import]
+from waymo_open_dataset import dataset_pb2, label_pb2  # ty:ignore[import-not-found]
+from waymo_open_dataset.protos import camera_segmentation_pb2  # ty:ignore[import-not-found]
+from waymo_open_dataset.utils import range_image_utils as waymo_range_image_utils  # ty:ignore[import-not-found]
+from waymo_open_dataset.utils import transform_utils as waymo_transform_utils  # ty:ignore[import-not-found]
 
 
 # This module deliberately re-exports the Waymo Open Dataset symbols above so

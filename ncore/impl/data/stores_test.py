@@ -34,7 +34,7 @@ import unittest
 
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple, cast
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple, Union, cast
 from unittest import mock
 
 import fsspec.asyn
@@ -1998,7 +1998,12 @@ class TestMscVersionCheck(unittest.TestCase):
         RemoteFileSystem.all_requests = None
         self._tmp.cleanup()
 
-    def _open(self, version: Optional[str], protocol: str = MscRemoteFileSystem.protocol, use_async: bool = False):
+    def _open(
+        self,
+        version: Optional[str],
+        protocol: Union[str, Tuple[str, ...]] = MscRemoteFileSystem.protocol,
+        use_async: bool = False,
+    ):
         side_effect = importlib.metadata.PackageNotFoundError("multi-storage-client") if version is None else None
         with mock.patch.object(itar, "_msc_version", return_value=version, side_effect=side_effect):
             upath = UPath(f"{protocol}://{self.path}")

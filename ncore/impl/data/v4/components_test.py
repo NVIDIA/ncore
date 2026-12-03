@@ -1636,8 +1636,8 @@ class TestDataNewComponent(unittest.TestCase):
         )
 
         # Store all velocity measurements
-        for vel, ts in zip(ref_velocities, ref_velocity_timestamps):
-            velocity_writer.store_velocity(vel, ts)
+        for vel, ts in zip(ref_velocities, ref_velocity_timestamps.tolist()):
+            velocity_writer.store_velocity(np.asarray(vel), ts)
 
         # Finalize the extended dataset - this adds new component paths
         extended_store_paths = initial_store_paths + extended_store_writer.finalize()
@@ -1795,8 +1795,8 @@ class TestDataNewComponent(unittest.TestCase):
             group_name="velocity",
         )
 
-        for vel, acc, ts in zip(ref_velocities, ref_accelerations, ref_velocity_timestamps):
-            v2_writer.store_velocity_with_acceleration(vel, acc, ts)
+        for vel, acc, ts in zip(ref_velocities, ref_accelerations, ref_velocity_timestamps.tolist()):
+            v2_writer.store_velocity_with_acceleration(np.asarray(vel), np.asarray(acc), ts)
 
         v2_store_paths = v2_store_writer.finalize()
 
@@ -2169,7 +2169,7 @@ class TestPointCloudsComponent(unittest.TestCase):
         xyz_f64 = np.array([[1.0, 2.0, 3.0]], dtype=np.float64)
         with self.assertRaisesRegex(ValueError, "xyz must be of dtype float32, got float64"):
             pc_writer.store_pc(
-                xyz=xyz_f64,
+                xyz=cast(Any, xyz_f64),  # (deliberately of the wrong dtype)
                 reference_frame_id="world",
                 reference_frame_timestamp_us=500_000,
             )

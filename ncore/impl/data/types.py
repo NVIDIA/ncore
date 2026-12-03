@@ -1725,12 +1725,12 @@ class CuboidTrackObservation(dataclasses_json.DataClassJsonMixin):
         T_reference_world = pose_graph.evaluate_poses(
             self.reference_frame_id,
             anchor_frame_id,
-            np.array(self.reference_frame_timestamp_us, dtype=np.int64),
+            np.array(self.reference_frame_timestamp_us, dtype=np.uint64),
         )
         T_world_target = pose_graph.evaluate_poses(
             anchor_frame_id,
             target_frame_id,
-            np.array(target_frame_timestamp_us, dtype=np.int64),
+            np.array(target_frame_timestamp_us, dtype=np.uint64),
         )
 
         T_reference_target = T_world_target @ T_reference_world

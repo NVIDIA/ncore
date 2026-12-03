@@ -204,7 +204,7 @@ def get_boxes_for_sample_data(nusc: NuScenes, sample_data_token: str) -> List[Bo
 
             # Interpolate center
             center = [
-                np.interp(t, [t0, t1], [c0, c1])
+                float(np.interp(t, [t0, t1], [c0, c1]))
                 for c0, c1 in zip(prev_ann_rec["translation"], curr_ann_rec["translation"])
             ]
 

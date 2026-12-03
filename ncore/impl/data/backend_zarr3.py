@@ -46,8 +46,8 @@ from typing import (
     Callable,
     Coroutine,
     Dict,
+    Generator,
     Iterable,
-    Iterator,
     List,
     Literal,
     NamedTuple,
@@ -670,7 +670,7 @@ class Zarr3Backend(Backend[Store]):
 
     @staticmethod
     @contextlib.contextmanager
-    def _ignored_warnings() -> Iterator[None]:
+    def _ignored_warnings() -> Generator[None, None, None]:
         with warnings.catch_warnings():
             # compressed consolidated metadata records are not zarr nodes
             warnings.filterwarnings("ignore", message="Object at .* is not recognized as a component")

@@ -4156,7 +4156,7 @@ class TestIdealPinholeFromSource(unittest.TestCase):
                 return self
 
         with self.assertRaises(TypeError) as ctx:
-            _IncompleteCameraModelParameters(
+            _IncompleteCameraModelParameters(  # ty: ignore[abstract-class-instantiation]
                 resolution=np.array((640, 480), dtype=np.uint64),
                 shutter_type=ShutterType.GLOBAL,
             )
@@ -4494,7 +4494,7 @@ class TestExternalDistortionModelFactory(unittest.TestCase):
         # `ABC` does not prevent instantiation without an abstract method, and `type()` is
         # deliberately non-abstract, so the base guards itself explicitly.
         with self.assertRaises(TypeError):
-            ExternalDistortionParameters()
+            ExternalDistortionParameters()  # ty: ignore[abstract-class-instantiation]
 
     def test_encode_decode_roundtrip_with_distortion(self):
         # The round-trip through the encode/decode helpers, which carry the type beside the camera

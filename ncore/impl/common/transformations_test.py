@@ -785,7 +785,7 @@ class TestMotionCompensatorRegression(unittest.TestCase):
 
     def _pose_graph(self) -> PoseGraphInterpolator:
         """sensor -(static)-> rig -(dynamic, turning and accelerating)-> world -(static)-> world_global"""
-        timestamps_us = self.T0 + np.array([0, 100_000, 200_000, 300_000], dtype=np.uint64)
+        timestamps_us = np.array([0, 100_000, 200_000, 300_000], dtype=np.uint64) + np.uint64(self.T0)
         T_rig_worlds = np.stack(
             [
                 np.block([[R.from_euler("z", yaw).as_matrix(), np.array(t).reshape(3, 1)], [np.array([0, 0, 0, 1])]])
@@ -938,8 +938,8 @@ class TestMotionCompensatorRegression(unittest.TestCase):
     def test_multiple_time_dependent_edges(self):
         """Pose timestamps of all time-dependent edges on the path are grid breakpoints (here a moving sensor on a
         moving rig, with differently timed poses)"""
-        rig_timestamps_us = self.T0 + np.array([0, 100_000, 200_000], dtype=np.uint64)
-        sensor_timestamps_us = self.T0 + np.array([0, 33_000, 66_000, 200_000], dtype=np.uint64)
+        rig_timestamps_us = np.array([0, 100_000, 200_000], dtype=np.uint64) + np.uint64(self.T0)
+        sensor_timestamps_us = np.array([0, 33_000, 66_000, 200_000], dtype=np.uint64) + np.uint64(self.T0)
         pose_graph = PoseGraphInterpolator(
             [
                 PoseGraphInterpolator.Edge(

@@ -37,7 +37,7 @@ if TYPE_CHECKING:
     from tools.ncore_vis.data_loader import DataLoader
 
     # Circular import: renderer imports components, components need NCoreVisRenderer for type annotations
-    from tools.ncore_vis.renderer import (  # type: ignore[import-not-found]  # ty: ignore[unresolved-import]
+    from tools.ncore_vis.renderer import (  # type: ignore[import-not-found]  # ty: ignore[import-not-found]
         NCoreVisRenderer,
     )
 

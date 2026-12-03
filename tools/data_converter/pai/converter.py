@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Callable, Literal, cast
 
 import click
-import DracoPy  # ty:ignore[unresolved-import]
+import DracoPy  # ty:ignore[import-not-found]
 import imageio
 import numpy as np
 import PyNvVideoCodec as nvc
@@ -783,7 +783,7 @@ class _PaiConversionMixin:
             decoder = nvc.SimpleDecoder(
                 str(video_path),
                 use_device_memory=False,
-                output_color_type=nvc.OutputColorType.RGB,  # ty: ignore[unresolved-attribute]
+                output_color_type=nvc.OutputColorType.RGB,  # ty: ignore[missing-attribute]
             )
 
             for frame_idx in tqdm.tqdm(range(len(timestamps_df)), desc=f"Camera {camera_id}"):

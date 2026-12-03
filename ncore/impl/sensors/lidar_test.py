@@ -118,7 +118,7 @@ class TestLidarFieldOfViewContract(unittest.TestCase):
                 return "incomplete-lidar-fov-test"
 
         with self.assertRaises(TypeError) as ctx:
-            _IncompleteLidarModelParameters()
+            _IncompleteLidarModelParameters()  # ty: ignore[abstract-class-instantiation]
         message = str(ctx.exception)
         self.assertIn("get_vertical_fov", message)
         self.assertIn("get_horizontal_fov", message)
@@ -246,7 +246,7 @@ class TestLidarModelFactory(unittest.TestCase):
         # `ABC` does not prevent instantiation without an abstract method, and `type()` is
         # deliberately non-abstract, so the base guards itself explicitly.
         with self.assertRaises(TypeError):
-            LidarModelParameters()
+            LidarModelParameters()  # ty: ignore[abstract-class-instantiation]
 
     def test_abstract_base_declares_serialization(self):
         # Parameters can be serialized through the abstract type without narrowing
