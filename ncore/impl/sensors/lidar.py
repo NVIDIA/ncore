@@ -479,7 +479,7 @@ class RowOffsetStructuredSpinningLidarModel(
 
         # Compute the NN of each grid ray in the sensor rays
         # TODO: can we move this to torch/CUDA? do we assume that we always have access?
-        kdtree = scipy_spatial.cKDTree(sensor_rays.sensor_rays.cpu().numpy())  # ty:ignore[unresolved-attribute]
+        kdtree = scipy_spatial.cKDTree(sensor_rays.sensor_rays.cpu().numpy())  # ty:ignore[missing-attribute]
         _, idxs = kdtree.query(grid_rays.sensor_rays.cpu().numpy())
         idxs = to_torch(idxs, device=self.device, dtype=torch.int32)
 

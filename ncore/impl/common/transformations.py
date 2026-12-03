@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     # torch is used for type annotations only - this module deliberately keeps its
     # runtime dependencies to numpy + scipy (see //ncore/impl/common:pylib_transformations),
     # so 'torch' is not resolvable to the type checker here.
-    import torch  # type: ignore[import-not-found]  # noqa: F401  # ty: ignore[unresolved-import]
+    import torch  # type: ignore[import-not-found]  # noqa: F401  # ty: ignore[import-not-found]
 
 
 def time_bounds(timestamps_us: List[int], seek_sec: Optional[float], duration_sec: Optional[float]) -> tuple[int, int]:

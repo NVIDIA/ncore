@@ -294,7 +294,7 @@ class TestRelativeAngle(unittest.TestCase):
         self.assertEqual(float(rel.relative_angle_rad[0]), 0.0)
         # A strictly-decreasing CW sweep has strictly-increasing relative angles.
         self.assertTrue(np.all(np.diff(rel.relative_angle_rad) > 0))
-        self.assertTrue(np.all(~rel.wrap_around_flag))
+        self.assertFalse(np.any(rel.wrap_around_flag))
 
     def test_matches_float64_reference(self) -> None:
         """float32 and float64 inputs agree to float32 precision."""

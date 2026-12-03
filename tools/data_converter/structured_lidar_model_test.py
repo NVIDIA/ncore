@@ -345,7 +345,7 @@ class TestStructuredLidarModel(unittest.TestCase):
         col_az = optimized.column_azimuths_rad
         rel = data_util.relative_angle(col_az[0], col_az, "cw")
         self.assertTrue(np.all(np.diff(rel.relative_angle_rad) > 0))
-        span = float(col_az.astype(np.float64).max() - col_az.astype(np.float64).min())
+        span = float(np.ptp(col_az.astype(np.float64)))
         self.assertLess(span, 2 * np.pi)
 
         # The global offset must be absorbed: residual on observed columns small.
@@ -818,8 +818,8 @@ class TestStructuredLidarModel(unittest.TestCase):
         bank2 = offsets[16:].astype(np.float64)
 
         # Both banks should span similar ranges (same timing pattern)
-        range1 = bank1.max() - bank1.min()
-        range2 = bank2.max() - bank2.min()
+        range1 = float(np.ptp(bank1))
+        range2 = float(np.ptp(bank2))
         self.assertAlmostEqual(range1, range2, places=5)
 
     # --- compute_model_consistency tests ---------------------------------------

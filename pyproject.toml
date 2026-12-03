@@ -53,6 +53,7 @@ error-on-warning = true
 include = ["ncore/impl/data/backend_zarr2.py"]
 
 [tool.ty.overrides.rules]
-unresolved-import = "ignore"
-unresolved-attribute = "ignore"
+import-not-found = "ignore"
+missing-attribute = "ignore"
+missing-union-attribute = "ignore"
 deprecated = "ignore"

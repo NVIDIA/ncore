@@ -31,6 +31,7 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Dict,
+    Generator,
     Iterator,
     List,
     Literal,
@@ -95,7 +96,7 @@ def check_zarr_format(zarr_format: int) -> ZarrFormat:
             f"zarr format v{zarr_format} is not supported by zarr-python {zarr.__version__} "
             f"(supported: {', '.join(f'v{f}' for f in SUPPORTED_ZARR_FORMATS)})"
         )
-    return cast(ZarrFormat, zarr_format)
+    return zarr_format
 
 
 def _resolve_chunks(
@@ -423,7 +424,7 @@ class Array(_Node):
             _backend.write(self._array, selection, data)
 
     @contextlib.contextmanager
-    def _write_once(self) -> Iterator[None]:
+    def _write_once(self) -> Generator[None, None, None]:
         """Raises :class:`RecordExistsError` naming the array and the chunk for chunks written already (indexed tar
         archives)"""
         try:

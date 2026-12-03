@@ -25,7 +25,7 @@ import io
 import tempfile
 import unittest
 
-from typing import Any, Awaitable, Callable, Iterator, List, Literal, Optional, Tuple, TypeVar, cast
+from typing import Any, Awaitable, Callable, Generator, List, Literal, Optional, Tuple, TypeVar, cast
 from unittest import mock
 
 import numpy as np
@@ -80,7 +80,7 @@ T = TypeVar("T")
 
 
 @contextlib.contextmanager
-def _array_reads() -> Iterator[List[str]]:
+def _array_reads() -> Generator[List[str], None, None]:
     """Records the array reads issued while active: "async" for asynchronous reads, "sync" for synchronous reads"""
     reads: List[str] = []
     read, read_async = nodes.Array.read, nodes.Array.read_async
