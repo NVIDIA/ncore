@@ -245,7 +245,7 @@ resolution). When omitted, the source resolution is kept. For example::
      - Directory for the exported frames (and rectified intrinsics, if rectifying)
    * - ``--camera-id``
      - ``camera_front_wide_120fov``
-     - Camera sensor to export image frames for
+     - Camera sensor (image-based or video) to export frames of
    * - ``--start-frame`` / ``--stop-frame`` / ``--step-frame``
      - all / all / 1
      - Frame export range and downsampling step
