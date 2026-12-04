@@ -20,7 +20,7 @@ reads (:meth:`~ncore.data.CameraSensorProtocol.get_frame_image` and its variants
 
 1. the decoder passed to the call (``decoder=``), else
 2. the process-wide default decoder of the frame type (``image_decoders.set_default(...)``), else
-3. the built-in decoder of the frame type (``"pil"`` for images).
+3. the built-in decoder of the frame type (``"pil"`` for images, ``"pynvvideocodec"`` for videos if installed).
 
 Decoders return decoded images as arrays of shape ``[H, W, C]`` in the memory of their device
 (:class:`~ncore.data.Device`), referenced as :class:`~ncore.data.DLPackArray`: e.g., numpy arrays of decoders on the
@@ -31,9 +31,11 @@ frame data directly.
 Decoders signal the encodings they decode (:meth:`ImageDecoder.supports`): images are described by their
 :class:`ImageEncoding`, of an :class:`ImageEncoding.Codec` (e.g., ``ImageEncoding.Codec.JPEG``; image format names
 parse with :meth:`ImageEncoding.parse`, ignoring case and aliases such as "jpg"). Supporting further image codecs is
-an update of NCore.
+an update of NCore. Videos are described by their :class:`VideoEncoding` (codec, resolution, chroma format, bit depth
+and the colour description the stream states), and decoded from :class:`EncodedVideoClip` s; video decoders convert
+their YUV frames to RGB with the reference conversions of :class:`YuvToRgb`.
 
-Decoder types are registered by name in the :class:`DecoderRegistry` of their frame type (:data:`image_decoders`, e.g.,
+Decoder types are registered by name in the :class:`DecoderRegistry` of their frame type (:data:`image_decoders`, :data:`video_decoders`, e.g.,
 by out-of-tree decoders on import of their module), and created with their options:
 
 .. code-block:: python
@@ -46,6 +48,9 @@ by out-of-tree decoders on import of their module), and created with their optio
 
 from ncore.impl.data.frame_codecs.image import EncodedImageData, ImageDecoder, ImageEncoding, image_decoders
 from ncore.impl.data.frame_codecs.registry import DecoderRegistry
+from ncore.impl.data.frame_codecs.video import EncodedVideoClip, VideoEncoding
+from ncore.impl.data.frame_codecs.video_frames import VideoDecoder, VideoFrameCache, video_decoders
+from ncore.impl.data.frame_codecs.yuv import YuvToRgb
 
 
 __all__ = [
@@ -55,4 +60,12 @@ __all__ = [
     "EncodedImageData",
     "ImageDecoder",
     "image_decoders",
+    # video encodings / clips / decoders
+    "VideoEncoding",
+    "EncodedVideoClip",
+    "VideoDecoder",
+    "video_decoders",
+    "VideoFrameCache",
+    # YUV to RGB conversions of video frames
+    "YuvToRgb",
 ]

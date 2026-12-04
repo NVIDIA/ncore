@@ -26,6 +26,9 @@ py_library(
     deps = [
         "//ncore/impl/data/frame_codecs:pylib_image",
         "//ncore/impl/data/frame_codecs:pylib_registry",
+        "//ncore/impl/data/frame_codecs:pylib_video",
+        "//ncore/impl/data/frame_codecs:pylib_video_frames",
+        "//ncore/impl/data/frame_codecs:pylib_yuv",
     ],
 )
 
