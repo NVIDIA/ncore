@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from ncore.impl.data.frame_codecs import image, registry
+from ncore.impl.data.frame_codecs import image, registry, video, video_frames, yuv
 
 
 def test_public_names():
@@ -22,7 +22,10 @@ def test_public_names():
 
     assert len(public.__all__) == len(set(public.__all__))
     for name in public.__all__:
-        assert any(getattr(public, name) is getattr(module, name, None) for module in (image, registry)), name
+        assert any(
+            getattr(public, name) is getattr(module, name, None)
+            for module in (image, registry, video, video_frames, yuv)
+        ), name
 
 
 def test_types_are_public_in_ncore_data():

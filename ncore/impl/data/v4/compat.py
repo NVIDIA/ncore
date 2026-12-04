@@ -40,6 +40,7 @@ import PIL.Image as PILImage
 from typing_extensions import override
 from upath import UPath
 
+from ncore.impl.common.async_util import run_in_thread
 from ncore.impl.common.transformations import HalfClosedInterval, MotionCompensator, PoseGraphInterpolator
 from ncore.impl.common.util import unpack_optional
 from ncore.impl.data.compat import (
@@ -52,8 +53,11 @@ from ncore.impl.data.compat import (
     AsyncRayBundleSensorProtocol,
     AsyncSensorProtocol,
     AsyncSequenceLoaderProtocol,
+    AsyncVideoCameraSensorProtocol,
     RayBundleSensorProtocol,
 )
+from ncore.impl.data.frame_codecs.video import EncodedVideoClip, VideoEncoding
+from ncore.impl.data.frame_codecs.video_frames import DEFAULT_CACHED_GOPS, VideoDecoder, VideoFrameCache
 from ncore.impl.data.itar import DEFAULT_INDEX_TAIL_READ_SIZE, IndexTailRetention
 from ncore.impl.data.json_types import JsonDocument
 from ncore.impl.data.types import (
@@ -79,6 +83,7 @@ from ncore.impl.data.v4.components import (
     PosesComponent,
     RadarSensorComponent,
     SequenceComponentGroupsReader,
+    VideoCameraSensorComponent,
 )
 
 
@@ -105,6 +110,9 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         cuboids_component_group_name: Name of the cuboids component group to load
         motion_compensator_parameters: Parameters of the motion compensation of the ray bundle sensors' point
             clouds (defaults to the exact method)
+        video_cache_gops: GOPs of decoded frames cached per video camera (sequential reads decode each GOP once; the
+            cached RGB frames take about ``video_cache_gops * gop_length * width * height * 3`` bytes per camera, 0
+            disables caching)
     """
 
     def __init__(
@@ -117,6 +125,7 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         masks_component_group_name: Optional[str] = "default",
         cuboids_component_group_name: Optional[str] = "default",
         motion_compensator_parameters: Optional[MotionCompensator.Parameters] = None,
+        video_cache_gops: int = DEFAULT_CACHED_GOPS,
     ):
         self._reader: SequenceComponentGroupsReader = reader
 
@@ -144,6 +153,15 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         self._cameras_readers: Dict[str, CameraSensorComponent.Reader] = self._reader.open_component_readers(
             CameraSensorComponent.Reader
         )
+        self._video_cameras_readers: Dict[str, VideoCameraSensorComponent.Reader] = self._reader.open_component_readers(
+            VideoCameraSensorComponent.Reader
+        )
+        # (camera sensor ids are unique across camera types: intrinsics, masks and poses are keyed by them)
+        if duplicate_ids := sorted(self._cameras_readers.keys() & self._video_cameras_readers.keys()):
+            raise ValueError(f"Cameras {duplicate_ids} are stored both as image-based and as video cameras")
+        # (caches of the GOP-wise decoded frames of video cameras, of the configured size)
+        for video_camera_reader in self._video_cameras_readers.values():
+            video_camera_reader.frame_cache = VideoFrameCache(video_camera_reader, max_cached_gops=video_cache_gops)
         self._lidars_readers: Dict[str, LidarSensorComponent.Reader] = self._reader.open_component_readers(
             LidarSensorComponent.Reader
         )
@@ -309,6 +327,8 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
     @override
     def reload_resources(self) -> None:
         self._reader.reload_resources()
+        # (the caches of decoded video frames reset themselves in forked processes, including the caches of sensors
+        # created before forking)
 
     @override
     def get_sequence_meta(self) -> JsonDocument:
@@ -321,6 +341,11 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
     @override
     def camera_ids(self) -> List[str]:
         return list(self._cameras_readers.keys())
+
+    @property
+    @override
+    def video_camera_ids(self) -> List[str]:
+        return list(self._video_cameras_readers.keys())
 
     @property
     @override
@@ -347,14 +372,22 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
 
         def __init__(
             self,
-            reader: Union[CameraSensorComponent.Reader, LidarSensorComponent.Reader, RadarSensorComponent.Reader],
+            reader: Union[
+                CameraSensorComponent.Reader,
+                VideoCameraSensorComponent.Reader,
+                LidarSensorComponent.Reader,
+                RadarSensorComponent.Reader,
+            ],
             *,
             pose_graph: PoseGraphInterpolator,
         ):
             self._pose_graph = pose_graph
 
             self._reader: Union[
-                CameraSensorComponent.Reader, LidarSensorComponent.Reader, RadarSensorComponent.Reader
+                CameraSensorComponent.Reader,
+                VideoCameraSensorComponent.Reader,
+                LidarSensorComponent.Reader,
+                RadarSensorComponent.Reader,
             ] = reader
 
             # frame timestamps (loaded by the reader when opened)
@@ -416,8 +449,50 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
                 self.frames_timestamps_us[frame_index, FrameTimepoint.END.value].item()
             )
 
-    class CameraSensor(Sensor, AsyncCameraSensorProtocol):
-        """Camera sensor implementation for V4 data.
+    class _CameraSensorBase(Sensor):
+        """Common parts of camera sensors of all types: intrinsic model and masks"""
+
+        def __init__(
+            self,
+            reader: Union[CameraSensorComponent.Reader, VideoCameraSensorComponent.Reader],
+            *,
+            pose_graph: PoseGraphInterpolator,
+            model_parameters: CameraModelParameters,
+            mask_reader: Optional[MasksComponent.Reader] = None,
+        ):
+            super().__init__(reader, pose_graph=pose_graph)
+
+            self._mask_reader: Optional[MasksComponent.Reader] = mask_reader
+            self._model_parameters: CameraModelParameters = model_parameters
+
+        @property
+        def model_parameters(self) -> CameraModelParameters:
+            """Returns parameters specific to the camera's intrinsic model"""
+            return self._model_parameters
+
+        def get_mask_images(self) -> Dict[str, PILImage.Image]:
+            """Returns all available named camera mask images"""
+
+            # No mask reader available, return empty dict
+            if self._mask_reader is None:
+                return {}
+
+            return dict(self._mask_reader.get_camera_mask_images(self.sensor_id))
+
+        async def get_mask_images_async(self) -> Dict[str, PILImage.Image]:
+            """Returns all available named camera mask images, read asynchronously (concurrently)"""
+
+            if (mask_reader := self._mask_reader) is None:
+                return {}
+
+            mask_names = mask_reader.get_camera_mask_names(self.sensor_id)
+            images = await asyncio.gather(
+                *(mask_reader.get_camera_mask_image_async(self.sensor_id, mask_name) for mask_name in mask_names)
+            )
+            return dict(zip(mask_names, images))
+
+    class CameraSensor(_CameraSensorBase, AsyncCameraSensorProtocol):
+        """Camera sensor implementation for V4 data (image-based cameras).
 
         Args:
             reader: Camera component reader
@@ -434,43 +509,11 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
             model_parameters: CameraModelParameters,
             mask_reader: Optional[MasksComponent.Reader] = None,
         ):
-            super().__init__(reader, pose_graph=pose_graph)
-
-            self._mask_reader: Optional[MasksComponent.Reader] = mask_reader
-            self._model_parameters: CameraModelParameters = model_parameters
+            super().__init__(reader, pose_graph=pose_graph, model_parameters=model_parameters, mask_reader=mask_reader)
 
         @property
         def camera_reader(self) -> CameraSensorComponent.Reader:
             return cast(CameraSensorComponent.Reader, self._reader)
-
-        @property
-        @override
-        def model_parameters(self) -> CameraModelParameters:
-            """Returns parameters specific to the camera's intrinsic model"""
-            return self._model_parameters
-
-        @override
-        def get_mask_images(self) -> Dict[str, PILImage.Image]:
-            """Returns all available named camera mask images"""
-
-            # No mask reader available, return empty dict
-            if self._mask_reader is None:
-                return {}
-
-            return dict(self._mask_reader.get_camera_mask_images(self.sensor_id))
-
-        @override
-        async def get_mask_images_async(self) -> Dict[str, PILImage.Image]:
-            """Returns all available named camera mask images, read asynchronously (concurrently)"""
-
-            if (mask_reader := self._mask_reader) is None:
-                return {}
-
-            mask_names = mask_reader.get_camera_mask_names(self.sensor_id)
-            images = await asyncio.gather(
-                *(mask_reader.get_camera_mask_image_async(self.sensor_id, mask_name) for mask_name in mask_names)
-            )
-            return dict(zip(mask_names, images))
 
         @override
         def get_frame_handle(self, frame_index: int) -> AsyncCameraSensorProtocol.EncodedImageDataHandleProtocol:
@@ -478,6 +521,100 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
             return self.camera_reader.get_frame_handle(
                 self.frames_timestamps_us[frame_index, FrameTimepoint.END.value].item()
             )
+
+    class VideoCameraSensor(_CameraSensorBase, AsyncVideoCameraSensorProtocol):
+        """Video camera sensor implementation for V4 data.
+
+        Args:
+            reader: Video camera component reader
+            pose_graph: Pose graph interpolator for coordinate transformations
+            model_parameters: Camera intrinsic model parameters
+            mask_reader: Masks component reader for camera masks (None: the camera has no masks)
+
+        Frames are decoded GOP-wise and cached by the reader (see
+        :attr:`~ncore.data.v4.VideoCameraSensorComponent.Reader.frame_cache`): sensors of a camera share its cache.
+        """
+
+        def __init__(
+            self,
+            reader: VideoCameraSensorComponent.Reader,
+            *,
+            pose_graph: PoseGraphInterpolator,
+            model_parameters: CameraModelParameters,
+            mask_reader: Optional[MasksComponent.Reader] = None,
+        ):
+            super().__init__(reader, pose_graph=pose_graph, model_parameters=model_parameters, mask_reader=mask_reader)
+
+        @property
+        def video_camera_reader(self) -> VideoCameraSensorComponent.Reader:
+            return cast(VideoCameraSensorComponent.Reader, self._reader)
+
+        @property
+        @override
+        def video_encoding(self) -> VideoEncoding:
+            return self.video_camera_reader.encoding
+
+        @override
+        def get_frame_clips(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
+            return self.video_camera_reader.get_frame_clips(frame_indices)
+
+        @override
+        async def get_frame_clips_async(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
+            return await self.video_camera_reader.get_frame_clips_async(frame_indices)
+
+        def _decode(self, frame_indices: Sequence[int], decoder: Optional[VideoDecoder]) -> List[npt.NDArray[np.uint8]]:
+            """Decodes frames to CPU arrays"""
+            # (new arrays: callers may modify the returned images in place, as the ones of image-based cameras)
+            return self.video_camera_reader.decode_frame_arrays(frame_indices, decoder)
+
+        @override
+        def get_frame_image(self, frame_index: int, *, decoder: Optional[VideoDecoder] = None) -> PILImage.Image:
+            return PILImage.fromarray(self._decode([frame_index], decoder)[0])
+
+        @override
+        def get_frame_image_array(
+            self, frame_index: int, *, decoder: Optional[VideoDecoder] = None
+        ) -> npt.NDArray[np.uint8]:
+            return self._decode([frame_index], decoder)[0]
+
+        @override
+        def get_frame_images(
+            self, frame_indices: Sequence[int], *, decoder: Optional[VideoDecoder] = None
+        ) -> List[PILImage.Image]:
+            return [PILImage.fromarray(a) for a in self._decode(frame_indices, decoder)]
+
+        @override
+        def get_frame_image_arrays(
+            self, frame_indices: Sequence[int], *, decoder: Optional[VideoDecoder] = None
+        ) -> List[npt.NDArray[np.uint8]]:
+            return self._decode(frame_indices, decoder)
+
+        @override
+        async def get_frame_image_async(
+            self, frame_index: int, *, decoder: Optional[VideoDecoder] = None
+        ) -> PILImage.Image:
+            return (await self.get_frame_images_async([frame_index], decoder=decoder))[0]
+
+        @override
+        async def get_frame_image_array_async(
+            self, frame_index: int, *, decoder: Optional[VideoDecoder] = None
+        ) -> npt.NDArray[np.uint8]:
+            return (await self.get_frame_image_arrays_async([frame_index], decoder=decoder))[0]
+
+        @override
+        async def get_frame_images_async(
+            self, frame_indices: Sequence[int], *, decoder: Optional[VideoDecoder] = None
+        ) -> List[PILImage.Image]:
+            return [
+                PILImage.fromarray(a) for a in await self.get_frame_image_arrays_async(frame_indices, decoder=decoder)
+            ]
+
+        @override
+        async def get_frame_image_arrays_async(
+            self, frame_indices: Sequence[int], *, decoder: Optional[VideoDecoder] = None
+        ) -> List[npt.NDArray[np.uint8]]:
+            # (reads and decodes on a worker thread: decoding blocks, and reads of clips are part of decoding GOPs)
+            return await run_in_thread(self._decode, list(frame_indices), decoder)
 
     @staticmethod
     def _sensor_reader(readers: Mapping[str, CR], sensor_id: str, sensor_type: str) -> CR:
@@ -492,6 +629,15 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
     def get_camera_sensor(self, sensor_id: str) -> AsyncCameraSensorProtocol:
         return self.CameraSensor(
             reader=self._sensor_reader(self._cameras_readers, sensor_id, "camera"),
+            mask_reader=self._masks_reader,
+            pose_graph=self._pose_graph,
+            model_parameters=self._intrinsics_reader.get_camera_model_parameters(sensor_id),
+        )
+
+    @override
+    def get_video_camera_sensor(self, sensor_id: str) -> AsyncVideoCameraSensorProtocol:
+        return self.VideoCameraSensor(
+            reader=self._sensor_reader(self._video_cameras_readers, sensor_id, "video camera"),
             mask_reader=self._masks_reader,
             pose_graph=self._pose_graph,
             model_parameters=self._intrinsics_reader.get_camera_model_parameters(sensor_id),
