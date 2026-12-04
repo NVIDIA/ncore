@@ -109,4 +109,9 @@ Decoder Plugins
 ---------------
 
 Decoders are plain classes implementing :class:`ImageDecoder` or :class:`VideoDecoder`, configured by their
-constructor options, and optionally registered by name.
+constructor options, and optionally registered by name. An example CPU video decoder based on PyAV (e.g., for data
+loader worker processes without GPUs; not part of NCore, see its notes on FFmpeg licensing):
+
+.. literalinclude:: ../examples/video_decoders/pyav_decoder.py
+   :language: python
+   :start-at: from __future__ import annotations

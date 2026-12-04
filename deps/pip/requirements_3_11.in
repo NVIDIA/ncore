@@ -23,6 +23,7 @@
 -r requirements_nuscenes.in
 -r requirements_argoverse2.in
 -r requirements_pai.in
+-r requirements_examples.in
 
 # Public API restrictions for 3.11
 # torch 2.7+ supports numpy 2.x natively, no constraint needed
