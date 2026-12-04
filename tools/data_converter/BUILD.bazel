@@ -36,6 +36,45 @@ py_library(
 #################################################################
 
 py_library(
+    name = "pylib_video_passthrough",
+    srcs = [
+        "video_passthrough.py",
+    ],
+    deps = [
+        "//ncore/data:pylib",
+        "//ncore/data/frame_codecs:pylib",
+        "//ncore/data/v4:pylib",
+        "//ncore/impl/data/frame_codecs:pylib_video",
+        requirement("numpy"),
+        requirement("PyNvVideoCodec"),
+    ],
+)
+
+pytest_test(
+    name = "pytest_video_passthrough",
+    srcs = ["video_passthrough_test.py"],
+    args = ["--import-mode=importlib"],
+    data = [
+        "@test-data-video//:containers",
+        "@test-data-video//:fixtures",
+    ],
+    # (PyNvVideoCodec is locked for python 3.11 only)
+    python_versions = ["3.11"],
+    deps = [
+        ":pylib_video_passthrough",
+        "//ncore/data/frame_codecs:pylib",
+        "//ncore/data/v4:pylib",
+        "//ncore/geometry:pylib",
+        "//ncore/impl/data/frame_codecs:pylib_nvc",
+        requirement("numpy"),
+        requirement("universal_pathlib"),
+        "@rules_python//python/runfiles",
+    ],
+)
+
+#################################################################
+
+py_library(
     name = "pylib_structured_lidar_model",
     srcs = [
         "structured_lidar_model.py",
