@@ -1803,9 +1803,12 @@ class TestDataNewComponent(unittest.TestCase):
         # Try to open with v1 reader - should fail because it doesn't support v2
         v2_reader = SequenceComponentGroupsReader(component_group_paths=v2_store_paths)
 
-        # This should return empty dict because v1 reader doesn't support v2
-        v1_readers_for_v2 = v2_reader.open_component_readers(VelocityComponent.Reader)
+        # This should return empty dict because v1 reader doesn't support v2 (logging the skipped component)
+        with self.assertLogs("ncore.impl.data.v4.components", level="WARNING") as logs:
+            v1_readers_for_v2 = v2_reader.open_component_readers(VelocityComponent.Reader)
         self.assertEqual(len(v1_readers_for_v2), 0, "v1 reader should not be able to read v2 components")
+        self.assertEqual(len(logs.output), 1)
+        self.assertRegex(logs.output[0], "'com.myorg.velocity' instance 'velocity_v2': version 'v2' is not supported")
         # v1 reader correctly skips v2 components (returns empty dict)
 
         # But backward-compatible reader should work

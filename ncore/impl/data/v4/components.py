@@ -665,8 +665,16 @@ class SequenceComponentGroupsReader:
                 if component_instance_name in ret:
                     raise RuntimeError(f"Component instance {component_instance_name} encountered multiple times")
 
-                # check if the reader supports the component version
-                if not component_reader_type.supports_component_version(component_group.attr_str("component_version")):
+                # check if the reader supports the component version (components of other versions are skipped, e.g.,
+                # of newer versions of NCore: logged, as they are missing from the readers returned)
+                if not component_reader_type.supports_component_version(
+                    component_version := component_group.attr_str("component_version")
+                ):
+                    _logger.warning(
+                        f"Skipping component {component_name!r} instance {component_instance_name!r}: version "
+                        f"{component_version!r} is not supported by {component_reader_type.__qualname__} (written by "
+                        "another version of NCore?)"
+                    )
                     continue
 
                 # each reader caches the nodes of its component
