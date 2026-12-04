@@ -89,6 +89,8 @@ py_library(
         "//ncore/impl/common:pylib_async_util",
         "//ncore/impl/common:pylib_transformations",
         "//ncore/impl/data/frame_codecs:pylib_image",
+        "//ncore/impl/data/frame_codecs:pylib_video",
+        "//ncore/impl/data/frame_codecs:pylib_video_frames",
         requirement("numpy"),
         requirement("pillow"),
         requirement("typing_extensions"),

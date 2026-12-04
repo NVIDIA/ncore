@@ -60,6 +60,8 @@ from upath import UPath
 from ncore.impl.common.async_util import run_in_thread
 from ncore.impl.common.transformations import HalfClosedInterval, PoseGraphInterpolator
 from ncore.impl.data.frame_codecs.image import EncodedImageData, ImageDecoder, _decode_images
+from ncore.impl.data.frame_codecs.video import EncodedVideoClip, VideoEncoding
+from ncore.impl.data.frame_codecs.video_frames import VideoDecoder
 from ncore.impl.data.json_types import JsonDocument
 from ncore.impl.data.types import (
     CameraLabelDescriptor,
@@ -113,7 +115,7 @@ class SequenceLoaderProtocol(Protocol):
 
     @property
     def camera_ids(self) -> List[str]:
-        """All camera sensor IDs in the sequence"""
+        """All (image-based) camera sensor IDs in the sequence (see :attr:`video_camera_ids` for video cameras)"""
         ...
 
     @property
@@ -130,6 +132,23 @@ class SequenceLoaderProtocol(Protocol):
     def pose_graph(self) -> PoseGraphInterpolator:
         """The pose graph representing all static and dynamic transformations in the sequence"""
         ...
+
+    @property
+    def video_camera_ids(self) -> List[str]:
+        """All video camera sensor IDs in the sequence (cameras storing their frames as video, see
+        :meth:`get_video_camera_sensor`; camera sensor IDs are unique across image-based and video cameras)"""
+        return []
+
+    def get_camera_sensor_frames(self, sensor_id: str) -> CameraSensorFramesProtocol:
+        """Returns the frames API of a camera sensor of any type (an image-based camera of :attr:`camera_ids`, or a
+        video camera of :attr:`video_camera_ids`)"""
+        if sensor_id in self.video_camera_ids:
+            return self.get_video_camera_sensor(sensor_id)
+        return self.get_camera_sensor(sensor_id)
+
+    def get_video_camera_sensor(self, sensor_id: str) -> VideoCameraSensorProtocol:
+        """Returns a video camera sensor (see :attr:`video_camera_ids`)"""
+        raise KeyError(f"No video camera sensor {sensor_id!r} (the sequence loader has no video cameras)")
 
     def get_camera_sensor(self, sensor_id: str) -> CameraSensorProtocol:
         """Returns a camera sensor instance for a given sensor id"""
@@ -502,6 +521,50 @@ class CameraSensorProtocol(CameraSensorFramesProtocol, Protocol):
             "List[npt.NDArray[np.uint8]]",
             _decode_images([self.get_frame_data(i) for i in frame_indices], decoder, pil=False),
         )
+
+
+@runtime_checkable
+class VideoCameraSensorProtocol(CameraSensorFramesProtocol, Protocol):
+    """VideoCameraSensorProtocol provides access to camera sensors storing their frames as video (*video cameras*):
+    their decoded frames (decoded GOP-wise, with the given video decoder, else the default video decoder, see
+    :mod:`ncore.data.frame_codecs`), and their encoded video clips"""
+
+    @property
+    def video_encoding(self) -> VideoEncoding:
+        """The encoding of the camera's video"""
+        ...
+
+    def get_frame_clips(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
+        """Returns the encoded video clips decoding the given frames (frames sharing GOPs share their clip, see
+        :class:`ncore.data.frame_codecs.EncodedVideoClip`)"""
+        ...
+
+    # Decoded frame access: these reads return PIL images / numpy arrays, in CPU memory: their decoders need to decode
+    # to the CPU (decoders of other devices, e.g., GPU decoders returning frames in GPU memory, decode the camera's
+    # clips directly). Batch reads decode each GOP of their frames once.
+
+    def get_frame_image(self, frame_index: int, *, decoder: Optional[VideoDecoder] = None) -> PILImage.Image:
+        """Returns the frame's decoded image (decoded by a CPU decoder)"""
+        ...
+
+    def get_frame_image_array(
+        self, frame_index: int, *, decoder: Optional[VideoDecoder] = None
+    ) -> npt.NDArray[np.uint8]:
+        """Returns the frame's decoded image as array [H,W,C] (decoded by a CPU decoder)"""
+        ...
+
+    def get_frame_images(
+        self, frame_indices: Sequence[int], *, decoder: Optional[VideoDecoder] = None
+    ) -> List[PILImage.Image]:
+        """Returns the decoded images of multiple frames (decoding each GOP of the frames once, by a CPU decoder)"""
+        ...
+
+    def get_frame_image_arrays(
+        self, frame_indices: Sequence[int], *, decoder: Optional[VideoDecoder] = None
+    ) -> List[npt.NDArray[np.uint8]]:
+        """Returns the decoded images of multiple frames as arrays [H,W,C] (decoding each GOP of the frames once, by a
+        CPU decoder)"""
+        ...
 
 
 #: References encoded image data without loading it (e.g., file-based, container-based, memory-based): an alias of
@@ -1140,6 +1203,43 @@ class AsyncCameraSensorProtocol(AsyncCameraSensorFramesProtocol, CameraSensorPro
 
 
 @runtime_checkable
+class AsyncVideoCameraSensorProtocol(AsyncCameraSensorFramesProtocol, VideoCameraSensorProtocol, Protocol):
+    """A video camera sensor with asynchronous reads of its data (see :class:`VideoCameraSensorProtocol` for the
+    synchronous API)"""
+
+    async def get_frame_clips_async(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
+        """Returns the encoded video clips decoding the given frames, read asynchronously"""
+        ...
+
+    async def get_frame_image_async(
+        self, frame_index: int, *, decoder: Optional[VideoDecoder] = None
+    ) -> PILImage.Image:
+        """Returns the frame's decoded image (decoded by a CPU decoder), read and decoded on a worker thread"""
+        ...
+
+    async def get_frame_image_array_async(
+        self, frame_index: int, *, decoder: Optional[VideoDecoder] = None
+    ) -> npt.NDArray[np.uint8]:
+        """Returns the frame's decoded image as array [H,W,C] (decoded by a CPU decoder), read and decoded on a worker
+        thread"""
+        ...
+
+    async def get_frame_images_async(
+        self, frame_indices: Sequence[int], *, decoder: Optional[VideoDecoder] = None
+    ) -> List[PILImage.Image]:
+        """Returns the decoded images of multiple frames (decoded by a CPU decoder), read and decoded on a worker
+        thread"""
+        ...
+
+    async def get_frame_image_arrays_async(
+        self, frame_indices: Sequence[int], *, decoder: Optional[VideoDecoder] = None
+    ) -> List[npt.NDArray[np.uint8]]:
+        """Returns the decoded images of multiple frames as arrays [H,W,C] (decoded by a CPU decoder), read and
+        decoded on a worker thread"""
+        ...
+
+
+@runtime_checkable
 class AsyncRayBundleSensorProtocol(AsyncSensorProtocol, RayBundleSensorProtocol, Protocol):
     """A ray-bundle sensor with asynchronous reads of its data (see :class:`RayBundleSensorProtocol` for the
     synchronous API)"""
@@ -1252,6 +1352,16 @@ class AsyncSequenceLoaderProtocol(SequenceLoaderProtocol, Protocol):
             camera = loader.get_camera_sensor(camera_id)
             return await asyncio.gather(*(camera.get_frame_data_async(i) for i in frame_indices))
     """
+
+    def get_camera_sensor_frames(self, sensor_id: str) -> AsyncCameraSensorFramesProtocol:
+        """Returns the frames API of a camera sensor of any type (with asynchronous reads)"""
+        if sensor_id in self.video_camera_ids:
+            return self.get_video_camera_sensor(sensor_id)
+        return self.get_camera_sensor(sensor_id)
+
+    def get_video_camera_sensor(self, sensor_id: str) -> AsyncVideoCameraSensorProtocol:
+        """Returns a video camera sensor (with asynchronous reads)"""
+        raise KeyError(f"No video camera sensor {sensor_id!r} (the sequence loader has no video cameras)")
 
     def get_camera_sensor(self, sensor_id: str) -> AsyncCameraSensorProtocol:
         """Returns a camera sensor instance (with asynchronous reads) for a given sensor id"""

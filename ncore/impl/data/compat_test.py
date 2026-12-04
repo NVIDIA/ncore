@@ -33,6 +33,7 @@ ASYNC_PROTOCOLS: Dict[Type[Any], Type[Any]] = {
     compat.AsyncSensorProtocol: compat.SensorProtocol,
     compat.AsyncCameraSensorFramesProtocol: compat.CameraSensorFramesProtocol,
     compat.AsyncCameraSensorProtocol: compat.CameraSensorProtocol,
+    compat.AsyncVideoCameraSensorProtocol: compat.VideoCameraSensorProtocol,
     compat.AsyncCameraSensorProtocol.EncodedImageDataHandleProtocol: (
         compat.CameraSensorProtocol.EncodedImageDataHandleProtocol
     ),
@@ -63,6 +64,14 @@ SYNC_READS: Dict[Type[Any], List[str]] = {
         "get_frame_image_arrays",
     ],
     compat.CameraSensorProtocol.EncodedImageDataHandleProtocol: ["get_data"],
+    compat.VideoCameraSensorProtocol: [
+        "get_frame_clips",
+        "get_mask_images",
+        "get_frame_image",
+        "get_frame_image_array",
+        "get_frame_images",
+        "get_frame_image_arrays",
+    ],
     compat.RayBundleSensorProtocol: [
         "get_frame_ray_bundle_direction",
         "get_frame_ray_bundle_timestamp_us",
@@ -81,6 +90,8 @@ SYNC_READS: Dict[Type[Any], List[str]] = {
 # Accessors of synchronous protocols returning other protocol types: (async protocol, method) -> narrowed return type
 NARROWED_ACCESSORS: Dict[Tuple[Type[Any], str], str] = {
     (compat.AsyncSequenceLoaderProtocol, "get_camera_sensor"): "AsyncCameraSensorProtocol",
+    (compat.AsyncSequenceLoaderProtocol, "get_video_camera_sensor"): "AsyncVideoCameraSensorProtocol",
+    (compat.AsyncSequenceLoaderProtocol, "get_camera_sensor_frames"): "AsyncCameraSensorFramesProtocol",
     (compat.AsyncSequenceLoaderProtocol, "get_lidar_sensor"): "AsyncLidarSensorProtocol",
     (compat.AsyncSequenceLoaderProtocol, "get_radar_sensor"): "AsyncRadarSensorProtocol",
     (compat.AsyncSequenceLoaderProtocol, "get_point_clouds_source"): "AsyncPointCloudsSourceProtocol",
@@ -171,6 +182,15 @@ class TestCameraSensorFramesProtocol(unittest.TestCase):
     def test_camera_protocols_are_frames_protocols(self) -> None:
         self.assertIn(compat.CameraSensorFramesProtocol, compat.CameraSensorProtocol.__mro__)
         self.assertIn(compat.AsyncCameraSensorFramesProtocol, compat.AsyncCameraSensorProtocol.__mro__)
+        self.assertIn(compat.CameraSensorFramesProtocol, compat.VideoCameraSensorProtocol.__mro__)
+        self.assertIn(compat.AsyncCameraSensorFramesProtocol, compat.AsyncVideoCameraSensorProtocol.__mro__)
+
+    def test_image_and_video_cameras_are_separate(self) -> None:
+        """Image-based and video cameras only share the frames protocol"""
+        self.assertNotIn(compat.CameraSensorProtocol, compat.VideoCameraSensorProtocol.__mro__)
+        self.assertNotIn(compat.VideoCameraSensorProtocol, compat.CameraSensorProtocol.__mro__)
+        self.assertNotIn("get_frame_handle", _protocol_members(compat.AsyncVideoCameraSensorProtocol))
+        self.assertNotIn("get_frame_clips", _protocol_members(compat.AsyncCameraSensorProtocol))
 
     def test_reduced_api(self) -> None:
         """The frames protocol has no encoded frame access and no decoder choice (decoders are camera type specific)"""

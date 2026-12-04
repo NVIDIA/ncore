@@ -32,6 +32,7 @@ from ncore.impl.data.compat import (
     AsyncRayBundleSensorProtocol,
     AsyncSensorProtocol,
     AsyncSequenceLoaderProtocol,
+    AsyncVideoCameraSensorProtocol,
     CameraLabelsProtocol,
     CameraSensorFramesProtocol,
     CameraSensorProtocol,
@@ -43,6 +44,7 @@ from ncore.impl.data.compat import (
     RayBundleSensorProtocol,
     SensorProtocol,
     SequenceLoaderProtocol,
+    VideoCameraSensorProtocol,
 )
 from ncore.impl.data.json_types import Json, JsonDocument, JsonDocumentLike, JsonLike
 from ncore.impl.data.types import (
@@ -140,6 +142,7 @@ __all__ = [
     "SensorProtocol",
     "CameraSensorFramesProtocol",
     "CameraSensorProtocol",
+    "VideoCameraSensorProtocol",
     "LidarSensorProtocol",
     "RadarSensorProtocol",
     "RayBundleSensorProtocol",
@@ -151,6 +154,7 @@ __all__ = [
     "AsyncSensorProtocol",
     "AsyncCameraSensorFramesProtocol",
     "AsyncCameraSensorProtocol",
+    "AsyncVideoCameraSensorProtocol",
     "AsyncRayBundleSensorProtocol",
     "AsyncLidarSensorProtocol",
     "AsyncRadarSensorProtocol",
