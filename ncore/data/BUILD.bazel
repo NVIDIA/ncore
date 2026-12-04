@@ -28,6 +28,7 @@ py_library(
         "//ncore/impl/data:pylib_json_types",
         "//ncore/impl/data:pylib_types",
         "//ncore/impl/data:pylib_util",
+        "//ncore/impl/data/frame_codecs:pylib_image",
     ],
 )
 
@@ -36,5 +37,6 @@ pytest_test(
     srcs = ["test.py"],
     deps = [
         ":pylib",
+        "//ncore/data/frame_codecs:pylib",
     ],
 )

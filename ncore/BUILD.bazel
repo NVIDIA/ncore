@@ -23,6 +23,7 @@ py_library(
     visibility = ["//visibility:public"],
     deps = [
         "@ncore_repo//ncore/data:pylib",
+        "@ncore_repo//ncore/data/frame_codecs:pylib",
         "@ncore_repo//ncore/data/stores:pylib",
         "@ncore_repo//ncore/data/v4:pylib",
         "@ncore_repo//ncore/data_converter:pylib",
