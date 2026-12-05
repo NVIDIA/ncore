@@ -25,7 +25,11 @@ import cv2
 import numpy as np
 import tqdm
 
-from ncore.data import CameraModelParameters, IdealPinholeCameraModelParameters, SequenceLoaderProtocol
+from ncore.data import (
+    CameraModelParameters,
+    IdealPinholeCameraModelParameters,
+    SequenceLoaderProtocol,
+)
 from ncore.data.v4 import SequenceComponentGroupsReader, SequenceLoaderV4
 from ncore.impl.data.types import encode_camera_model_parameters
 from ncore.impl.data.util import padded_index_string
@@ -76,7 +80,10 @@ class CLIBaseParams:
 @click.group()
 @click.option("--output-dir", type=str, help="Path to the output folder", required=True)
 @click.option(
-    "--camera-id", type=str, help="Camera sensor to export image frames for", default="camera_front_wide_120fov"
+    "--camera-id",
+    type=str,
+    help="Camera sensor (image-based or video) to export frames of",
+    default="camera_front_wide_120fov",
 )
 @click.option(
     "--start-frame", type=click.IntRange(min=0, max_open=True), help="Initial frame to be exported", default=None
@@ -230,7 +237,8 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
     logging.basicConfig(level=logging.INFO)
     logger = logging.getLogger(__name__)
 
-    sensor = loader.get_camera_sensor(params.camera_id)
+    # (image-based or video camera)
+    sensor = loader.get_camera_sensor_frames(params.camera_id)
 
     # Create output path
     output_path = Path(params.output_dir)
@@ -273,16 +281,29 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
             (int(w), int(h)),
         )
 
+    # Image-based cameras export their encoded images as is, video cameras export decoded frames (as PNG)
+    image_sensor = loader.get_camera_sensor(params.camera_id) if params.camera_id in loader.camera_ids else None
+
     for frame_index in tqdm.tqdm(indices):
-        # Load encoded frame data
-        image_data = sensor.get_frame_data(frame_index)
+        # Load encoded frame data (decoded on use)
+        image_data = image_sensor.get_frame_data(frame_index) if image_sensor is not None else None
+        decoded_rgb: Optional[np.ndarray] = None
+
+        def frame_rgb() -> np.ndarray:
+            nonlocal decoded_rgb
+            if decoded_rgb is None:
+                decoded_rgb = (
+                    np.asarray(image_data.get_decoded_image())
+                    if image_data is not None
+                    else sensor.get_frame_image_array(frame_index)
+                )
+            return decoded_rgb
 
         # Decode the image up front when rectifying (the pixels change, so the encoded
         # source bytes can no longer be passed through verbatim)
         rectified_rgb: Optional[np.ndarray] = None
         if rectificator is not None:
-            source_rgb = np.asarray(image_data.get_decoded_image())
-            rectified_rgb = rectificator.apply(source_rgb).cpu().numpy().astype(np.uint8)
+            rectified_rgb = rectificator.apply(frame_rgb()).cpu().numpy().astype(np.uint8)
 
         # Store frame data to image files
         if params.encode_images:
@@ -292,10 +313,10 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
                 else str(sensor.get_frame_timestamp_us(frame_index))
             )
 
-            if rectified_rgb is not None:
-                # Re-encode the rectified image (cv2 expects BGR)
+            if rectified_rgb is not None or image_data is None:
+                # Encode the rectified / decoded image (cv2 expects BGR)
                 out_file = output_path / Path(fname).with_suffix(".png")
-                cv2.imwrite(str(out_file), rectified_rgb[..., ::-1])
+                cv2.imwrite(str(out_file), (rectified_rgb if rectified_rgb is not None else frame_rgb())[..., ::-1])
             else:
                 with open(
                     output_path / Path(fname).with_suffix(f".{image_data.get_encoded_image_format()}"),
@@ -305,7 +326,7 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
 
         # Encode frame to video
         if video_writer:
-            image_rgb = rectified_rgb if rectified_rgb is not None else np.asarray(image_data.get_decoded_image())
+            image_rgb = rectified_rgb if rectified_rgb is not None else frame_rgb()
             image_bgr = image_rgb[..., ::-1]  # invert last dimension from RGB -> BGR (reverse RGB)
 
             video_writer.write(image_bgr)
