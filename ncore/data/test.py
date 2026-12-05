@@ -36,6 +36,9 @@ def test_json_types():
 def test_public_names():
     """The package exposes the data types and protocols of the implementation (the same objects)"""
     expected = {
+        "Device": types.Device,
+        "CPU_DEVICE": types.CPU_DEVICE,
+        "DLPackArray": types.DLPackArray,
         "LabelSource": types.LabelSource,
         "FrameTimepoint": types.FrameTimepoint,
         "ShutterType": types.ShutterType,
@@ -52,7 +55,6 @@ def test_public_names():
         "ParaxialPinholeGeometry": types.ParaxialPinholeGeometry,
         "SpinningLidarModelParameters": types.SpinningLidarModelParameters,
         "StructuredSpinningLidarModelParameters": types.StructuredSpinningLidarModelParameters,
-        "EncodedImageData": types.EncodedImageData,
         "EncodedImageHandle": compat.CameraSensorProtocol.EncodedImageDataHandleProtocol,
         "CameraModelParameters": types.CameraModelParameters,
         "ConcreteCameraModelParametersUnion": types.ConcreteCameraModelParametersUnion,
@@ -77,6 +79,7 @@ def test_public_names():
         "JsonDocumentLike": json_types.JsonDocumentLike,
         "SequenceLoaderProtocol": compat.SequenceLoaderProtocol,
         "SensorProtocol": compat.SensorProtocol,
+        "CameraSensorFramesProtocol": compat.CameraSensorFramesProtocol,
         "CameraSensorProtocol": compat.CameraSensorProtocol,
         "LidarSensorProtocol": compat.LidarSensorProtocol,
         "RadarSensorProtocol": compat.RadarSensorProtocol,
@@ -86,6 +89,7 @@ def test_public_names():
         "CameraLabelsProtocol": compat.CameraLabelsProtocol,
         "AsyncSequenceLoaderProtocol": compat.AsyncSequenceLoaderProtocol,
         "AsyncSensorProtocol": compat.AsyncSensorProtocol,
+        "AsyncCameraSensorFramesProtocol": compat.AsyncCameraSensorFramesProtocol,
         "AsyncCameraSensorProtocol": compat.AsyncCameraSensorProtocol,
         "AsyncRayBundleSensorProtocol": compat.AsyncRayBundleSensorProtocol,
         "AsyncLidarSensorProtocol": compat.AsyncLidarSensorProtocol,
@@ -108,3 +112,28 @@ def test_point_clouds_source_adapter_keyword_only_parameters():
     ):
         parameters = inspect.signature(adapter.__init__).parameters.values()
         assert [p.name for p in parameters if p.kind is p.KEYWORD_ONLY] == ["return_index", "promote_generic_data"]
+
+
+def test_deprecated_encoded_image_data_alias():
+    """EncodedImageData moved to ncore.data.frame_codecs, ncore.data and ncore.impl.data.types keep it as deprecated
+    aliases, warning once per process (e.g., not per frame read by earlier readers)"""
+    import subprocess
+    import sys
+
+    code = """
+import warnings
+warnings.simplefilter("always")
+import ncore.data
+import ncore.data.frame_codecs as frame_codecs
+from ncore.impl.data import types
+for module in (ncore.data, types):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        aliases = [module.EncodedImageData for _ in range(3)]
+    assert all(alias is frame_codecs.EncodedImageData for alias in aliases)
+    assert [w.category for w in caught] == [DeprecationWarning], (module, caught)
+print("ok")
+"""
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert result.stdout.strip() == "ok", result.stderr
+    assert "EncodedImageData" not in public.__all__

@@ -221,9 +221,15 @@ Sensor components (cameras, lidars, radars) share a common frame-based structure
 
 .. code-block:: text
 
-   cameras/{camera_id}/frames/{frame_name}/
-   ├── image () |Sx  (encoded image, attrs: format: str)
-   └── generic_data/...
+   cameras/{camera_id}/frames/
+   ├── {attrs: image_format: str}  (the image format shared by all frames, ncore >= 20.1)
+   └── {frame_name}/
+       ├── image () |Sx  (encoded image, attrs: format: str)
+       └── generic_data/...
+
+Image formats are stored as the values of :class:`ncore.data.frame_codecs.ImageEncoding.Codec` (``"jpeg"``,
+``"png"``, ``"webp"``, ``"tiff"``, ``"bmp"``; aliases such as ``"jpg"`` are normalized when writing). Data of earlier
+versions may store other format names, which are decoded with PIL.
 
 *Lidar Sensor Frames*:
 
