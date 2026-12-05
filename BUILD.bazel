@@ -40,6 +40,7 @@ alias(
 package_group(
     name = "code_package_group",
     packages = [
+        "//docs/examples/...",
         "//ncore/...",
         "//tools/...",
     ],

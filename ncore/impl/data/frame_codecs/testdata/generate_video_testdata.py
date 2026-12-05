@@ -20,9 +20,9 @@ with PyAV, and stores per clip: the stream encoding, the container-free packets 
 and display ranks), MD5 digests of the reference decode of all frames (YUV 4:2:0 planes, decoded sequentially from
 the MP4) and the reference planes of the last frame.
 
-Run with an environment providing ffmpeg (with libx264 / libx265 / libsvtav1), numpy and av:
+Requires ffmpeg (with libx264 / libx265 / libsvtav1) on the PATH. Run with
 
-    python ncore/impl/data/frame_codecs/testdata/generate_video_testdata.py <output directory>
+    bazel run //ncore/impl/data/frame_codecs:generate_video_testdata -- <output directory>
 
 and publish the output directory as a new version of the test-data-video package (see MODULE.bazel).
 """
@@ -196,7 +196,7 @@ def generate(name: str, args: List[str], output_dir: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output_dir", type=Path)
-    output_dir = parser.parse_args().output_dir
+    output_dir = parser.parse_args().output_dir.absolute()
     output_dir.mkdir(parents=True, exist_ok=True)
     for name, args in FIXTURES.items():
         generate(name, args, output_dir)
