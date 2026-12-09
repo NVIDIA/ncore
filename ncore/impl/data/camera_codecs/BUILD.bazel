@@ -45,6 +45,8 @@ py_library(
     deps = [
         ":pylib_image",
         ":pylib_registry",  # (the package)
+        ":pylib_video",
+        ":pylib_video_frames",
         requirement("typing_extensions"),
     ],
 )
@@ -113,6 +115,118 @@ pytest_test(
     deps = [
         ":pylib_defaults",
         ":pylib_image",
+        ":pylib_video",
+        ":pylib_video_frames",
         "//ncore/impl/data:pylib_types",
+    ],
+)
+
+py_library(
+    name = "pylib_video",
+    srcs = ["video.py"],
+    deps = [
+        "//ncore/impl/data:pylib_json_types",
+    ],
+)
+
+pytest_test(
+    name = "pytest_video",
+    srcs = ["video_test.py"],
+    data = ["@test-data-video//:fixtures"],
+    deps = [
+        ":pylib_video",
+        "//ncore/impl/data:pylib_json_types",
+        requirement("numpy"),
+        "@rules_python//python/runfiles",
+    ],
+)
+
+py_library(
+    name = "pylib_yuv",
+    srcs = ["yuv.py"],
+    deps = [
+        ":pylib_video",
+        # (imported on use only)
+        requirement("numpy"),
+        requirement("torch"),
+    ],
+)
+
+pytest_test(
+    name = "pytest_yuv",
+    srcs = ["yuv_test.py"],
+    deps = [
+        ":pylib_video",
+        ":pylib_yuv",
+        requirement("numpy"),
+        requirement("parameterized"),
+        requirement("torch"),
+    ],
+)
+
+py_library(
+    name = "pylib_video_frames",
+    srcs = ["video_frames.py"],
+    deps = [
+        ":pylib_arrays",
+        ":pylib_registry",
+        ":pylib_video",
+        "//ncore/impl/data:pylib_types",
+        requirement("numpy"),
+        # (imported on use only, for frames in the memory of other devices than the CPU)
+        requirement("torch"),
+        requirement("typing_extensions"),
+    ],
+)
+
+pytest_test(
+    name = "pytest_video_frames",
+    srcs = ["video_frames_test.py"],
+    deps = [
+        ":pylib_defaults",
+        ":pylib_registry",
+        ":pylib_video",
+        ":pylib_video_frames",
+        "//ncore/impl/data:pylib_types",
+        requirement("numpy"),
+    ],
+)
+
+# Optional PyNvVideoCodec video decoder (the "video" extra of the package)
+py_library(
+    name = "pylib_nvc",
+    srcs = ["nvc.py"],
+    deps = [
+        ":pylib_video",
+        ":pylib_video_frames",
+        ":pylib_yuv",
+        "//ncore/impl/data:pylib_types",
+        requirement("numpy"),
+        requirement("PyNvVideoCodec"),
+        requirement("torch"),
+    ],
+)
+
+pytest_test(
+    name = "pytest_nvc",
+    srcs = ["nvc_test.py"],
+    data = ["@test-data-video//:fixtures"],
+    # (PyNvVideoCodec is locked for python 3.11 only)
+    python_versions = ["3.11"],
+    deps = [
+        ":pylib_decoded_images",
+        ":pylib_defaults",
+        ":pylib_nvc",
+        ":pylib_video",
+        ":pylib_video_frames",
+        ":pylib_yuv",
+        "//ncore/impl/common:pylib_transformations",
+        "//ncore/impl/data:pylib_types",
+        "//ncore/impl/data/v4:pylib_components",
+        requirement("numpy"),
+        requirement("parameterized"),
+        requirement("torch"),
+        requirement("universal_pathlib"),
+        "@rules_python//python/runfiles",
     ],
 )

@@ -137,6 +137,13 @@ http_archive(
     urls = ["https://maven.pkg.github.com/NVIDIA/ncore/com/nvidia/ncore/test-data-v4-trimmed/0.2/test-data-v4-trimmed-0.2.tar.gz"],
 )
 
+# video test data (synthetic H.264 / HEVC / AV1 streams, see ncore/impl/data/camera_codecs/testdata/generate_video_testdata.py)
+http_archive(
+    name = "test-data-video",
+    sha256 = "f1f342d638a5a0337678cbf9ef8664d5b4a37f9245838bb13e9a894e72d916cf",
+    urls = ["https://maven.pkg.github.com/NVIDIA/ncore/com/nvidia/ncore/test-data-video/0.1/test-data-video-0.1.tar.gz"],
+)
+
 # documentation binary data
 http_archive(
     name = "ncore_docs_data",

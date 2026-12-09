@@ -47,8 +47,11 @@ types:
 * :class:`~ncore.data.v4.IntrinsicsComponent` - Camera and lidar intrinsic
   calibration parameters
 * :class:`~ncore.data.v4.MasksComponent` - Static masks associated with sensors
-* :class:`~ncore.data.v4.CameraSensorComponent` - Camera frame data including
-  images
+* :class:`~ncore.data.v4.CameraSensorComponent` - Camera frame data of image
+  cameras (each frame an encoded image)
+* :class:`~ncore.data.v4.VideoCameraSensorComponent` - Camera frame data of
+  video cameras (H.264 / HEVC / AV1 bitstreams passed through without
+  re-encoding)
 * :class:`~ncore.data.v4.LidarSensorComponent` - Lidar frame data including
   point clouds
 * :class:`~ncore.data.v4.RadarSensorComponent` - Radar frame data including
@@ -212,12 +215,12 @@ Sensor components (cameras, lidars, radars) share a common frame-based structure
            │   └── frames_timestamps_us: [N, 2] uint64  (start, end per frame)
            │
            └── {frame_name}/  (keyed by end-of-frame timestamp)
-               ├── {sensor_specific_data}
+               ├── {sensor_specific_frame_data}
                └── generic_data/
                    ├── {attrs: generic_meta_data}
                    └── {named datasets}...
 
-*Camera Sensor Frames*:
+*Camera Sensor Frames* (image cameras, storing each frame as an encoded image):
 
 .. code-block:: text
 
@@ -234,6 +237,54 @@ as ``"jpeg"``) and reject other formats. Readers take the encoding of a camera's
 the camera-level ``image_format`` attribute, or, for data written by ncore <= 20.0, from the ``format`` of the first
 frame. Frames of data stored in other formats (e.g., ``"ppm"``) can't be decoded, while the other data of such cameras
 (timestamps, poses, masks, generic data) remains readable.
+
+*Video Camera Sensor Frames*:
+
+Video cameras (:class:`~ncore.data.v4.VideoCameraSensorComponent`, a separate component from image cameras) store the
+compressed video bitstream of a camera recording as is (passed through without re-encoding): H.264 / HEVC as Annex B
+byte streams, AV1 as OBU streams. The bitstream is a sequence of *packets*, one compressed frame each, in decode order
+(which differs from display order for streams with B-frames: frames referencing later frames are stored after them).
+The packets are split into *GOPs*: a keyframe and the packets following it in decode order up to the next keyframe;
+each GOP is stored as one blob.
+
+The frames of video cameras (their timestamps and generic data, in display order) are stored as for image cameras,
+without images: the frame data of video cameras is the video. Packets required to decode frames, but which are not
+frames of the camera themselves (e.g., preceding a cut of the recording to the sequence time range), are *decode-only*
+packets (frame index -1). Each packet also stores the display rank of its frame (its unique position in display order
+within the video, also of decode-only packets): decoders identify the image decoded from each packet by it. GOPs with
+leading frames ("open GOPs", frames displayed before their keyframe, which reference the previous GOP) are decoded
+starting at the previous GOP (``gop_decode_start``).
+
+The video's index is stored with the attributes of the ``video`` group, so it is part of the store's consolidated
+metadata: opening a video camera requires no reads beyond the metadata (each read is a separate request on remote
+stores), and decoding frames reads the blobs of their GOPs only. The index takes about 30 bytes of metadata per packet
+(e.g., about 1 MB for 20 minutes of 30 fps video), read whenever the store is opened. Its integers are signed 64-bit
+integers (int64): frame indices use -1 for decode-only packets, which unsigned integers can't represent, and int64
+holds any offset and size of a GOP blob.
+
+.. code-block:: text
+
+   video_cameras/{camera_id}/
+   ├── frames/...  (frame meta-data: timestamps / generic data, as for image cameras, without images)
+   └── video/
+       ├── {attrs}
+       │   ├── encoding: {codec: "h264" | "hevc" | "av1", width, height, chroma_format, bit_depth,
+       │   │              color: {primaries, transfer, matrix (ITU-T H.273 code points),
+       │   │                      range: "limited" | "full" | "unspecified"}}  (as stated by the stream)
+       │   ├── codec_config: str  (base64: parameter sets / sequence header, prepended to decoded clips)
+       │   ├── gop_count: int  (G)
+       │   ├── gop_decode_start: [G] int64  (first GOP of the clips decoding each GOP)
+       │   └── packets: [P, 5] int64  (per packet, in decode order: GOP, byte offset within the GOP, byte size,
+       │                               frame index (-1: decode-only packet), display rank (unique))
+       └── gops/{gop}  () |Sx  (packets of the GOP, concatenated in decode order)
+
+Frames of video cameras are decoded by pluggable video decoders (see :mod:`ncore.data.camera_codecs`) from *clips*:
+runs of whole GOPs decodable on their own, holding the requested frames. The colour description is stored as stated by
+the stream: decoders choose the YUV to RGB conversion of unstated fields when decoding. Camera sensor IDs are unique
+across image and video cameras.
+
+Video cameras require ncore 20.2 or newer: older versions don't read ``video_cameras`` components (sequences with such
+cameras open without them).
 
 *Lidar Sensor Frames*:
 

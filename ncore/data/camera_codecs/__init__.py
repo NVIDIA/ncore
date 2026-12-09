@@ -39,6 +39,13 @@ and images of other color spaces (e.g., LAB) are not supported.
 Camera masks and image-encoded camera labels hold values (e.g., palette indices, class ids), not colors: decoders
 implementing :class:`ImageValuesDecoder` decode their stored values (their reads take ``decoders=``; the built-in PIL
 decoder implements it).
+
+Videos are described by their :class:`VideoEncoding` (codec, resolution, chroma format, bit depth and the colour
+description the stream states). The images of video frames are decoded from :class:`EncodedVideoClip` s (runs of whole
+GOPs decodable on their own) by :class:`VideoDecoder` instances, registered in :data:`video_decoders`, to RGB images
+with C = 3; video decoders convert their YUV images to RGB with the reference conversions of :class:`YuvToRgb`.
+:class:`VideoFrameCache` decodes the images of the frames of videos GOP-wise and caches them. The built-in video decoder
+``"pynvvideocodec"`` (installed with the ``video`` extra of the package) decodes on the GPU (NVDEC).
 """
 
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
@@ -51,6 +58,9 @@ from ncore.impl.data.camera_codecs.image import (
     image_decoders,
 )
 from ncore.impl.data.camera_codecs.registry import DecoderRegistry
+from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoEncoding
+from ncore.impl.data.camera_codecs.video_frames import VideoDecoder, VideoFrameCache, video_decoders
+from ncore.impl.data.camera_codecs.yuv import YuvToRgb
 
 
 __all__ = [
@@ -67,4 +77,12 @@ __all__ = [
     "image_decoders",
     # decoded images
     "DecodedImage",
+    # video encodings / clips / decoders
+    "VideoEncoding",
+    "EncodedVideoClip",
+    "VideoDecoder",
+    "video_decoders",
+    "VideoFrameCache",
+    # YUV to RGB conversions of decoded video images
+    "YuvToRgb",
 ]

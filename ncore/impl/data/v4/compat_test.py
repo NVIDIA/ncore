@@ -32,7 +32,6 @@ from upath import UPath
 
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.common.util import unpack_optional
-from ncore.impl.data.camera_codecs import defaults
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
 from ncore.impl.data.camera_codecs.defaults import CameraDecoders, set_default_decoders
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding, PILImageDecoder
@@ -1537,10 +1536,7 @@ class TestCompatV4CameraReads(unittest.TestCase):
 
     def test_decoders_of_other_camera_kinds_are_ignored(self) -> None:
         """Decoders of other camera kinds than image cameras are ignored: image cameras decode with the default image
-        decoders"""
-        other_kind = mock.patch.dict(defaults._REGISTRIES, {"video": defaults._REGISTRIES["image"]})
-        other_kind.start()
-        self.addCleanup(other_kind.stop)
+        decoders (also if the decoders of the other kind are image decoders: the key states the kind)"""
         other, default = _MarkerImageDecoder(), _MarkerImageDecoder()
         set_default_decoders({"image": [default]})
         self._all_reads(cast(CameraDecoders, {"video": [other]}))

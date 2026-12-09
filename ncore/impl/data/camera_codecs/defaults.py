@@ -20,12 +20,14 @@ from __future__ import annotations
 
 import threading
 
-from typing import Dict, List, Literal, Mapping, Optional, Sequence, cast
+from typing import Dict, List, Literal, Mapping, Optional, Sequence, Union, cast, overload
 
 from typing_extensions import TypedDict
 
 from ncore.impl.data.camera_codecs.image import ImageDecoder, ImageEncoding, image_decoders
 from ncore.impl.data.camera_codecs.registry import DecoderRegistry
+from ncore.impl.data.camera_codecs.video import VideoEncoding
+from ncore.impl.data.camera_codecs.video_frames import VideoDecoder, video_decoders
 
 
 class CameraDecoders(TypedDict, total=False):
@@ -39,13 +41,17 @@ class CameraDecoders(TypedDict, total=False):
 
     #: The decoders of the images of image cameras
     image: Sequence[ImageDecoder]
+    #: The decoders of the videos of video cameras
+    video: Sequence[VideoDecoder]
 
 
 #: The camera kinds of the decoders (the keys of CameraDecoders)
-_Kind = Literal["image"]
+_Kind = Literal["image", "video"]
 
 #: The registries of the decoder types of the camera kinds, providing their built-in decoders
-_REGISTRIES: Dict[str, DecoderRegistry[ImageDecoder, ImageEncoding]] = {"image": image_decoders}
+_REGISTRIES: Dict[
+    str, Union[DecoderRegistry[ImageDecoder, ImageEncoding], DecoderRegistry[VideoDecoder, VideoEncoding]]
+] = {"image": image_decoders, "video": video_decoders}
 
 #: The configured default decoders (None: the built-in default decoders), see set_default_decoders()
 _default_decoders: Optional[CameraDecoders] = None
@@ -72,7 +78,8 @@ def set_default_decoders(decoders: Optional[CameraDecoders]) -> None:
 
     Reads without decoders decode with the default decoders, reads with decoders missing a camera kind with the
     default decoders of the kind. A kind missing from the default decoders decodes with its built-in decoders (images:
-    the PIL decoder), e.g., ``set_default_decoders({"image": [...]})`` keeps the built-in decoders of other kinds.
+    the PIL decoder; videos: the PyNvVideoCodec decoder, if installed), e.g., ``set_default_decoders({"image": [...]})``
+    keeps the built-in video decoders.
 
     Raises ValueError for unknown camera kinds, and TypeError for decoders of a kind that aren't a list.
     """
@@ -84,11 +91,27 @@ def set_default_decoders(decoders: Optional[CameraDecoders]) -> None:
 
 def get_default_decoders() -> CameraDecoders:
     """Returns the process-wide default decoders of reads (see :func:`set_default_decoders`): the decoders of each
-    camera kind (the built-in decoders of kinds not configured), as a new dict of new lists"""
+    camera kind (the built-in decoders of kinds not configured), as a new dict of new lists.
+
+    Without the optional built-in video decoder (PyNvVideoCodec, the ``video`` extra) installed, the video list is
+    empty: reads of video cameras with the default decoders raise LookupError naming how to install it, while passing
+    the returned empty list back (e.g., ``decoders=get_default_decoders()``) raises the plain LookupError of an empty
+    list of decoders.
+    """
     return cast(CameraDecoders, {kind: list(_decoders_for(None, cast(_Kind, kind))) for kind in _REGISTRIES})
 
 
-def _decoders_for(decoders: Optional[CameraDecoders], kind: _Kind) -> Sequence[ImageDecoder]:
+@overload
+def _decoders_for(decoders: Optional[CameraDecoders], kind: Literal["image"]) -> Sequence[ImageDecoder]: ...
+
+
+@overload
+def _decoders_for(decoders: Optional[CameraDecoders], kind: Literal["video"]) -> Sequence[VideoDecoder]: ...
+
+
+def _decoders_for(
+    decoders: Optional[CameraDecoders], kind: _Kind
+) -> Union[Sequence[ImageDecoder], Sequence[VideoDecoder]]:
     """Returns the decoders of a camera kind to decode the images of a read with (passed to
     :meth:`DecoderRegistry.resolve`): the read's decoders of the kind, else the default decoders of the kind, else the
     built-in decoders of the kind. Decoders of other kinds are ignored.
@@ -98,9 +121,11 @@ def _decoders_for(decoders: Optional[CameraDecoders], kind: _Kind) -> Sequence[I
     if decoders is not None:
         given = _validated(decoders)
         if kind in given:
-            return cast(List[ImageDecoder], given[kind])
+            # (validated as a list; its decoders are of the kind of their key, as typed by CameraDecoders)
+            return cast(Union[List[ImageDecoder], List[VideoDecoder]], given[kind])
     with _default_lock:
         default = _default_decoders
     if default is not None and kind in default:
-        return list(default[kind])
+        # (the decoders of the kind of their key, as typed by CameraDecoders)
+        return cast(Union[List[ImageDecoder], List[VideoDecoder]], list(default[kind]))
     return _REGISTRIES[kind]._builtin_decoders()

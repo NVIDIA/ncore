@@ -28,6 +28,9 @@ py_library(
         "//ncore/impl/data/camera_codecs:pylib_defaults",
         "//ncore/impl/data/camera_codecs:pylib_image",
         "//ncore/impl/data/camera_codecs:pylib_registry",
+        "//ncore/impl/data/camera_codecs:pylib_video",
+        "//ncore/impl/data/camera_codecs:pylib_video_frames",
+        "//ncore/impl/data/camera_codecs:pylib_yuv",
     ],
 )
 

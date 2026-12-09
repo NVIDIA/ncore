@@ -16,7 +16,7 @@
 import ncore.data as data
 import ncore.data.camera_codecs as public
 
-from ncore.impl.data.camera_codecs import decoded_images, defaults, image, registry
+from ncore.impl.data.camera_codecs import decoded_images, defaults, image, registry, video, video_frames, yuv
 
 
 def test_public_names() -> None:
@@ -32,6 +32,12 @@ def test_public_names() -> None:
         "DecoderRegistry": registry.DecoderRegistry,
         "image_decoders": image.image_decoders,
         "DecodedImage": decoded_images.DecodedImage,
+        "VideoEncoding": video.VideoEncoding,
+        "EncodedVideoClip": video.EncodedVideoClip,
+        "VideoDecoder": video_frames.VideoDecoder,
+        "video_decoders": video_frames.video_decoders,
+        "VideoFrameCache": video_frames.VideoFrameCache,
+        "YuvToRgb": yuv.YuvToRgb,
     }
     assert len(public.__all__) == len(set(public.__all__))
     assert sorted(public.__all__) == sorted(expected)

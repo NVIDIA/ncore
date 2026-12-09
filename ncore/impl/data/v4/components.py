@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import base64
 import concurrent.futures
 import functools
 import io
@@ -38,8 +39,10 @@ from typing import (
     Generator,
     List,
     Literal,
+    NamedTuple,
     Optional,
     Sequence,
+    Set,
     Tuple,
     Type,
     TypeVar,
@@ -68,6 +71,8 @@ from ncore.impl.data.camera_codecs.image import (
     ImageValuesDecoder,
     image_decoders,
 )
+from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoEncoding
+from ncore.impl.data.camera_codecs.video_frames import VideoDecoder, VideoFrameCache, _copy_image, video_decoders
 from ncore.impl.data.deprecation import NCoreDeprecationWarning, deprecation_message
 from ncore.impl.data.itar import DEFAULT_INDEX_TAIL_READ_SIZE, IndexTailRetention, check_index_tail_retention
 from ncore.impl.data.json_types import JsonDocument, JsonDocumentLike, to_json_document
@@ -1569,6 +1574,15 @@ class BaseSensorComponentReader(ComponentReader):
     def get_frame_timestamps_us(self, timestamp_us: int) -> npt.NDArray[np.uint64]:
         return self._frame_end_to_frame_timestamps_us[timestamp_us]
 
+    def get_frame_index(self, timestamp_us: int) -> int:
+        """Returns the index of a frame (in :attr:`frames_timestamps_us`) by its end-of-frame timestamp (raises KeyError
+        for timestamps which aren't end-of-frame timestamps of frames)"""
+        end_timestamps_us = self._frames_timestamps_us[:, 1]
+        index = int(np.searchsorted(end_timestamps_us, timestamp_us))
+        if index == len(end_timestamps_us) or int(end_timestamps_us[index]) != timestamp_us:
+            raise KeyError(f"No frame with end-of-frame timestamp {timestamp_us}")
+        return index
+
     # Generic per-frame data
     def get_frame_generic_data_names(self, timestamp_us: int) -> List[str]:
         """List of all generic frame-data names"""
@@ -2126,6 +2140,460 @@ class CameraSensorComponent:
             """Returns the frame's decoded image, decoded by the default image decoders (deprecated: use
             ``get_decoded_image(timestamp_us).to_pil_image()``, see :class:`~ncore.data.camera_codecs.DecodedImage`)"""
             return self.get_decoded_image(timestamp_us).to_pil_image()
+
+
+class VideoCameraSensorComponent:
+    """Camera sensor data component storing the camera's frames as video (*video cameras*, see
+    :class:`CameraSensorComponent` for image-based cameras storing each frame as an encoded image).
+
+    The compressed video bitstream of the camera's recording is stored as is (passed through without re-encoding, in
+    its container-free form: H.264 / HEVC as Annex B byte streams, AV1 as OBU streams), split into GOPs (a keyframe and
+    the packets following it in decode order up to the next keyframe), together with an index of all packets. Frames
+    (timestamps, generic data) are stored as for image-based cameras, in display order.
+
+    A *packet* holds one compressed frame of the video. Packets required to decode frames, but which are not frames of
+    the camera themselves (e.g., packets outside of the sequence time range preceding a cut through a GOP), are stored
+    as *decode-only* packets. The images of frames are decoded from *clips* (see
+    :meth:`Reader.get_encoded_video_clips`): runs of whole GOPs decodable on their own. A GOP with *leading* frames
+    (displayed before its keyframe, "open GOP") may reference the previous GOP, so its clips start at the previous GOP.
+
+    The video's index is stored with the attributes of the component's ``video`` group (part of the consolidated
+    metadata of stores): opening a video camera needs no reads beyond the metadata, decoding images reads their GOPs.
+    """
+
+    COMPONENT_NAME: str = "video_cameras"
+
+    class Writer(BaseSensorComponentWriter):
+        """Video camera sensor data component writer: :meth:`set_stream`, then :meth:`store_packet` for the packets of
+        the video in decode order (as demuxed from the recording, starting with a keyframe)"""
+
+        class _Packet(NamedTuple):
+            data: bytes
+            display_rank: int
+            #: The frame ID of the packet's frame (its end-of-frame timestamp), None for decode-only packets
+            frame_id: Optional[int]
+
+        @staticmethod
+        def get_component_name() -> str:
+            """Returns the base name of the current video camera sensor component"""
+            return VideoCameraSensorComponent.COMPONENT_NAME
+
+        @staticmethod
+        def get_component_version() -> str:
+            """Returns the version of the current video camera sensor component"""
+            return "v1"
+
+        def __init__(self, component_group: nodes.Group, sequence_timestamp_interval_us: HalfClosedInterval) -> None:
+            super().__init__(component_group, sequence_timestamp_interval_us)
+
+            self._encoding: Optional[VideoEncoding] = None
+            self._video_group = self._group.create_group("video")
+            self._gops_group = self._video_group.create_group("gops")
+
+            # Packets received so far (their display ranks, unique within the stream), and the display rank of the
+            # stream's first keyframe (leading frames of the first GOP, displayed before it, can't be decoded)
+            self._display_ranks: Set[int] = set()
+            self._first_keyframe_display_rank = 0
+
+            # GOPs are stored once it is known whether they are required: GOPs without frames are dropped, unless the
+            # following GOP is an open GOP with frames (decoded starting at the previous GOP). The GOP receiving
+            # packets and the previous, complete GOP are pending
+            self._current_gop: List[VideoCameraSensorComponent.Writer._Packet] = []
+            self._previous_gop: Optional[List[VideoCameraSensorComponent.Writer._Packet]] = None
+            # (decided once the previous GOP is stored: whether its clips start at the GOP before it)
+            self._previous_gop_is_open = False
+            self._last_gop_was_stored = False
+
+            # The stored GOPs: the packet index (decode order) and the first GOP of the clips decoding each GOP
+            self._stored_packets: List[Tuple[int, int, int, VideoCameraSensorComponent.Writer._Packet]] = []
+            self._gop_decode_start: List[int] = []
+
+        @property
+        def sequence_timestamp_interval_us(self) -> HalfClosedInterval:
+            """The sequence time range (packets of frames outside of it are stored as decode-only packets)"""
+            return self._sequence_timestamp_interval_us
+
+        def set_stream(self, encoding: VideoEncoding) -> "Self":
+            """Sets the encoding of the camera's video (once, before storing its packets)"""
+            if self._encoding is not None:
+                raise ValueError("The video stream can only be set once")
+            encoding.check_supported()
+            self._encoding = encoding
+            return self
+
+        def store_packet(
+            self,
+            data: bytes,
+            *,
+            # True for packets starting a GOP (random-access points: H.264 / HEVC IDR / CRA, AV1 key frames)
+            is_keyframe: bool,
+            # Rank of the packet's frame in display order within the stream (unique, including decode-only packets)
+            display_rank: int,
+            # Start-of-frame / end-of-frame timestamps of the packet's frame (None, or outside of the sequence time
+            # range: a decode-only packet)
+            frame_timestamps_us: Optional[npt.NDArray[np.uint64]],
+            # Generic per-frame data and meta-data (of frames only)
+            generic_data: Optional[Dict[str, npt.NDArray[Any]]] = None,
+            generic_meta_data: Optional[JsonDocumentLike] = None,
+        ) -> "Self":
+            """Stores the next packet of the camera's video (in decode order, in the container-free bitstream form of
+            the codec)"""
+            if self._encoding is None:
+                raise ValueError("The video stream needs to be set (set_stream) before storing packets")
+            if not data:
+                raise ValueError("Video packets must not be empty")
+            first_packet = not self._display_ranks
+            if first_packet and not is_keyframe:
+                raise ValueError("The first packet of a video stream needs to be a keyframe")
+            if display_rank in self._display_ranks:
+                raise ValueError(f"Duplicate display rank {display_rank} of video packets")
+
+            # Packets of frames within the sequence time range are frames of the camera; leading frames of the
+            # stream's first GOP (displayed before its keyframe, "open GOP") reference frames preceding the stream:
+            # they can't be decoded, and are decode-only
+            first_keyframe_display_rank = display_rank if first_packet else self._first_keyframe_display_rank
+            decodable = (
+                self._previous_gop is not None
+                or (is_keyframe and not first_packet)
+                or display_rank >= first_keyframe_display_rank
+            )
+            is_frame = False
+            if frame_timestamps_us is not None:
+                # (validated before any state changes: packets failing validation can be stored again)
+                if np.shape(frame_timestamps_us) != (2,) or np.asarray(frame_timestamps_us).dtype != np.dtype("uint64"):
+                    raise ValueError(
+                        "frame_timestamps_us must be a uint64 array of shape (2,), got "
+                        f"{type(frame_timestamps_us).__name__} of shape {np.shape(frame_timestamps_us)}"
+                    )
+                is_frame = decodable and all(
+                    t.item() in self._sequence_timestamp_interval_us for t in frame_timestamps_us
+                )
+                if is_frame and frame_timestamps_us[1].item() in self._frames_timestamps_us:
+                    raise ValueError("Frame with the same end-of-frame timestamp already exists")
+                if is_frame and frame_timestamps_us[1] < frame_timestamps_us[0]:
+                    raise ValueError(
+                        f"Frame end timestamp must not precede the frame start timestamp, got {frame_timestamps_us}"
+                    )
+
+            self._display_ranks.add(display_rank)
+            if first_packet:
+                self._first_keyframe_display_rank = display_rank
+            elif is_keyframe:
+                self._complete_gop()
+
+            frame_id: Optional[int] = None
+            if is_frame:
+                assert frame_timestamps_us is not None
+                self._store_base_frame(frame_timestamps_us, generic_data or {}, generic_meta_data or {})
+                frame_id = self._frame_id(frame_timestamps_us)
+
+            self._current_gop.append(self._Packet(data, display_rank, frame_id))
+            return self
+
+        @staticmethod
+        def _has_frames(gop: List[VideoCameraSensorComponent.Writer._Packet]) -> bool:
+            return any(packet.frame_id is not None for packet in gop)
+
+        @staticmethod
+        def _is_open(gop: List[VideoCameraSensorComponent.Writer._Packet]) -> bool:
+            """Signals if a GOP has leading frames (displayed before its keyframe), which may reference the previous
+            GOP"""
+            return any(packet.display_rank < gop[0].display_rank for packet in gop[1:])
+
+        def _complete_gop(self) -> None:
+            """Completes the current GOP, deciding the previous GOP: it is stored if it has frames, or if the current
+            GOP has frames and is open (decoded starting at the previous GOP)"""
+            current = self._current_gop
+            if self._previous_gop is not None:
+                required = self._has_frames(self._previous_gop) or (
+                    self._is_open(current) and self._has_frames(current)
+                )
+                if required:
+                    self._store_gop(self._previous_gop, self._previous_gop_is_open)
+                self._last_gop_was_stored = required
+            self._previous_gop_is_open = self._previous_gop is not None and self._is_open(current)
+            self._previous_gop, self._current_gop = current, []
+
+        def _store_gop(self, gop: List[VideoCameraSensorComponent.Writer._Packet], is_open: bool) -> None:
+            """Stores a GOP: its packets concatenated as a blob, and their index"""
+            index = len(self._gop_decode_start)
+            offset = 0
+            for packet in gop:
+                self._stored_packets.append((index, offset, len(packet.data), packet))
+                offset += len(packet.data)
+            # (clips of open GOPs start at the previous GOP, if that was stored: else their leading frames are
+            # decode-only, see store_packet)
+            self._gop_decode_start.append(index - 1 if is_open and self._last_gop_was_stored else index)
+            self._gops_group.create_bytes_array(str(index), b"".join(packet.data for packet in gop))
+
+        def finalize(self) -> None:
+            if (encoding := self._encoding) is None:
+                raise ValueError("The video stream needs to be set (set_stream) before finalizing")
+
+            super().finalize()
+
+            # Decide the pending GOPs (the last GOP is only required for its frames)
+            if self._current_gop:
+                self._complete_gop()
+            if self._previous_gop is not None and self._has_frames(self._previous_gop):
+                self._store_gop(self._previous_gop, self._previous_gop_is_open)
+            self._previous_gop = None
+
+            # Frame indices of the packets (frames are ordered by their end-of-frame timestamps, -1: decode-only)
+            frame_indices = {
+                frame_id: index
+                for index, frame_id in enumerate(
+                    sorted(packet.frame_id for *_, packet in self._stored_packets if packet.frame_id is not None)
+                )
+            }
+            packets = np.array(
+                [
+                    (
+                        gop,
+                        offset,
+                        size,
+                        -1 if packet.frame_id is None else frame_indices[packet.frame_id],
+                        packet.display_rank,
+                    )
+                    for gop, offset, size, packet in self._stored_packets
+                ],
+                dtype=np.int64,
+            ).reshape(-1, 5)
+
+            # Frames in display order need to be in timestamp order
+            frame_packets = packets[:, 3] >= 0
+            display_ranks = packets[:, 4]
+            if np.any(np.diff(packets[frame_packets, 3][np.argsort(display_ranks[frame_packets])]) <= 0):
+                raise ValueError("The display order of video frames doesn't match the order of their timestamps")
+
+            # The video's index, stored with the video group's attributes: part of the consolidated metadata of
+            # stores, so that opening the camera needs no further reads (decoding a GOP reads its blob)
+            self._video_group.update_attrs(
+                {
+                    "encoding": encoding.to_attrs(),
+                    "codec_config": base64.b64encode(encoding.codec_config).decode("ascii"),
+                    "gop_count": len(self._gop_decode_start),
+                    "gop_decode_start": self._gop_decode_start,
+                    "packets": packets.tolist(),
+                }
+            )
+
+    class Reader(BaseSensorComponentReader):
+        """Video camera sensor data component reader.
+
+        Decoded images are read by end-of-frame timestamp, as frames of image cameras (:meth:`get_decoded_image` /
+        :meth:`get_decoded_images`). The video's structure (GOPs, clips) addresses frames by their frame index, the
+        index into :attr:`frames_timestamps_us` (see :meth:`get_frame_index`).
+        """
+
+        @staticmethod
+        def get_component_name() -> str:
+            """Returns the base name of the current component"""
+            return VideoCameraSensorComponent.COMPONENT_NAME
+
+        @staticmethod
+        def supports_component_version(version: str) -> bool:
+            """Returns true if the component version is supported by the reader"""
+            return version == "v1"
+
+        def __init__(self, component_instance_name: str, component_group: nodes.Group) -> None:
+            super().__init__(component_instance_name, component_group)
+
+            video_group = self._group.group("video")
+            self._gops_group = video_group.group("gops")
+            # (the video's index is part of the attributes of the video group, see Writer.finalize)
+            self._encoding = VideoEncoding.from_attrs(
+                video_group.attr_dict("encoding"), base64.b64decode(video_group.attr_str("codec_config"))
+            )
+            self._gop_count = video_group.attr_int("gop_count")
+            self._gop_decode_start = np.array(video_group.attr_list("gop_decode_start"), dtype=np.int64).reshape(-1)
+            packets = np.array(video_group.attr_list("packets"), dtype=np.int64)
+            if packets.size == 0:
+                # (cameras without packets, e.g., of recordings outside of the sequence time range: an empty list has
+                # no columns; indices of other shapes aren't reshaped, so a 4-column index isn't misread as 5 columns)
+                packets = packets.reshape(0, 5)
+            if packets.ndim != 2 or packets.shape[1] != 5:
+                raise ValueError(
+                    f"The video index of camera {component_instance_name!r} has packets of shape {packets.shape}, "
+                    "expected [P, 5] (GOP, offset, size, frame index, display rank; video cameras written by earlier "
+                    "development versions without display ranks need to be converted again)"
+                )
+            (
+                self._packet_gops,
+                self._packet_offsets,
+                self._packet_sizes,
+                self._packet_frame_indices,
+                self._packet_display_ranks,
+            ) = (np.ascontiguousarray(packets[:, column]) for column in range(5))
+            for array in (
+                self._packet_gops,
+                self._packet_offsets,
+                self._packet_sizes,
+                self._packet_frame_indices,
+                self._packet_display_ranks,
+                self._gop_decode_start,
+            ):
+                array.setflags(write=False)
+
+            # Packet of each frame, and the packet range of each GOP (packets are in decode order, grouped by GOP)
+            frames = np.nonzero(self._packet_frame_indices >= 0)[0]
+            if not np.array_equal(np.sort(self._packet_frame_indices[frames]), np.arange(self.frames_count)):
+                raise ValueError(
+                    f"The video index of camera {component_instance_name!r} doesn't map its packets one-to-one to its "
+                    f"{self.frames_count} frames"
+                )
+            if len(self._packet_gops) and (
+                np.any(np.diff(self._packet_gops) < 0)
+                or self._packet_gops[0] < 0
+                or self._packet_gops[-1] >= self._gop_count
+            ):
+                raise ValueError(f"The video index of camera {component_instance_name!r} has invalid GOPs of packets")
+            if len(np.unique(self._packet_display_ranks)) != len(self._packet_display_ranks):
+                raise ValueError(f"The video index of camera {component_instance_name!r} has duplicate display ranks")
+            self._frame_packets = np.empty(len(frames), dtype=np.int64)
+            self._frame_packets[self._packet_frame_indices[frames]] = frames
+            self._gop_packet_starts = np.searchsorted(self._packet_gops, np.arange(self._gop_count + 1))
+
+            #: Cache of the GOP-wise decoded images of the camera (shared by all reads of the reader; e.g.,
+            #: :class:`~ncore.data.v4.SequenceLoaderV4` replaces it by a cache of its configured size)
+            self.frame_cache = VideoFrameCache(self)
+
+        @property
+        def video_encoding(self) -> VideoEncoding:
+            """The encoding of the camera's video"""
+            return self._encoding
+
+        @property
+        def gop_count(self) -> int:
+            """The number of GOPs of the video"""
+            return self._gop_count
+
+        @property
+        def gop_decode_start(self) -> npt.NDArray[np.int64]:
+            """The first GOP of the clips decoding each GOP (the previous GOP for GOPs with leading frames)"""
+            return self._gop_decode_start
+
+        def get_gop_data(self, gop: int) -> bytes:
+            """Returns the packets of a GOP, concatenated in decode order"""
+            return self._gops_group.array(str(gop)).read_bytes()
+
+        def gop_of_frame(self, frame_index: int) -> int:
+            """The GOP of a frame"""
+            return int(self._packet_gops[self._frame_packets[frame_index]])
+
+        def frames_of_gop(self, gop: int) -> List[int]:
+            """The frames of a GOP (frame indices, in display order)"""
+            frame_indices = self._packet_frame_indices[self._gop_packet_starts[gop] : self._gop_packet_starts[gop + 1]]
+            return sorted(int(f) for f in frame_indices if f >= 0)
+
+        async def get_gop_data_async(self, gop: int) -> bytes:
+            """Asynchronous :meth:`get_gop_data`"""
+            return await self._gops_group.array(str(gop)).read_bytes_async()
+
+        def _plan_clips(self, frame_indices: Sequence[int]) -> List[Tuple[Tuple[int, int], List[int]]]:
+            """Groups frames into clips: (first GOP, last GOP), frame indices; GOP ranges of overlapping clips are
+            coalesced"""
+            ranges: Dict[Tuple[int, int], List[int]] = {}
+            for frame_index in frame_indices:
+                if not 0 <= frame_index < self.frames_count:
+                    raise IndexError(f"Frame index {frame_index} out of range [0, {self.frames_count})")
+                gop = self.gop_of_frame(frame_index)
+                ranges.setdefault((int(self._gop_decode_start[gop]), gop), []).append(int(frame_index))
+            clips: List[Tuple[Tuple[int, int], List[int]]] = []
+            for (first, last), frames in sorted(ranges.items()):
+                if clips and first <= clips[-1][0][1]:
+                    (previous_first, previous_last), previous_frames = clips[-1]
+                    clips[-1] = ((previous_first, max(previous_last, last)), previous_frames + frames)
+                else:
+                    clips.append(((first, last), frames))
+            return clips
+
+        def _clip(self, gops: Tuple[int, int], frames: List[int], gop_data: Dict[int, bytes]) -> EncodedVideoClip:
+            packets: List[Tuple[int, int, bytes]] = []
+            for gop in range(gops[0], gops[1] + 1):
+                data = gop_data[gop]
+                for packet in range(self._gop_packet_starts[gop], self._gop_packet_starts[gop + 1]):
+                    offset = int(self._packet_offsets[packet])
+                    packets.append(
+                        (
+                            int(self._packet_frame_indices[packet]),
+                            int(self._packet_display_ranks[packet]),
+                            data[offset : offset + int(self._packet_sizes[packet])],
+                        )
+                    )
+            frame_index, display_rank, data = packets[0]
+            packets[0] = (frame_index, display_rank, self._encoding.codec_config + data)
+            # (frames requested repeatedly are decoded once: the wanted frame indices are unique)
+            return EncodedVideoClip(self._encoding, tuple(packets), tuple(sorted(set(frames))))
+
+        def get_encoded_video_clips(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
+            """Returns the encoded video clips decoding the images of the given frames (by frame index; frames sharing
+            GOPs share their clip; each clip wants its given frames once each, in ascending order)"""
+            planned = self._plan_clips(frame_indices)
+            gop_data = {g: self.get_gop_data(g) for (first, last), _ in planned for g in range(first, last + 1)}
+            return [self._clip(gops, frames, gop_data) for gops, frames in planned]
+
+        async def get_encoded_video_clips_async(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
+            """Asynchronous :meth:`get_encoded_video_clips` (reads the GOPs concurrently)"""
+            planned = self._plan_clips(frame_indices)
+            gops = sorted({g for (first, last), _ in planned for g in range(first, last + 1)})
+            gop_data = dict(zip(gops, await asyncio.gather(*(self.get_gop_data_async(g) for g in gops))))
+            return [self._clip(gops_range, frames, gop_data) for gops_range, frames in planned]
+
+        # Decoded images: decoded GOP-wise with the first video decoder of the read's decoders (else of the default
+        # decoders) supporting the video's encoding, and cached (see :attr:`frame_cache`). Reads of the images of
+        # multiple frames decode each of their GOPs once.
+
+        def _video_decoder(self, decoders: Optional[CameraDecoders]) -> VideoDecoder:
+            """The decoder to decode the video with: the first of the video decoders of the read (else of the default
+            decoders) supporting the video's encoding (see :meth:`DecoderRegistry.resolve`, raising LookupError if none
+            does); decoders of other camera kinds are ignored"""
+            return video_decoders.resolve(self._encoding, _decoders_for(decoders, "video"))
+
+        def _decode_images(
+            self, frame_indices: Sequence[int], decoders: Optional[CameraDecoders]
+        ) -> List[DecodedImage]:
+            """Returns the images of frames by frame index, decoded to RGB images in the memory of the decoder's device,
+            in the order of the frame indices.
+
+            The images are owned by the caller: copies of the cached images, which callers may modify in place (numpy
+            arrays for images in CPU memory, torch tensors on their device for images in the memory of other devices).
+            """
+            images = self.frame_cache.decode_images(frame_indices, self._video_decoder(decoders))
+            return [DecodedImage(_copy_image(images[i])) for i in frame_indices]
+
+        def get_decoded_images(
+            self, timestamps_us: Sequence[int], *, decoders: Optional[CameraDecoders] = None
+        ) -> List[DecodedImage]:
+            """Returns the images of frames by end-of-frame timestamp, decoded as :meth:`get_decoded_image`, in the
+            order of the timestamps (decoding each GOP of the frames once)"""
+            return self._decode_images([self.get_frame_index(t) for t in timestamps_us], decoders)
+
+        def get_decoded_image(self, timestamp_us: int, *, decoders: Optional[CameraDecoders] = None) -> DecodedImage:
+            """Returns the image of a frame by end-of-frame timestamp, decoded to a uint8 RGB array of shape
+            ``[H, W, 3]`` in the memory of the decoder's device, owned by the caller (callers may modify it in place).
+
+            Args:
+                timestamp_us: End-of-frame timestamp of the frame
+                decoders: The decoders to decode the image with, by camera kind: the first video decoder supporting the
+                    encoding of the camera's video decodes it (None, or no video decoders: the default decoders, see
+                    :func:`ncore.data.camera_codecs.set_default_decoders`; decoders of other kinds are ignored).
+                    Raises LookupError if none of them supports the encoding.
+            """
+            return self.get_decoded_images([timestamp_us], decoders=decoders)[0]
+
+        async def get_decoded_images_async(
+            self, timestamps_us: Sequence[int], *, decoders: Optional[CameraDecoders] = None
+        ) -> List[DecodedImage]:
+            """Asynchronous :meth:`get_decoded_images` (read and decoded on a worker thread: decoding blocks, and the
+            reads of clips are part of decoding GOPs)"""
+            return await run_in_thread(self.get_decoded_images, list(timestamps_us), decoders=decoders)
+
+        async def get_decoded_image_async(
+            self, timestamp_us: int, *, decoders: Optional[CameraDecoders] = None
+        ) -> DecodedImage:
+            """Asynchronous :meth:`get_decoded_image` (read and decoded on a worker thread)"""
+            return (await self.get_decoded_images_async([timestamp_us], decoders=decoders))[0]
 
 
 class LidarSensorComponent:

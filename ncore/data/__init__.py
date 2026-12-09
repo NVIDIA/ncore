@@ -27,6 +27,7 @@ from ncore.impl.data.compat import (
     AsyncRayBundleSensorProtocol,
     AsyncSensorProtocol,
     AsyncSequenceLoaderProtocol,
+    AsyncVideoCameraSensorProtocol,
     CameraLabelsProtocol,
     CameraSensorProtocol,
     EncodedImageHandle,  # ty: ignore[deprecated]
@@ -37,6 +38,7 @@ from ncore.impl.data.compat import (
     RayBundleSensorProtocol,
     SensorProtocol,
     SequenceLoaderProtocol,
+    VideoCameraSensorProtocol,
 )
 from ncore.impl.data.deprecation import NCoreDeprecationWarning
 from ncore.impl.data.json_types import Json, JsonDocument, JsonDocumentLike, JsonLike
@@ -132,6 +134,7 @@ __all__ = [
     "SensorProtocol",
     "AnyCameraSensorProtocol",
     "CameraSensorProtocol",
+    "VideoCameraSensorProtocol",
     "LidarSensorProtocol",
     "RadarSensorProtocol",
     "RayBundleSensorProtocol",
@@ -143,6 +146,7 @@ __all__ = [
     "AsyncSensorProtocol",
     "AsyncAnyCameraSensorProtocol",
     "AsyncCameraSensorProtocol",
+    "AsyncVideoCameraSensorProtocol",
     "AsyncRayBundleSensorProtocol",
     "AsyncLidarSensorProtocol",
     "AsyncRadarSensorProtocol",

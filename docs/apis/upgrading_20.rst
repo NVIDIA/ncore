@@ -371,3 +371,28 @@ New APIs:
   ``DLPackArray`` (the device of decoders and the decoded images in its memory), and
   ``AnyCameraSensorProtocol`` / ``AsyncAnyCameraSensorProtocol`` (the API common to cameras of all kinds, returned by
   ``get_any_camera_sensor``).
+
+Video cameras:
+
+* Cameras can store their frames as the compressed video of their recording (H.264 / HEVC / AV1, passed through
+  without re-encoding): the new :class:`~ncore.data.v4.VideoCameraSensorComponent` (``video_cameras``, see
+  :ref:`data_formats`), read via :class:`~ncore.data.VideoCameraSensorProtocol` /
+  :class:`~ncore.data.AsyncVideoCameraSensorProtocol` (``video_encoding``, ``get_encoded_video_clips``, and the
+  decoded reads shared with image cameras), and decoded by video decoders (:mod:`ncore.data.camera_codecs`:
+  ``VideoEncoding``, ``EncodedVideoClip``, ``VideoDecoder``, ``video_decoders``, ``VideoFrameCache``, ``YuvToRgb``).
+  The packets of an ``EncodedVideoClip`` are ``(frame index, display rank, data)`` triples (frame index -1:
+  decode-only packet); video decoders identify the images decoded from the packets by their display ranks.
+  The built-in GPU video decoder is installed with the ``video`` extra (see :ref:`installation`).
+* ``camera_ids`` and ``get_camera_sensor`` keep listing / returning image cameras only (``get_camera_sensor`` of a video
+  camera raises ``KeyError``). ``video_camera_ids`` / ``get_video_camera_sensor`` access video cameras,
+  ``any_camera_ids`` (image cameras, then video cameras) / ``get_any_camera_sensor`` cameras of either kind.
+* Implementations of ``SequenceLoaderProtocol`` must implement ``video_camera_ids`` and ``get_video_camera_sensor``
+  (no default implementations; loaders without video cameras return ``[]`` and raise ``KeyError``), and include video
+  cameras in ``any_camera_ids`` / ``get_any_camera_sensor``.
+* The decoded reads (``get_decoded_image(s)`` and their ``*_async`` variants) of video cameras take the same
+  ``decoders: Optional[CameraDecoders]`` as those of image cameras and return ``DecodedImage`` s: video cameras decode
+  with the ``"video"`` decoders (:class:`~ncore.data.camera_codecs.VideoDecoder`: ``device``, ``supports`` and
+  ``decode_clip``) and ignore the ``"image"`` decoders, so one dict configures the reads of cameras of all kinds. The
+  built-in default video decoder is the PyNvVideoCodec decoder if installed (else reads of video cameras without
+  configured video decoders raise ``LookupError``: the built-in default needs the ``video`` extra). Implementations of
+  ``VideoCameraSensorProtocol`` pick the decoders of the ``"video"`` key; they never infer the kind of a decoder.

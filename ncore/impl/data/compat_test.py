@@ -39,6 +39,7 @@ ASYNC_PROTOCOLS: Dict[Type[Any], Type[Any]] = {
     compat.AsyncSensorProtocol: compat.SensorProtocol,
     compat.AsyncAnyCameraSensorProtocol: compat.AnyCameraSensorProtocol,
     compat.AsyncCameraSensorProtocol: compat.CameraSensorProtocol,
+    compat.AsyncVideoCameraSensorProtocol: compat.VideoCameraSensorProtocol,
     # (the deprecated handle protocols share their base: the asynchronous one doesn't derive from the deprecated
     # synchronous one, which would warn when subclassed)
     compat.AsyncCameraSensorProtocol.EncodedImageDataHandleProtocol: (  # ty: ignore[deprecated]
@@ -58,6 +59,7 @@ SYNC_READS: Dict[Type[Any], List[str]] = {
     compat.AnyCameraSensorProtocol: ["get_masks", "get_mask_images", "get_decoded_image", "get_decoded_images"],
     compat.CameraSensorProtocol: ["get_encoded_image", "get_frame_data"],
     compat._EncodedImageDataHandleBaseProtocol: ["get_data"],
+    compat.VideoCameraSensorProtocol: ["get_encoded_video_clips"],
     compat.RayBundleSensorProtocol: [
         "get_frame_ray_bundle_direction",
         "get_frame_ray_bundle_timestamp_us",
@@ -76,6 +78,7 @@ SYNC_READS: Dict[Type[Any], List[str]] = {
 # Accessors of synchronous protocols returning other protocol types: (async protocol, method) -> narrowed return type
 NARROWED_ACCESSORS: Dict[Tuple[Type[Any], str], str] = {
     (compat.AsyncSequenceLoaderProtocol, "get_camera_sensor"): "AsyncCameraSensorProtocol",
+    (compat.AsyncSequenceLoaderProtocol, "get_video_camera_sensor"): "AsyncVideoCameraSensorProtocol",
     (compat.AsyncSequenceLoaderProtocol, "get_any_camera_sensor"): "AsyncAnyCameraSensorProtocol",
     (compat.AsyncSequenceLoaderProtocol, "get_lidar_sensor"): "AsyncLidarSensorProtocol",
     (compat.AsyncSequenceLoaderProtocol, "get_radar_sensor"): "AsyncRadarSensorProtocol",
@@ -174,8 +177,15 @@ NEW_CAMERA_MEMBERS: Dict[Type[Any], List[str]] = {
     compat.AsyncAnyCameraSensorProtocol: ["get_masks_async", "get_decoded_image_async", "get_decoded_images_async"],
     compat.CameraSensorProtocol: ["image_encoding", "get_encoded_image"],
     compat.AsyncCameraSensorProtocol: ["get_encoded_image_async"],
-    compat.SequenceLoaderProtocol: ["any_camera_ids", "get_any_camera_sensor"],
-    compat.AsyncSequenceLoaderProtocol: ["get_any_camera_sensor"],
+    compat.VideoCameraSensorProtocol: ["video_encoding", "get_encoded_video_clips"],
+    compat.AsyncVideoCameraSensorProtocol: ["get_encoded_video_clips_async"],
+    compat.SequenceLoaderProtocol: [
+        "any_camera_ids",
+        "get_any_camera_sensor",
+        "video_camera_ids",
+        "get_video_camera_sensor",
+    ],
+    compat.AsyncSequenceLoaderProtocol: ["get_any_camera_sensor", "get_video_camera_sensor"],
 }
 
 
@@ -328,10 +338,40 @@ class TestCameraProtocols(unittest.TestCase):
         with self.assertRaises(NotImplementedError):
             loader.get_camera_sensor("camera")
 
+        class _VideoCamera(compat.AsyncVideoCameraSensorProtocol):
+            pass
+
+        video_camera = _VideoCamera()  # ty: ignore[abstract-class-instantiation]
+        with self.assertRaises(NotImplementedError):
+            video_camera.video_encoding
+        with self.assertRaises(NotImplementedError):
+            video_camera.get_encoded_video_clips([0])
+        with self.assertRaises(NotImplementedError):
+            asyncio.run(video_camera.get_encoded_video_clips_async([0]))
+        with self.assertRaises(NotImplementedError):
+            video_camera.get_decoded_images([0])
+        with self.assertRaises(NotImplementedError):
+            loader.video_camera_ids
+        with self.assertRaises(NotImplementedError):
+            loader.get_video_camera_sensor("camera")
+
     def test_camera_protocol_hierarchy(self) -> None:
         self.assertIn(compat.AnyCameraSensorProtocol, compat.CameraSensorProtocol.__mro__)
         self.assertIn(compat.AsyncAnyCameraSensorProtocol, compat.AsyncCameraSensorProtocol.__mro__)
+        self.assertIn(compat.AnyCameraSensorProtocol, compat.VideoCameraSensorProtocol.__mro__)
+        self.assertIn(compat.AsyncAnyCameraSensorProtocol, compat.AsyncVideoCameraSensorProtocol.__mro__)
         self.assertIn(compat.SensorProtocol, compat.AnyCameraSensorProtocol.__mro__)
+
+    def test_image_and_video_cameras_are_separate(self) -> None:
+        """Image and video cameras only share the protocol of cameras of any kind"""
+        self.assertNotIn(compat.CameraSensorProtocol, compat.VideoCameraSensorProtocol.__mro__)
+        self.assertNotIn(compat.VideoCameraSensorProtocol, compat.CameraSensorProtocol.__mro__)
+        video_members = _protocol_members(compat.AsyncVideoCameraSensorProtocol)
+        for name in ("image_encoding", "get_encoded_image", "get_frame_handle", "get_frame_image", "get_frame_data"):
+            self.assertNotIn(name, video_members)
+        image_members = _protocol_members(compat.AsyncCameraSensorProtocol)
+        for name in ("video_encoding", "get_encoded_video_clips", "get_encoded_video_clips_async"):
+            self.assertNotIn(name, image_members)
 
     def test_any_camera_protocol_has_no_image_reads(self) -> None:
         """The protocol of cameras of any kind has no image-specific members (encoded images, deprecated reads)"""
@@ -344,6 +384,8 @@ class TestCameraProtocols(unittest.TestCase):
             "get_frame_image_array",
             "get_frame_data",
             "get_frame_handle",
+            "video_encoding",
+            "get_encoded_video_clips",
         ):
             self.assertNotIn(name, members)
 
@@ -354,6 +396,8 @@ class TestCameraProtocols(unittest.TestCase):
             (compat.AnyCameraSensorProtocol, "get_decoded_images"),
             (compat.AsyncAnyCameraSensorProtocol, "get_decoded_image_async"),
             (compat.AsyncAnyCameraSensorProtocol, "get_decoded_images_async"),
+            (compat.VideoCameraSensorProtocol, "get_decoded_image"),
+            (compat.AsyncVideoCameraSensorProtocol, "get_decoded_images_async"),
         ):
             with self.subTest(f"{protocol.__qualname__}.{name}"):
                 parameters = inspect.signature(getattr(protocol, name)).parameters

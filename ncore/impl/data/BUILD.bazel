@@ -113,6 +113,7 @@ py_library(
         "//ncore/impl/data/camera_codecs:pylib_decoded_images",
         "//ncore/impl/data/camera_codecs:pylib_defaults",
         "//ncore/impl/data/camera_codecs:pylib_image",
+        "//ncore/impl/data/camera_codecs:pylib_video",
         requirement("numpy"),
         requirement("pillow"),
         requirement("typing_extensions"),

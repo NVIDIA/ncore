@@ -284,6 +284,43 @@ values (e.g., palette indices), see :class:`~ncore.data.camera_codecs.ImageValue
    masks = camera.get_masks()  # {name: DecodedImage}, e.g., [H, W, 1] uint8 palette indices
    ego = masks["ego"].to_numpy()
 
+Video cameras (:attr:`~ncore.data.SequenceLoaderProtocol.video_camera_ids`,
+:meth:`~ncore.data.SequenceLoaderProtocol.get_video_camera_sensor`) store the images of their frames as compressed
+video: their decoded reads are the same (``get_decoded_image`` / ``get_decoded_images``, decoded by the ``"video"``
+decoders, see :mod:`ncore.data.camera_codecs`), and their encoded reads return encoded video clips
+(:meth:`~ncore.data.VideoCameraSensorProtocol.get_encoded_video_clips`, runs of whole GOPs decodable on their own)
+instead of encoded images. The component readers of video cameras
+(:class:`~ncore.data.v4.VideoCameraSensorComponent.Reader`) read decoded images by end-of-frame timestamp, as the
+readers of image cameras (``get_frame_index`` maps timestamps to frame indices). Code consuming decoded images can read
+the cameras of all kinds, with one dict of decoders for all kinds (each camera decodes with the decoders of its kind):
+
+.. code-block:: python
+
+   from ncore.data.camera_codecs import image_decoders, video_decoders
+
+   decoders = {
+       "image": [image_decoders.create("pil")],
+       "video": [video_decoders.create("pynvvideocodec", device_output=True)],
+   }
+   for camera_id in loader.any_camera_ids:  # image cameras, then video cameras
+       images = loader.get_any_camera_sensor(camera_id).get_decoded_images([0, 1, 2], decoders=decoders)
+
+Encoded video clips are picklable, e.g., to read clips in data loader worker processes and decode them in a process
+with a GPU, with a decoder returning images in GPU memory:
+
+.. code-block:: python
+
+   import torch
+
+   from ncore.data.camera_codecs import video_decoders
+
+   camera = loader.get_video_camera_sensor("camera_front_wide_120fov")
+   decoder = video_decoders.create("pynvvideocodec", device_output=True)
+   images = {}  # [H, W, 3] uint8 tensors on the GPU (converted on the GPU), by camera frame index
+   for clip in camera.get_encoded_video_clips(frame_indices):
+       for frame_index, image in zip(clip.wanted_frame_indices, decoder.decode_clip(clip)):
+           images[frame_index] = torch.from_dlpack(image)
+
 .. _async_reads:
 
 Asynchronous Reads
