@@ -133,7 +133,7 @@ class CLIBaseParams:
     type=int,
     default=0,
 )
-@click.option("--camera-id", type=str, help="Camera sensor to project on", required=True)
+@click.option("--camera-id", type=str, help="Camera sensor (image or video camera) to project on", required=True)
 @click.option(
     "--camera-extrinsic-delta",
     help="Optional: 6d [transl,rot-vec]-encoded extrinsic delta of camera sensor",
@@ -270,7 +270,8 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
         else:
             ray_sensor = loader.get_radar_sensor(source_id)
 
-    cam_sensor = loader.get_camera_sensor(params.camera_id)
+    # (a camera of any kind: image or video camera)
+    cam_sensor = loader.get_any_camera_sensor(params.camera_id)
 
     # Get the camera frame indices from the index range
     indices = cam_sensor.get_frame_index_range(params.start_frame, params.stop_frame, params.step_frame)

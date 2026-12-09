@@ -169,6 +169,15 @@ Both subcommands support:
 | `--store-type {itar,directory}` | `itar` | Output store format |
 | `--profile {default,separate-sensors,separate-all}` | `separate-sensors` | Component group layout |
 | `--sequence-meta / --no-sequence-meta` | enabled | Write a JSON metadata sidecar |
+| `--camera-format {image,video}` | `image` | Camera frame storage: JPEG images, or the camera videos as video cameras without re-encoding (decoding needs the `video` extra) |
+| `--camera-video-range {stated,full,limited}` | `stated` | Sample range of video cameras (see below) |
+
+`--camera-video-range` applies with `--camera-format video` only: it stores the video cameras with the range
+stated by the videos (`stated`), or with this range instead (`full` / `limited`); the videos are stored unchanged.
+The PAI videos state limited range, but their sample levels span 0-255 (values outside of 16-235 clipped): `stated`
+decodes like the released image data, `full` reproduces the original sample levels (clipped values stay clipped).
+Each video camera records the origin of its stored range in its generic meta-data (`video.color_range`: `value`,
+`source` `stated` / `override`, `stated`).
 
 ## How It Works
 

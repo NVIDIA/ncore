@@ -27,6 +27,7 @@ import tqdm
 
 from ncore.data import CameraModelParameters, IdealPinholeCameraModelParameters, SequenceLoaderProtocol
 from ncore.data.v4 import SequenceComponentGroupsReader, SequenceLoaderV4
+from ncore.impl.common.util import unpack_optional
 from ncore.impl.data.types import encode_camera_model_parameters
 from ncore.impl.data.util import padded_index_string
 from ncore.sensors import Rectificator, camera_model_from_parameters
@@ -76,7 +77,10 @@ class CLIBaseParams:
 @click.group()
 @click.option("--output-dir", type=str, help="Path to the output folder", required=True)
 @click.option(
-    "--camera-id", type=str, help="Camera sensor to export image frames for", default="camera_front_wide_120fov"
+    "--camera-id",
+    type=str,
+    help="Camera sensor (image or video camera) to export the images of",
+    default="camera_front_wide_120fov",
 )
 @click.option(
     "--start-frame", type=click.IntRange(min=0, max_open=True), help="Initial frame to be exported", default=None
@@ -230,7 +234,9 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
     logging.basicConfig(level=logging.INFO)
     logger = logging.getLogger(__name__)
 
-    sensor = loader.get_camera_sensor(params.camera_id)
+    # (a camera of any kind: image cameras export their encoded images as is, video cameras their decoded images)
+    sensor = loader.get_any_camera_sensor(params.camera_id)
+    image_sensor = loader.get_camera_sensor(params.camera_id) if params.camera_id in loader.camera_ids else None
 
     # Create output path
     output_path = Path(params.output_dir)
@@ -274,10 +280,10 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
         )
 
     for frame_index in tqdm.tqdm(indices):
-        # Decode the image only when its pixels are needed (rectification, video)
+        # Decode the image only when its pixels are needed (rectification, video, images of video cameras)
         source_rgb = (
             sensor.get_decoded_image(frame_index).to_numpy()
-            if rectificator is not None or video_writer is not None
+            if rectificator is not None or video_writer is not None or image_sensor is None
             else None
         )
 
@@ -295,13 +301,14 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
                 else str(sensor.get_frame_timestamp_us(frame_index))
             )
 
-            if rectified_rgb is not None:
-                # Re-encode the rectified image (cv2 expects BGR)
+            if image_sensor is None or rectified_rgb is not None:
+                # Encode the rectified image / the decoded image of the video camera (cv2 expects BGR)
+                image_rgb = unpack_optional(rectified_rgb if rectified_rgb is not None else source_rgb)
                 out_file = output_path / Path(fname).with_suffix(".png")
-                cv2.imwrite(str(out_file), rectified_rgb[..., ::-1])
+                cv2.imwrite(str(out_file), image_rgb[..., ::-1])
             else:
                 # Store the encoded image as is
-                encoded_image = sensor.get_encoded_image(frame_index)
+                encoded_image = image_sensor.get_encoded_image(frame_index)
                 with open(
                     output_path / Path(fname).with_suffix(f".{encoded_image.encoding.codec.value}"),
                     "wb",

@@ -35,3 +35,6 @@ Optional Dependencies
   .. code-block:: bash
 
      pip install "nvidia-ncore[video]"
+
+  Tools decoding video cameras (e.g., ``ncore_export_camera``) use it if it is installed, else they fail with a hint to
+  install it (the tools don't depend on it).

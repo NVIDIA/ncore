@@ -126,7 +126,7 @@ Example invocation::
      - Point cloud source to export (native, lidar, or radar ID)
    * - ``--camera-id``
      - ``camera_front_wide_120fov``
-     - Camera sensor used for coloring
+     - Camera sensor (image or video camera) used for coloring
    * - ``--device``
      - ``cuda``
      - Torch device (``cuda`` or ``cpu``)
@@ -245,7 +245,7 @@ resolution). When omitted, the source resolution is kept. For example::
      - Directory for the exported frames (and rectified intrinsics, if rectifying)
    * - ``--camera-id``
      - ``camera_front_wide_120fov``
-     - Camera sensor to export image frames for
+     - Camera sensor (image or video camera) to export the images of
    * - ``--start-frame`` / ``--stop-frame`` / ``--step-frame``
      - all / all / 1
      - Frame export range and downsampling step

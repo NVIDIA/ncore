@@ -84,7 +84,7 @@ class CLIBaseParams:
 @click.option(
     "--camera-id",
     type=str,
-    help="Camera sensor on which points will be projected to color",
+    help="Camera sensor (image or video camera) on which points will be projected to color",
     default="camera_front_wide_120fov",
 )
 @click.option(
@@ -221,7 +221,8 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
     source: PointCloudsSourceProtocol = loader.get_point_clouds_source(
         source_id, return_index=params.lidar_return_index
     )
-    cam_sensor = loader.get_camera_sensor(params.camera_id)
+    # (a camera of any kind: image or video camera)
+    cam_sensor = loader.get_any_camera_sensor(params.camera_id)
 
     # Validate sensor-space request
     if params.point_cloud_space == "sensor" and not is_sensor_source:

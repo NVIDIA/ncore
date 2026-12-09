@@ -30,8 +30,31 @@ Camera Sensors
     7. **Rear Tele Camera 30° FOV (camera_rear_tele_30fov)**
 
 Camera video is stored as MP4 videos and extracted to individual JPEG image
-frames during conversion. Per-frame timestamps and optional blur-box metadata
-are provided.
+frames during conversion. With ``--camera-format video``, the videos are stored
+as video cameras instead, passed through without re-encoding. Per-frame
+timestamps and optional blur-box metadata are provided.
+
+The PAI camera videos state limited sample range (``tv``), but their sample
+levels span the full 0-255 range, with values outside of 16-235 clipped.
+Decoding by the stated range stretches their contrast. The images of the
+image camera format are decoded by the stated range, like the released image
+data of the dataset. For video cameras, ``--camera-video-range`` selects the
+range stored with the camera: ``stated`` (default) stores the stated range,
+which decodes like the released image data; ``full`` stores full range, which
+reproduces the original sample levels (clipped values stay clipped). The
+videos are stored unchanged either way, and readers can still choose any
+conversion when decoding (:class:`~ncore.data.camera_codecs.YuvToRgb.Options`).
+Each video camera records the origin of its stored range in its generic
+meta-data:
+
+.. code-block:: json
+
+   {"video": {"source": "passthrough",
+              "color_range": {"value": "full", "source": "override", "stated": "limited"}}}
+
+``value`` is the stored range, ``source`` is ``stated`` (the range stated by
+the video) or ``override`` (``--camera-video-range full`` / ``limited``), and
+``stated`` is the range stated by the video.
 
 Camera intrinsics are compatible with the
 :class:`~ncore.data.FThetaCameraModelParameters`,
@@ -254,6 +277,18 @@ The output for each clip is written to::
    * - ``--sequence-meta`` / ``--no-sequence-meta``
      - enabled
      - Whether to write a JSON metadata file alongside each converted sequence
+   * - ``--camera-format {image,video}``
+     - ``image``
+     - Camera frame storage. ``image`` decodes the camera videos and stores
+       their frames as JPEG images; ``video`` stores the camera videos as video
+       cameras, without re-encoding (decoding their images needs the ``video``
+       extra, see :ref:`installation`)
+   * - ``--camera-video-range {stated,full,limited}``
+     - ``stated``
+     - Sample range stored with the video cameras (``--camera-format video``
+       only, rejected otherwise). ``stated`` stores the range stated by the
+       videos; ``full`` / ``limited`` store this range instead (the videos are
+       stored unchanged, see above)
 
 **Additional arguments** (``pai-stream-v4`` only):
 
