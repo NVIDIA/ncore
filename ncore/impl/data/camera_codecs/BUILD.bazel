@@ -14,7 +14,7 @@
 # limitations under the License.
 
 load("@ncore_pip_deps//:requirements.bzl", "requirement")
-load("@rules_python//python:defs.bzl", "py_library")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library")
 load("//bazel/pytest:defs.bzl", "pytest_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -228,5 +228,21 @@ pytest_test(
         requirement("torch"),
         requirement("universal_pathlib"),
         "@rules_python//python/runfiles",
+    ],
+)
+
+# Generator of the video test data (the test-data-video package), not hermetic: requires ffmpeg (with libx264 /
+# libx265 / libsvtav1) on the PATH. Run with
+#   bazel run //ncore/impl/data/camera_codecs:generate_video_testdata -- <output directory>
+py_binary(
+    name = "generate_video_testdata",
+    srcs = ["testdata/generate_video_testdata.py"],
+    main = "testdata/generate_video_testdata.py",
+    # (PyAV, a test-only dependency, is locked for python 3.11 only)
+    python_version = "3.11",
+    tags = ["manual"],
+    deps = [
+        requirement("av"),
+        requirement("numpy"),
     ],
 )

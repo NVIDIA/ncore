@@ -245,3 +245,10 @@ order (e.g., NVDEC) assign the timestamps they were given in increasing order: a
 frames following it by one frame. Images of decode-only packets are decoded, but not returned. The two protocols are
 disjoint, and NCore never infers the kind of a decoder: the :class:`CameraDecoders` key a decoder is passed under
 (``"image"`` / ``"video"``) states its kind.
+
+An example CPU video decoder based on PyAV (e.g., for data loader worker processes without GPUs; not part of NCore, note
+the licensing of the FFmpeg build PyAV links against in its docstring):
+
+.. literalinclude:: ../examples/video_decoders/pyav_decoder.py
+   :language: python
+   :start-at: """Example CPU video decoder
