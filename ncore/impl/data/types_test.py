@@ -13,9 +13,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import copy
 import io
 import json
+import pickle
+import typing
 import unittest
+import warnings
 
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple, TypeVar, Union, cast
@@ -32,14 +36,18 @@ from typing_extensions import Self
 
 from ncore.impl.common.transformations import PoseGraphInterpolator
 from ncore.impl.data import util
+from ncore.impl.data.deprecation import NCoreDeprecationWarning
 from ncore.impl.data.types import (
     _CAMERA_MODEL_PARAMETERS_BY_TYPE,
+    _DEVICE_KINDS,
     _EXTERNAL_DISTORTION_PARAMETERS_BY_TYPE,
     _LIDAR_MODEL_PARAMETERS_BY_TYPE,
     EXTERNAL_DISTORTION_TYPE_KEY,
     CameraLabelDescriptor,
     CameraModelParameters,
-    EncodedImageData,
+    Device,
+    DLPackArray,
+    EncodedImageData,  # ty: ignore[deprecated]
     ExternalDistortionParameters,
     FThetaCameraModelParameters,
     IdealPinholeCameraModelParameters,
@@ -374,22 +382,99 @@ def _encode_png(arr: np.ndarray) -> bytes:
     return buf.getvalue()
 
 
+class TestDevice(unittest.TestCase):
+    def test_device_cpu_constant(self) -> None:
+        self.assertEqual(Device.CPU, Device("cpu"))
+        self.assertTrue(Device.CPU.is_cpu)
+        self.assertEqual(str(Device.CPU), "cpu")
+        self.assertFalse(Device("cuda", 1).is_cpu)
+        self.assertEqual(str(Device("cuda", 1)), "cuda:1")
+        self.assertEqual(Device("cuda"), Device("cuda", 0))
+
+    def test_device_rejects_unknown_kinds(self) -> None:
+        with self.assertRaisesRegex(ValueError, "tpu"):
+            Device("tpu")  # ty: ignore[invalid-argument-type]
+
+    def test_device_rejects_invalid_indices(self) -> None:
+        with self.assertRaisesRegex(ValueError, "non-negative"):
+            Device("cuda", -1)
+        with self.assertRaisesRegex(ValueError, "CPU"):
+            Device("cpu", 1)
+
+    def test_device_kinds_match_the_annotation(self) -> None:
+        """The kinds checked at runtime are the kinds of the type annotation"""
+        kind = typing.get_type_hints(Device)["kind"]
+        self.assertEqual(typing.get_args(kind), _DEVICE_KINDS)
+
+
+class TestDLPackArray(unittest.TestCase):
+    @unittest.skipUnless(hasattr(np, "from_dlpack"), "numpy < 1.22 (python 3.8) doesn't implement DLPack")
+    def test_arrays_are_dlpack_arrays(self) -> None:
+        self.assertIsInstance(np.zeros((2, 3, 1), dtype=np.uint8), DLPackArray)
+        self.assertNotIsInstance(b"bytes", DLPackArray)
+
+
 class TestEncodedImageData(unittest.TestCase):
-    """Tests for EncodedImageData decode."""
+    """EncodedImageData is deprecated, and behaves as in ncore 20.1"""
 
     @staticmethod
     def _sample_png() -> bytes:
         rng = np.random.default_rng(0)
         return _encode_png(rng.integers(0, 256, size=(8, 8, 3), dtype=np.uint8))
 
+    @staticmethod
+    def _image_data(data: bytes, image_format: str) -> EncodedImageData:  # ty: ignore[deprecated]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", NCoreDeprecationWarning)
+            return EncodedImageData(data, image_format)  # ty: ignore[deprecated]
+
+    def test_encoded_image_data_is_deprecated(self) -> None:
+        png = self._sample_png()
+        with self.assertWarnsRegex(NCoreDeprecationWarning, r"EncodedImageData.*ncore.data.camera_codecs.EncodedImage"):
+            image_data = EncodedImageData(png, "PNG")  # ty: ignore[deprecated]
+        # (the methods don't warn again)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", NCoreDeprecationWarning)
+            self.assertEqual(image_data.get_encoded_image_data(), png)
+            self.assertEqual(image_data.get_encoded_image_format(), "PNG")
+            image_data.get_decoded_image()
+
+    def test_pickles_and_copies_without_warnings(self) -> None:
+        """Pickling and copying (e.g., to data loader worker processes) don't warn again"""
+        image_data = self._image_data(self._sample_png(), "PNG")
+        image_data.get_decoded_image()
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", NCoreDeprecationWarning)
+            for copied in (
+                pickle.loads(pickle.dumps(image_data)),
+                copy.copy(image_data),
+                copy.deepcopy(image_data),
+            ):
+                self.assertIsInstance(copied, EncodedImageData)  # ty: ignore[deprecated]
+                self.assertEqual(copied.get_encoded_image_data(), image_data.get_encoded_image_data())
+                self.assertEqual(copied.get_encoded_image_format(), "PNG")
+                self.assertEqual(copied.get_decoded_image().size, (8, 8))
+
+    def test_warns_once_per_call_site(self) -> None:
+        """With Python's default filters, the warning is shown once per call site (of the caller's code)"""
+        png = self._sample_png()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.resetwarnings()
+            warnings.simplefilter("default", NCoreDeprecationWarning)
+            for _ in range(3):
+                EncodedImageData(png, "PNG")  # (one call site)  # ty: ignore[deprecated]
+            EncodedImageData(png, "PNG")  # (another call site)  # ty: ignore[deprecated]
+        self.assertEqual([w.category for w in caught], [NCoreDeprecationWarning] * 2)
+        self.assertEqual({w.filename for w in caught}, {__file__})
+
     def test_decode_roundtrip(self) -> None:
         """get_decoded_image() returns a usable image of the expected size."""
-        image = EncodedImageData(self._sample_png(), "PNG").get_decoded_image()
+        image = self._image_data(self._sample_png(), "PNG").get_decoded_image()
         self.assertEqual(np.asarray(image.convert("RGB")).shape, (8, 8, 3))
 
     def test_decode_is_memoized(self) -> None:
         """Repeated calls return the same decoded object (per-instance memoization)."""
-        image_data = EncodedImageData(self._sample_png(), "PNG")
+        image_data = self._image_data(self._sample_png(), "PNG")
         self.assertIs(image_data.get_decoded_image(), image_data.get_decoded_image())
 
     def test_memoization_survives_interleaved_instances(self) -> None:
@@ -401,8 +486,8 @@ class TestEncodedImageData(unittest.TestCase):
         return a different object on the second call.
         """
         png = self._sample_png()
-        first = EncodedImageData(png, "PNG")
-        other = EncodedImageData(png, "PNG")
+        first = self._image_data(png, "PNG")
+        other = self._image_data(png, "PNG")
         a1 = first.get_decoded_image()
         other.get_decoded_image()  # would evict a method-level maxsize=1 cache
         a2 = first.get_decoded_image()

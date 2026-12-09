@@ -16,6 +16,8 @@
 """Package exposing methods related to NCore's basic data types and abstract APIs"""
 
 from ncore.impl.data.compat import (
+    AnyCameraSensorProtocol,
+    AsyncAnyCameraSensorProtocol,
     AsyncCameraLabelsProtocol,
     AsyncCameraSensorProtocol,
     AsyncLidarSensorProtocol,
@@ -27,7 +29,7 @@ from ncore.impl.data.compat import (
     AsyncSequenceLoaderProtocol,
     CameraLabelsProtocol,
     CameraSensorProtocol,
-    EncodedImageHandle,
+    EncodedImageHandle,  # ty: ignore[deprecated]
     LidarSensorProtocol,
     PointCloudsSourceProtocol,
     RadarSensorProtocol,
@@ -36,6 +38,7 @@ from ncore.impl.data.compat import (
     SensorProtocol,
     SequenceLoaderProtocol,
 )
+from ncore.impl.data.deprecation import NCoreDeprecationWarning
 from ncore.impl.data.json_types import Json, JsonDocument, JsonDocumentLike, JsonLike
 from ncore.impl.data.types import (
     BBox3,
@@ -46,7 +49,9 @@ from ncore.impl.data.types import (
     ConcreteExternalDistortionParametersUnion,
     ConcreteLidarModelParametersUnion,
     CuboidTrackObservation,
-    EncodedImageData,
+    Device,
+    DLPackArray,
+    EncodedImageData,  # ty: ignore[deprecated]
     ExternalDistortionParameters,
     FrameTimepoint,
     FThetaCameraModelParameters,
@@ -112,6 +117,11 @@ __all__ = [
     "LabelSchema",
     "CameraLabelDescriptor",
     "FOV",
+    # devices, and arrays in their memory (e.g., decoded camera images)
+    "Device",
+    "DLPackArray",
+    # the warning of uses of deprecated NCore APIs
+    "NCoreDeprecationWarning",
     # JSON values of attributes / meta data (as read, and accepted for writing)
     "Json",
     "JsonDocument",
@@ -120,6 +130,7 @@ __all__ = [
     # compat protocols
     "SequenceLoaderProtocol",
     "SensorProtocol",
+    "AnyCameraSensorProtocol",
     "CameraSensorProtocol",
     "LidarSensorProtocol",
     "RadarSensorProtocol",
@@ -130,6 +141,7 @@ __all__ = [
     # asynchronous compat protocols
     "AsyncSequenceLoaderProtocol",
     "AsyncSensorProtocol",
+    "AsyncAnyCameraSensorProtocol",
     "AsyncCameraSensorProtocol",
     "AsyncRayBundleSensorProtocol",
     "AsyncLidarSensorProtocol",

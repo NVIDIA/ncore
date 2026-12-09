@@ -33,12 +33,14 @@ from typing import (
     Literal,
     Mapping,
     Optional,
+    Protocol,
     Tuple,
     Type,
     TypedDict,
     TypeVar,
     Union,
     cast,
+    runtime_checkable,
 )
 
 import dataclasses_json
@@ -47,13 +49,17 @@ import PIL.Image as PILImage
 
 from dataclasses_json.core import Json
 from numpy.polynomial import polynomial as np_polynomial
+from typing_extensions import deprecated
 
 
 if TYPE_CHECKING:
     import numpy.typing as npt
 
+    from typing_extensions import CapsuleType
+
 from ncore.impl.common.transformations import PoseGraphInterpolator, transform_bbox, transform_point_cloud
 from ncore.impl.data import util
+from ncore.impl.data.deprecation import NCoreDeprecationWarning, deprecation_message
 
 
 if sys.version_info >= (3, 11):
@@ -1934,13 +1940,100 @@ class PointCloud:
         )
 
 
+#: The kinds of devices (the values of the kind of :class:`Device`, checked at runtime)
+_DEVICE_KINDS: Tuple[str, ...] = ("cpu", "cuda")
+
+
+@dataclass(frozen=True)
+class Device:
+    """A device processing data and holding the results in its memory (e.g., the device a decoder decodes on)"""
+
+    #: The kind of the device
+    kind: Literal["cpu", "cuda"]
+    #: The index of the device among the devices of its kind (e.g., of the GPU)
+    index: int = 0
+
+    #: The CPU (host memory)
+    CPU: ClassVar[Device]
+
+    def __post_init__(self) -> None:
+        if self.kind not in _DEVICE_KINDS:
+            raise ValueError(
+                f"Unsupported device kind {self.kind!r} (supported: {', '.join(map(repr, _DEVICE_KINDS))})"
+            )
+        if self.index < 0:
+            raise ValueError(f"Device indices are non-negative, got {self.index}")
+        if self.kind == "cpu" and self.index != 0:
+            raise ValueError(f"The CPU has device index 0, got {self.index}")
+
+    @property
+    def is_cpu(self) -> bool:
+        """Returns true for the CPU"""
+        return self.kind == "cpu"
+
+    def __str__(self) -> str:
+        return "cpu" if self.is_cpu else f"{self.kind}:{self.index}"
+
+
+Device.CPU = Device("cpu")
+
+
+@runtime_checkable
+class DLPackArray(Protocol):
+    """An array (of any shape and dtype) in the memory of a device, exchangeable via the DLPack protocol
+    (https://dmlc.github.io/dlpack/latest/python_spec.html), e.g., a numpy array or a torch tensor in GPU memory.
+
+    DLPack arrays are consumed without copies, e.g., via ``torch.from_dlpack()``, so array producers and consumers need
+    no shared array library.
+
+    The protocol describes array types of third-party libraries structurally: they are never derived from it, so its
+    members are declarations only.
+    """
+
+    def __dlpack__(self, *, stream: None = None) -> CapsuleType:
+        """Exports the array as a DLPack capsule (to consumers on the CPU / the default stream of the device)"""
+        ...
+
+    def __dlpack_device__(self) -> Tuple[int, int]:
+        """Returns the DLPack device of the array: its device type (``DLDeviceType`` of the DLPack specification, e.g.,
+        1 for the CPU, 2 for CUDA GPUs) and the index of the device"""
+        ...
+
+
+@deprecated(
+    deprecation_message("EncodedImageData", "ncore.data.camera_codecs.EncodedImage"), category=NCoreDeprecationWarning
+)
 class EncodedImageData:
-    """Represents encoded image data of a specific format in memory"""
+    """Represents encoded image data of a specific format in memory.
+
+    Deprecated: use :class:`ncore.data.camera_codecs.EncodedImage` (read via ``get_encoded_image()``), and decode it
+    with a decoder (e.g., via the decoded reads of cameras, ``camera.get_decoded_image()``, returning a
+    :class:`~ncore.data.camera_codecs.DecodedImage`; unrelated to :meth:`EncodedImageData.get_decoded_image`, which
+    returns a PIL image).
+    """
 
     def __init__(self, encoded_image_data: bytes, encoded_image_format: str) -> None:
+        self._init(encoded_image_data, encoded_image_format)
+
+    def _init(self, encoded_image_data: bytes, encoded_image_format: str) -> None:
         self._encoded_image_data = encoded_image_data
         self._encoded_image_format = encoded_image_format
         self._decoded_image: Optional[PILImage.Image] = None
+
+    @classmethod
+    def _create(cls, encoded_image_data: bytes, encoded_image_format: str) -> Self:
+        """Returns encoded image data without a deprecation warning (for the deprecated reads of NCore returning
+        encoded image data, which warn themselves: constructing the deprecated class warns, see
+        ``typing_extensions.deprecated``, while ``object.__new__`` doesn't)"""
+        instance = object.__new__(cls)
+        instance._init(encoded_image_data, encoded_image_format)
+        return instance
+
+    def __reduce__(self) -> Tuple[Callable[[bytes, str], Self], Tuple[bytes, str]]:
+        """Pickles / copies (e.g., to data loader worker processes) by the image data and format, rebuilt without a
+        deprecation warning (unpickling would otherwise construct the deprecated class, warning again); the decoded
+        image isn't kept"""
+        return (type(self)._create, (self._encoded_image_data, self._encoded_image_format))
 
     def get_encoded_image_data(self) -> bytes:
         """Returns encoded image data"""
@@ -1951,7 +2044,8 @@ class EncodedImageData:
         return self._encoded_image_format
 
     def get_decoded_image(self) -> PILImage.Image:
-        """Returns decoded image from image data.
+        """Returns decoded image from image data, as PIL image (unrelated to the decoded reads of cameras, e.g.,
+        ``camera.get_decoded_image()``, which return :class:`~ncore.data.camera_codecs.DecodedImage` objects).
 
         The result is memoized per instance. (Using ``functools.lru_cache`` on a
         method is avoided here: it keys the cache on ``self`` and keeps a global,

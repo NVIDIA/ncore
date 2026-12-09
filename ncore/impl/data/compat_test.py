@@ -18,22 +18,31 @@ the synchronous data reads, and narrows accessors returning other protocol types
 
 from __future__ import annotations
 
+import ast
+import asyncio
 import inspect
 import re
+import textwrap
+import typing
 import unittest
 
-from typing import Any, Dict, List, Set, Tuple, Type
+from typing import Any, Dict, List, Optional, Set, Tuple, Type
 
-from ncore.impl.data import compat
+from ncore.impl.data import compat, types
+from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
+from ncore.impl.data.camera_codecs.defaults import CameraDecoders
 
 
 # Asynchronous protocol -> its synchronous protocol
 ASYNC_PROTOCOLS: Dict[Type[Any], Type[Any]] = {
     compat.AsyncSequenceLoaderProtocol: compat.SequenceLoaderProtocol,
     compat.AsyncSensorProtocol: compat.SensorProtocol,
+    compat.AsyncAnyCameraSensorProtocol: compat.AnyCameraSensorProtocol,
     compat.AsyncCameraSensorProtocol: compat.CameraSensorProtocol,
-    compat.AsyncCameraSensorProtocol.EncodedImageDataHandleProtocol: (
-        compat.CameraSensorProtocol.EncodedImageDataHandleProtocol
+    # (the deprecated handle protocols share their base: the asynchronous one doesn't derive from the deprecated
+    # synchronous one, which would warn when subclassed)
+    compat.AsyncCameraSensorProtocol.EncodedImageDataHandleProtocol: (  # ty: ignore[deprecated]
+        compat._EncodedImageDataHandleBaseProtocol
     ),
     compat.AsyncRayBundleSensorProtocol: compat.RayBundleSensorProtocol,
     compat.AsyncLidarSensorProtocol: compat.LidarSensorProtocol,
@@ -46,8 +55,9 @@ ASYNC_PROTOCOLS: Dict[Type[Any], Type[Any]] = {
 # Synchronous methods reading data from storage, which have asynchronous ``*_async`` variants
 SYNC_READS: Dict[Type[Any], List[str]] = {
     compat.SensorProtocol: ["get_frame_generic_data"],
-    compat.CameraSensorProtocol: ["get_frame_data", "get_mask_images"],
-    compat.CameraSensorProtocol.EncodedImageDataHandleProtocol: ["get_data"],
+    compat.AnyCameraSensorProtocol: ["get_masks", "get_mask_images", "get_decoded_image", "get_decoded_images"],
+    compat.CameraSensorProtocol: ["get_encoded_image", "get_frame_data"],
+    compat._EncodedImageDataHandleBaseProtocol: ["get_data"],
     compat.RayBundleSensorProtocol: [
         "get_frame_ray_bundle_direction",
         "get_frame_ray_bundle_timestamp_us",
@@ -66,6 +76,7 @@ SYNC_READS: Dict[Type[Any], List[str]] = {
 # Accessors of synchronous protocols returning other protocol types: (async protocol, method) -> narrowed return type
 NARROWED_ACCESSORS: Dict[Tuple[Type[Any], str], str] = {
     (compat.AsyncSequenceLoaderProtocol, "get_camera_sensor"): "AsyncCameraSensorProtocol",
+    (compat.AsyncSequenceLoaderProtocol, "get_any_camera_sensor"): "AsyncAnyCameraSensorProtocol",
     (compat.AsyncSequenceLoaderProtocol, "get_lidar_sensor"): "AsyncLidarSensorProtocol",
     (compat.AsyncSequenceLoaderProtocol, "get_radar_sensor"): "AsyncRadarSensorProtocol",
     (compat.AsyncSequenceLoaderProtocol, "get_point_clouds_source"): "AsyncPointCloudsSourceProtocol",
@@ -85,6 +96,14 @@ def _protocol_members(cls: Type[Any]) -> Set[str]:
         for name, value in vars(base).items()
         if not name.startswith("_") and (inspect.isfunction(value) or isinstance(value, property))
     }
+
+
+def _is_async(function: Any) -> bool:
+    """True for coroutine functions, and for (deprecated) functions returning coroutines (which warn when called, so
+    their deprecation warnings point at their callers)"""
+    return inspect.iscoroutinefunction(function) or str(inspect.signature(function).return_annotation).startswith(
+        "Coroutine["
+    )
 
 
 def _return_annotation(cls: Type[Any], method: str) -> str:
@@ -110,7 +129,7 @@ class TestAsyncCompatProtocols(unittest.TestCase):
                 for method in methods:
                     with self.subTest(f"{async_protocol.__qualname__}.{method}_async"):
                         async_method = getattr(async_protocol, f"{method}_async")
-                        self.assertTrue(inspect.iscoroutinefunction(async_method))
+                        self.assertTrue(_is_async(async_method))
                         # same parameters as the synchronous read
                         self.assertEqual(
                             list(inspect.signature(async_method).parameters),
@@ -122,7 +141,7 @@ class TestAsyncCompatProtocols(unittest.TestCase):
             for name in _protocol_members(async_protocol):
                 if name.endswith("_async"):
                     with self.subTest(f"{async_protocol.__qualname__}.{name}"):
-                        self.assertTrue(inspect.iscoroutinefunction(getattr(async_protocol, name)))
+                        self.assertTrue(_is_async(getattr(async_protocol, name)))
 
     def test_accessors_are_narrowed_to_async_protocols(self) -> None:
         for (async_protocol, method), expected in NARROWED_ACCESSORS.items():
@@ -146,6 +165,205 @@ class TestAsyncCompatProtocols(unittest.TestCase):
                         referenced & sync_protocol_names,
                         "returns a synchronous protocol type, narrow it to the asynchronous protocol",
                     )
+
+
+# The reads added to the camera protocols in 20.2 (and their properties): implementers of the protocols implement them,
+# the protocols don't provide default implementations
+NEW_CAMERA_MEMBERS: Dict[Type[Any], List[str]] = {
+    compat.AnyCameraSensorProtocol: ["get_masks", "get_decoded_image", "get_decoded_images"],
+    compat.AsyncAnyCameraSensorProtocol: ["get_masks_async", "get_decoded_image_async", "get_decoded_images_async"],
+    compat.CameraSensorProtocol: ["image_encoding", "get_encoded_image"],
+    compat.AsyncCameraSensorProtocol: ["get_encoded_image_async"],
+    compat.SequenceLoaderProtocol: ["any_camera_ids", "get_any_camera_sensor"],
+    compat.AsyncSequenceLoaderProtocol: ["get_any_camera_sensor"],
+}
+
+
+def _statements(function: Any) -> List[ast.stmt]:
+    """The statements of a function, without its docstring"""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(function)))
+    definition = tree.body[0]
+    assert isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef))
+    statements = definition.body
+    if statements and isinstance(statements[0], ast.Expr) and isinstance(statements[0].value, ast.Constant):
+        statements = statements[1:]  # (the docstring)
+    return statements
+
+
+def _raises_not_implemented(statement: ast.stmt) -> bool:
+    """True if a statement is ``raise NotImplementedError`` (or ``raise NotImplementedError(...)``)"""
+    if not isinstance(statement, ast.Raise) or statement.exc is None:
+        return False
+    exception = statement.exc.func if isinstance(statement.exc, ast.Call) else statement.exc
+    return isinstance(exception, ast.Name) and exception.id == "NotImplementedError"
+
+
+def _is_declaration(function: Any) -> bool:
+    """True if a function is a declaration only: its body (besides its docstring) is ``raise NotImplementedError``"""
+    statements = _statements(function)
+    return len(statements) == 1 and _raises_not_implemented(statements[0])
+
+
+def _has_body(function: Any) -> bool:
+    """True if a function has a default implementation (statements other than its docstring and ``raise
+    NotImplementedError``)"""
+    return not _is_declaration(function)
+
+
+def _protocol_classes() -> List[Type[Any]]:
+    """The protocol classes of the compat module (also the nested ones)"""
+    classes: List[Type[Any]] = []
+    pending = [
+        value for value in vars(compat).values() if inspect.isclass(value) and value.__module__ == compat.__name__
+    ]
+    while pending:
+        cls = pending.pop()
+        if cls in classes:
+            continue
+        if getattr(cls, "_is_protocol", False):
+            classes.append(cls)
+        pending.extend(value for value in vars(cls).values() if inspect.isclass(value))
+    return classes
+
+
+class TestCameraProtocols(unittest.TestCase):
+    def test_camera_protocols_have_no_default_reads(self) -> None:
+        """The new reads of the camera and loader protocols are declarations only: implementers implement them (a
+        default implementation would hide missing implementations of protocol implementers)"""
+        for protocol, members in NEW_CAMERA_MEMBERS.items():
+            for name in members:
+                with self.subTest(f"{protocol.__qualname__}.{name}"):
+                    self.assertIn(name, vars(protocol))
+                    member = vars(protocol)[name]
+                    function = member.fget if isinstance(member, property) else member
+                    self.assertFalse(_has_body(function), "has a default implementation")
+
+    def test_protocol_declarations_raise_not_implemented(self) -> None:
+        """Protocol members without an implementation raise NotImplementedError (``...`` bodies would return None to
+        explicit subclasses missing the member, hiding the missing implementation)"""
+        protocols = _protocol_classes()
+        # (protocols of other modules aren't covered, e.g., DLPackArray: it describes third-party array types, which
+        # are never derived from it)
+        self.assertNotIn(types.DLPackArray, protocols)
+        self.assertIn(
+            compat.AsyncCameraSensorProtocol.EncodedImageDataHandleProtocol,  # ty: ignore[deprecated]
+            protocols,
+        )
+        self.assertIn(compat.CameraLabelsProtocol.CameraLabelHandleProtocol, protocols)
+        for protocol in protocols:
+            for name, member in vars(protocol).items():
+                function = member.fget if isinstance(member, property) else member
+                if not inspect.isfunction(function):
+                    continue
+                with self.subTest(f"{protocol.__qualname__}.{name}"):
+                    statements = _statements(function)
+                    self.assertTrue(statements, "has no body")
+                    self.assertFalse(
+                        all(
+                            isinstance(statement, ast.Expr)
+                            and isinstance(statement.value, ast.Constant)
+                            and statement.value.value is Ellipsis
+                            for statement in statements
+                        ),
+                        "has a '...' body (returns None), raise NotImplementedError instead",
+                    )
+
+    def test_has_body_detects_default_implementations(self) -> None:
+        """The check of default implementations accepts declarations only"""
+
+        def declaration() -> int:
+            """A declaration"""
+            raise NotImplementedError
+
+        def declaration_with_message() -> int:
+            raise NotImplementedError("implemented by implementers")
+
+        def ellipsis() -> None: ...
+
+        def default() -> int:
+            return 1
+
+        def default_then_raises() -> int:
+            print("default")
+            raise NotImplementedError
+
+        def raises_other() -> int:
+            raise ValueError
+
+        self.assertFalse(_has_body(declaration))
+        self.assertFalse(_has_body(declaration_with_message))
+        for function in (ellipsis, default, default_then_raises, raises_other):
+            with self.subTest(function.__name__):
+                self.assertTrue(_has_body(function))
+
+    def test_explicit_subclass_missing_members_raises_not_implemented(self) -> None:
+        """Explicit subclasses of the protocols missing a member raise NotImplementedError when it's used (synchronous,
+        asynchronous, property, and loader members)"""
+
+        class _Camera(compat.AsyncCameraSensorProtocol):
+            pass
+
+        class _Loader(compat.AsyncSequenceLoaderProtocol):
+            pass
+
+        # (type checkers report the missing members of the classes as abstract)
+        camera = _Camera()  # ty: ignore[abstract-class-instantiation]
+        loader = _Loader()  # ty: ignore[abstract-class-instantiation]
+        with self.assertRaises(NotImplementedError):
+            camera.get_decoded_image(0)
+        with self.assertRaises(NotImplementedError):
+            camera.get_encoded_image(0)
+        with self.assertRaises(NotImplementedError):
+            asyncio.run(camera.get_decoded_images_async([0]))
+        with self.assertRaises(NotImplementedError):
+            asyncio.run(camera.get_encoded_image_async(0))
+        with self.assertRaises(NotImplementedError):
+            camera.image_encoding
+        with self.assertRaises(NotImplementedError):
+            camera.frames_count
+        with self.assertRaises(NotImplementedError):
+            loader.any_camera_ids
+        with self.assertRaises(NotImplementedError):
+            loader.get_any_camera_sensor("camera")
+        with self.assertRaises(NotImplementedError):
+            loader.get_camera_sensor("camera")
+
+    def test_camera_protocol_hierarchy(self) -> None:
+        self.assertIn(compat.AnyCameraSensorProtocol, compat.CameraSensorProtocol.__mro__)
+        self.assertIn(compat.AsyncAnyCameraSensorProtocol, compat.AsyncCameraSensorProtocol.__mro__)
+        self.assertIn(compat.SensorProtocol, compat.AnyCameraSensorProtocol.__mro__)
+
+    def test_any_camera_protocol_has_no_image_reads(self) -> None:
+        """The protocol of cameras of any kind has no image-specific members (encoded images, deprecated reads)"""
+        members = _protocol_members(compat.AsyncAnyCameraSensorProtocol)
+        for name in (
+            "image_encoding",
+            "get_encoded_image",
+            "get_encoded_image_async",
+            "get_frame_image",
+            "get_frame_image_array",
+            "get_frame_data",
+            "get_frame_handle",
+        ):
+            self.assertNotIn(name, members)
+
+    def test_decoders_parameters_are_keyword_only(self) -> None:
+        """Decoded reads take the decoders by camera kind (keyword-only, default None) and return decoded images"""
+        for protocol, name in (
+            (compat.AnyCameraSensorProtocol, "get_decoded_image"),
+            (compat.AnyCameraSensorProtocol, "get_decoded_images"),
+            (compat.AsyncAnyCameraSensorProtocol, "get_decoded_image_async"),
+            (compat.AsyncAnyCameraSensorProtocol, "get_decoded_images_async"),
+        ):
+            with self.subTest(f"{protocol.__qualname__}.{name}"):
+                parameters = inspect.signature(getattr(protocol, name)).parameters
+                self.assertNotIn("decoder", parameters)
+                parameter = parameters["decoders"]
+                self.assertIs(parameter.kind, parameter.KEYWORD_ONLY)
+                self.assertIsNone(parameter.default)
+                hints = typing.get_type_hints(getattr(protocol, name))
+                self.assertEqual(hints["decoders"], Optional[CameraDecoders])
+                self.assertIn(hints["return"], (DecodedImage, List[DecodedImage]))
 
 
 if __name__ == "__main__":

@@ -221,9 +221,19 @@ Sensor components (cameras, lidars, radars) share a common frame-based structure
 
 .. code-block:: text
 
-   cameras/{camera_id}/frames/{frame_name}/
-   ├── image () |Sx  (encoded image, attrs: format: str)
-   └── generic_data/...
+   cameras/{camera_id}/frames/
+   ├── {attrs: image_format: str}  (the image codec shared by all frames, ncore >= 20.1)
+   └── {frame_name}/
+       ├── image () |Sx  (encoded image, attrs: format: str)
+       └── generic_data/...
+
+Image formats are stored as the values of :class:`ncore.data.camera_codecs.ImageEncoding.Codec` (``"jpeg"``,
+``"png"``, ``"webp"``, ``"tiff"``, ``"bmp"``): writers normalize codec names (e.g., ``"jpg"`` / ``"JPEG"`` are stored
+as ``"jpeg"``) and reject other formats. Readers take the encoding of a camera's images
+(:attr:`CameraSensorComponent.Reader.image_encoding <ncore.data.v4.CameraSensorComponent.Reader.image_encoding>`) from
+the camera-level ``image_format`` attribute, or, for data written by ncore <= 20.0, from the ``format`` of the first
+frame. Frames of data stored in other formats (e.g., ``"ppm"``) can't be decoded, while the other data of such cameras
+(timestamps, poses, masks, generic data) remains readable.
 
 *Lidar Sensor Frames*:
 

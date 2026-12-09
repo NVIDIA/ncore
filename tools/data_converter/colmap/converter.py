@@ -37,6 +37,7 @@ from ncore.data import (
     PointCloud,
     ShutterType,
 )
+from ncore.data.camera_codecs import EncodedImage, ImageEncoding
 from ncore.data.v4 import (
     CameraSensorComponent,
     ComponentGroupAssignments,
@@ -500,9 +501,8 @@ class ColmapDataConverter(FileBasedDataConverter):
                 image_name = colmap_camera.image_names[continuous_frame_index]
                 image_path = colmap_camera.image_path / image_name
 
-                if (file_extension := image_name.split(".")[-1].lower()) == "jpg":
-                    # PIL in ncore uses jpeg instead of jpg
-                    file_extension = "jpeg"
+                # (raises ValueError for image formats NCore doesn't support, e.g., "ppm")
+                image_encoding = ImageEncoding.parse(image_name.split(".")[-1])
 
                 ## Load current camera's image
                 with image_path.open("rb") as f:
@@ -524,8 +524,7 @@ class ColmapDataConverter(FileBasedDataConverter):
                     masks_found += 1
 
                 camera_writer.store_frame(
-                    image_binary_data=image_bytes,
-                    image_format=file_extension,
+                    image=EncodedImage(image_bytes, image_encoding),
                     frame_timestamps_us=frame_timestamps_us,
                     generic_data=generic_data,
                     generic_meta_data=generic_meta_data,

@@ -60,6 +60,7 @@ from ncore.data import (
     OpenCVPinholeCameraModelParameters,
     RowOffsetStructuredSpinningLidarModelParameters,
 )
+from ncore.data.camera_codecs import EncodedImage, ImageEncoding
 from ncore.data.v4 import (
     CameraSensorComponent,
     ComponentGroupAssignments,
@@ -812,8 +813,7 @@ class _PaiConversionMixin:
                     generic_meta_data["blur_boxes"] = frame_blur_boxes[["x1", "y1", "x2", "y2"]].to_dict(orient="list")
 
                 camera_writer.store_frame(
-                    image_binary_data=jpeg_bytes,
-                    image_format="jpeg",
+                    image=EncodedImage(jpeg_bytes, ImageEncoding.Codec.JPEG),
                     frame_timestamps_us=np.array([frame_start_timestamp_us, frame_end_timestamp_us], dtype=np.uint64),
                     generic_data={},
                     generic_meta_data=generic_meta_data,

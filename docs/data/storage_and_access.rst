@@ -224,13 +224,73 @@ step:
 
    loader = SequenceLoaderV4.open([Path("sequence.json")])  # or SequenceLoaderV4.open_async(...)
 
+.. _reading_camera_images:
+
+Reading Camera Images
+~~~~~~~~~~~~~~~~~~~~~
+
+Image cameras store the image of each frame encoded (:class:`~ncore.data.camera_codecs.EncodedImage`: its data and
+:class:`~ncore.data.camera_codecs.ImageEncoding`), with one encoding per camera
+(:attr:`~ncore.data.CameraSensorProtocol.image_encoding`). Camera images are read encoded or decoded (see
+:mod:`ncore.data.camera_codecs` for encodings, decoded images and decoders):
+
+* :meth:`~ncore.data.CameraSensorProtocol.get_encoded_image` returns the encoded image of a frame as stored
+  (:class:`~ncore.data.camera_codecs.EncodedImage`), e.g., to copy it, or to decode it elsewhere (e.g., in another
+  process);
+* :meth:`~ncore.data.AnyCameraSensorProtocol.get_decoded_image` /
+  :meth:`~ncore.data.AnyCameraSensorProtocol.get_decoded_images` return decoded images
+  (:class:`~ncore.data.camera_codecs.DecodedImage`): arrays of shape ``[H, W, C]`` (uint8, C = 1, 3 or 4 for
+  grayscale, RGB and RGBA images) in the memory of the decoder's device, decoded by the decoders of the read
+  (``decoders=``, see :class:`~ncore.data.camera_codecs.CameraDecoders`).
+
+The asynchronous protocols (e.g., :class:`~ncore.data.AsyncCameraSensorProtocol`) add ``*_async`` variants of these
+reads, which decode on a worker thread. The component reader of image cameras
+(:class:`~ncore.data.v4.CameraSensorComponent.Reader`) has the same reads, by end-of-frame timestamp instead of frame
+index. Images of the built-in image decoder are read-only (PIL's buffers, without further copies): copy them to modify
+them in place (e.g., ``image.to_numpy().copy()``):
+
+.. code-block:: python
+
+   import torch
+
+   camera = loader.get_camera_sensor("camera_front_wide_120fov")
+   encoded = camera.get_encoded_image(0)  # EncodedImage: encoded.data, encoded.encoding.codec
+   image = camera.get_decoded_image(0)  # DecodedImage: image.shape == (H, W, C), image.device
+   array = image.to_numpy()  # [H, W, C] uint8 numpy array (CPU decoders)
+   tensor = torch.from_dlpack(image)  # without copies, on any device
+   arrays = [image.to_numpy() for image in camera.get_decoded_images([0, 1, 2])]
+
+   # the component reader of the camera: by end-of-frame timestamp
+   camera_readers = reader.open_component_readers(CameraSensorComponent.Reader)
+   camera_reader = camera_readers["camera_front_wide_120fov"]
+   timestamp_us = int(camera_reader.frames_timestamps_us[0, 1])
+   image = camera_reader.get_decoded_image(timestamp_us)
+
+**Read the images of frames together.** Decoders may decode multiple images more efficiently than single images (e.g.,
+batched decoding on accelerators): prefer :meth:`~ncore.data.AnyCameraSensorProtocol.get_decoded_images` to reading
+images one by one where the images of several frames are needed together.
+
+:class:`~ncore.data.AnyCameraSensorProtocol` (:meth:`~ncore.data.SequenceLoaderProtocol.get_any_camera_sensor`,
+:attr:`~ncore.data.SequenceLoaderProtocol.any_camera_ids`) is the API common to cameras of all kinds: their model,
+masks, and decoded images. Code consuming decoded images only can use it for all cameras.
+
+Camera masks (:meth:`~ncore.data.AnyCameraSensorProtocol.get_masks`,
+:meth:`MasksComponent.Reader.get_camera_mask <ncore.data.v4.MasksComponent.Reader.get_camera_mask>`) and
+image-encoded camera labels (``get_data`` of label handles) take ``decoders=`` as well; decoders decode their stored
+values (e.g., palette indices), see :class:`~ncore.data.camera_codecs.ImageValuesDecoder`:
+
+.. code-block:: python
+
+   masks = camera.get_masks()  # {name: DecodedImage}, e.g., [H, W, 1] uint8 palette indices
+   ego = masks["ego"].to_numpy()
+
 .. _async_reads:
 
 Asynchronous Reads
 ~~~~~~~~~~~~~~~~~~
 
 All component reader methods reading array data have asynchronous variants
-(``*_async``, e.g. ``get_frame_data_async``, ``get_frame_ray_bundle_data_async``,
+(``*_async``, e.g. ``get_encoded_image_async``, ``get_frame_ray_bundle_data_async``,
 ``get_generic_data_async``), returning the same data. Awaiting multiple reads
 concurrently overlaps their I/O and decompression (e.g., range requests to remote
 storage), and the running event loop isn't blocked (blocking work, such as
@@ -300,7 +360,7 @@ synchronously. Custom components can implement asynchronous accessors via
    On remote storage (e.g., ``s3://`` archives), the synchronous and the asynchronous
    (``*_async``) reader APIs fetch data differently:
 
-   * **Synchronous APIs** (e.g. ``get_frame_data``, ``get_frame_ray_bundle_data``) read
+   * **Synchronous APIs** (e.g. ``get_encoded_image``, ``get_frame_ray_bundle_data``) read
      through a buffered file object, one request at a time: each request fetches a block
      of ``default_block_size`` bytes, cached per ``default_cache_type`` (see
      :ref:`cloud_storage_access`). Reads of nearby data are served from cached blocks.
@@ -340,7 +400,7 @@ point-clouds and camera-label protocols) have asynchronous counterparts in
 ``AsyncPointCloudsSourceProtocol`` and ``AsyncCameraLabelsProtocol``. Each extends its
 synchronous protocol: it provides the complete synchronous API (metadata, poses,
 timestamps, synchronous reads) plus ``*_async`` variants of the methods reading data
-from storage (e.g. ``get_frame_data_async``, ``get_frame_point_cloud_async``,
+from storage (e.g. ``get_encoded_image_async``, ``get_frame_point_cloud_async``,
 ``get_pc_async``). Accessors return the asynchronous protocols (e.g.
 ``AsyncSequenceLoaderProtocol.get_camera_sensor`` returns an
 ``AsyncCameraSensorProtocol``), so a single loader reference serves synchronous and
@@ -354,7 +414,7 @@ asynchronous code:
 
    async def load_frames(loader: AsyncSequenceLoaderProtocol, camera_id: str, frame_indices):
        camera = loader.get_camera_sensor(camera_id)
-       return await asyncio.gather(*(camera.get_frame_data_async(i) for i in frame_indices))
+       return await asyncio.gather(*(camera.get_encoded_image_async(i) for i in frame_indices))
 
 ``SequenceLoaderV4`` implements the asynchronous protocols: its asynchronous reads use the
 component readers' asynchronous reads (see :ref:`async_reads`), e.g.
@@ -362,10 +422,20 @@ component readers' asynchronous reads (see :ref:`async_reads`), e.g.
 concurrently, and lidar / radar point-clouds sources adapted via
 ``get_point_clouds_source`` read their point clouds asynchronously (``get_pc_async``).
 
-Image decoding is not part of the asynchronous APIs: it's CPU work, which callers run
-where it suits them (e.g., in a thread or process pool) on the encoded data returned by
-``get_frame_data_async``. Loaders without asynchronous reads only implement the
-synchronous protocols; use ``isinstance(loader, AsyncSequenceLoaderProtocol)`` to check.
+Decoded reads (``get_decoded_image_async`` / ``get_decoded_images_async``) read the
+encoded images asynchronously and decode them on a worker thread, so the event loop
+isn't blocked by decoding (see :mod:`ncore.data.camera_codecs` for decoders and the
+conversion of decoded images):
+
+.. code-block:: python
+
+   async def load_images(loader: AsyncSequenceLoaderProtocol, camera_id: str, frame_indices):
+       camera = loader.get_camera_sensor(camera_id)
+       images = await camera.get_decoded_images_async(frame_indices)
+       return [image.to_numpy() for image in images]  # [H, W, C] uint8 (CPU decoders)
+
+Loaders without asynchronous reads only implement the synchronous protocols; use
+``isinstance(loader, AsyncSequenceLoaderProtocol)`` to check.
 
 .. _async_opening:
 

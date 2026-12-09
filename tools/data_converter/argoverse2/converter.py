@@ -31,6 +31,7 @@ from scipy.spatial.transform import Rotation as R
 from upath import UPath
 
 from ncore.data import BBox3, CuboidTrackObservation, LabelSource, RowOffsetStructuredSpinningLidarModelParameters
+from ncore.data.camera_codecs import EncodedImage, ImageEncoding
 from ncore.data.v4 import (
     CameraSensorComponent,
     ComponentGroupAssignments,
@@ -618,8 +619,7 @@ class Argoverse2Converter4(FileBasedDataConverter):
 
                 frame_ts = _ns_to_us(ts_ns)
                 camera_writer.store_frame(
-                    image_binary_data=image_binary,
-                    image_format="jpeg",
+                    image=EncodedImage(image_binary, ImageEncoding.Codec.JPEG),
                     frame_timestamps_us=np.array([frame_ts, frame_ts], dtype=np.uint64),
                     generic_data={},
                     generic_meta_data={},

@@ -253,10 +253,9 @@ class CameraComponent(VisualizationComponent):
             width, height = cam.model_parameters.resolution
             self._aspects[camera_id] = float(width) / float(height)
 
-            mask_images = cam.get_mask_images()
             cam_masks: Dict[str, np.ndarray] = {}
-            for name, pil_img in mask_images.items():
-                cam_masks[name] = np.asarray(pil_img)
+            for name, mask in cam.get_masks().items():
+                cam_masks[name] = mask.to_numpy()
                 if name not in all_mask_names:
                     all_mask_names.append(name)
             self._masks[camera_id] = cam_masks
@@ -860,10 +859,7 @@ class CameraComponent(VisualizationComponent):
             self._poses[camera_id] = pose_handle
 
             # Image (with optional overlays) — convert to RGB for viser compatibility
-            pil_img = cam.get_frame_image(frame_idx)
-            if pil_img.mode != "RGB":
-                pil_img = pil_img.convert("RGB")
-            image = np.asarray(pil_img)
+            image = cam.get_decoded_image(frame_idx).to_rgb().to_numpy()
 
             # Optional rectification to an ideal pinhole (overlays below project into the
             # rectified target domain via _render_camera_model, so they stay faithful).

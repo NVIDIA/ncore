@@ -111,5 +111,6 @@ def test_writer_keyword_only_parameters():
         (public.PointCloudsComponent.Writer.__init__, ["attribute_schemas"]),
         (public.PointCloudsComponent.Writer.store_pc, ["attributes", "generic_data", "generic_meta_data"]),
         (public.CameraLabelsComponent.Writer.store_label, ["generic_meta_data"]),
+        (public.CameraSensorComponent.Writer.store_frame, ["image"]),
     ):
         assert _keyword_only(function) == expected, function.__qualname__

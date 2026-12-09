@@ -3,14 +3,15 @@
 
 .. _upgrading_20:
 
-Upgrading from NCore 19.x
-=========================
+Upgrading to NCore 20
+=====================
 
 NCore 20 keeps the data format: data written by NCore 19.x is read by NCore 20, and data written by NCore 20 in zarr
 format v2 (the default) is read by NCore 19.x. This page lists the API changes of NCore 20 relative to the latest
 NCore 19.x release (19.9), by area; changes that already shipped in an earlier 19.x release are marked with that
-version. The `GitHub releases <https://github.com/NVIDIA/ncore/releases>`_ hold the release notes of each version,
-including the changes between the pre-releases of NCore 20; the repository no longer keeps a ``CHANGELOG.md``.
+version. Changes since NCore 20.1 are listed in :ref:`upgrading_20_2`. The
+`GitHub releases <https://github.com/NVIDIA/ncore/releases>`_ hold the release notes of each version, including the
+changes between the pre-releases of NCore 20; the repository no longer keeps a ``CHANGELOG.md``.
 
 Most code reading data through :class:`~ncore.data.v4.SequenceLoaderV4` or the component readers keeps working;
 check the sections below for the APIs you use. Common changes:
@@ -245,3 +246,128 @@ Data converters
 * ``BaseDataConverterConfig.zarr_format`` (default 2) selects the zarr format of the written stores
   (``--zarr-format`` of the converter CLIs). On Python < 3.10, fields added by subclasses of
   ``BaseDataConverterConfig`` need defaults.
+
+.. _upgrading_20_2:
+
+Upgrading to NCore 20.2
+-----------------------
+
+NCore 20.2 reads the images of camera frames as encoded images and decodes them with decoders (see
+:mod:`ncore.data.camera_codecs` and :ref:`reading_camera_images`). The camera image APIs of 20.1 keep working, are
+deprecated, and will be removed in the next major version: they warn with an
+:class:`~ncore.data.NCoreDeprecationWarning` (a ``DeprecationWarning``) naming their replacement. Python shows these
+warnings by default only for code run as ``__main__``; turn them into errors by their category to find the uses, in
+pytest's configuration:
+
+.. code-block:: ini
+
+   [pytest]
+   filterwarnings =
+       error::ncore.data.NCoreDeprecationWarning
+
+on pytest's command line (``pytest -W error::ncore.data.NCoreDeprecationWarning``), or in code:
+
+.. code-block:: python
+
+   import warnings
+
+   from ncore.data import NCoreDeprecationWarning
+
+   warnings.simplefilter("error", NCoreDeprecationWarning)
+
+Python's own ``-W`` option (``python -W ...``) and the ``PYTHONWARNINGS`` environment variable don't work for the
+category of an installed NCore: Python parses them before site-packages are importable, and ignores filters of
+categories it can't import. Filters by module (e.g., ``error::DeprecationWarning:ncore``) don't match either: the
+warnings are attributed to the code calling the deprecated API, not to NCore's modules.
+
+The deprecated APIs are marked with ``typing_extensions.deprecated`` (PEP 702): type checkers (e.g., pyright, mypy,
+ty) and IDEs flag their uses statically as well. Deprecated asynchronous reads (e.g., ``get_frame_data_async``) are
+plain functions returning the coroutine of their replacement, so they warn when called (at the caller) rather than
+when awaited: awaiting them works as before, but ``inspect.iscoroutinefunction`` is false for them.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 50
+
+   * - Deprecated (20.1)
+     - Replacement
+   * - ``get_frame_image(i)`` (``CameraSensorProtocol``, ``CameraSensorComponent.Reader``)
+     - ``get_decoded_image(i).to_pil_image()``
+   * - ``get_frame_image_array(i)`` (``CameraSensorProtocol``)
+     - ``get_decoded_image(i).to_numpy()``
+   * - ``get_frame_data(i)`` / ``get_frame_data_async(i)``, returning ``EncodedImageData``
+     - ``get_encoded_image(i)`` / ``get_encoded_image_async(i)``, returning ``EncodedImage``
+   * - ``get_frame_handle(i)``, ``EncodedImageHandle``, ``EncodedImageDataHandleProtocol``,
+       ``CameraSensorComponent.Reader.EncodedImageDataHandle``, ``handle.get_data()`` / ``get_data_async()``
+     - pass the sensor (or reader) and the frame index (or timestamp), and read with ``get_encoded_image`` /
+       ``get_decoded_image``
+   * - ``EncodedImageData`` (``get_encoded_image_data()``, ``get_encoded_image_format()``,
+       ``EncodedImageData.get_decoded_image()`` returning a PIL image)
+     - ``EncodedImage`` (``.data``, ``.encoding``), decoded by a decoder (the cameras' ``get_decoded_image``,
+       returning a ``DecodedImage``)
+   * - ``CameraSensorComponent.Reader.image_format``
+     - ``CameraSensorComponent.Reader.image_encoding``
+   * - ``get_mask_images()`` / ``get_mask_images_async()`` (``AnyCameraSensorProtocol``,
+       ``AsyncAnyCameraSensorProtocol``), returning PIL images
+     - ``get_masks()`` / ``get_masks_async()``, returning ``DecodedImage`` s (``.to_pil_image()``)
+   * - ``MasksComponent.Reader.get_camera_mask_image(camera_id, name)`` / ``get_camera_mask_image_async`` /
+       ``get_camera_mask_images(camera_id)``
+     - ``get_camera_mask(camera_id, name)`` / ``get_camera_mask_async`` / ``get_camera_masks(camera_id)``, returning
+       ``DecodedImage`` s
+   * - ``CameraSensorComponent.Writer.store_frame(image_binary_data, image_format, ...)``
+     - ``store_frame(image=EncodedImage(image_binary_data, image_format), ...)``
+
+``get_decoded_image(s)`` and ``get_encoded_image`` are methods of the camera sensors and component readers (with
+``*_async`` variants on the asynchronous protocols). Decoded reads return
+:class:`~ncore.data.camera_codecs.DecodedImage` objects (``.to_numpy()``, ``.to_pil_image()``, ``.to_rgb()``, and
+``torch.from_dlpack(image)``), and take the decoders to decode with as ``decoders={"image": [...]}`` (see
+:class:`~ncore.data.camera_codecs.CameraDecoders`).
+
+Behaviour changes:
+
+* The deprecated ``get_frame_image`` / ``get_frame_image_array`` decode via the new reads, i.e., with the default image
+  decoders (the built-in PIL decoder unless :func:`~ncore.data.camera_codecs.set_default_decoders` configured
+  others). ``get_frame_image_array`` of grayscale cameras returns arrays of shape ``[H, W, 1]`` (20.1:
+  ``[H, W]``). As in 20.1, ``get_frame_image_array`` (and ``DecodedImage.to_numpy()`` of the built-in decoder) returns
+  read-only arrays: copy them to modify them.
+* The built-in PIL decoder decodes 16-bit, 32-bit integer and float single-band images (e.g., 16-bit cameras, or
+  image-encoded depth labels) to arrays ``[H, W, 1]`` of uint16, int32 and float32; ``to_pil_image()`` returns them as
+  PIL images of modes ``"I;16"``, ``"I"`` and ``"F"``, and ``to_rgb()`` raises ``ValueError`` for them. Pillow < 11
+  (e.g., of Python 3.8) opens 16-bit PNG images as mode ``"I"``: they decode to int32 arrays there.
+* Decoders decode the stored values of camera masks and image-encoded camera labels (e.g., palette indices, not their
+  colors), with the image decoders implementing :class:`~ncore.data.camera_codecs.ImageValuesDecoder` (the built-in
+  PIL decoder does): the decoded reads of masks (``get_masks``, ``MasksComponent.Reader.get_camera_mask``) return
+  ``DecodedImage`` s of the stored values (e.g., ``[H, W, 1]`` uint8 palette indices), and the label reads
+  (``get_data`` / ``get_data_async`` of label handles) take ``decoders=`` and return the same values as in 20.1
+  (arrays of the schema's dtype, single-band images as ``[H, W]``). Masks and labels stored in formats outside
+  ``ImageEncoding.Codec`` now raise ``ValueError`` (20.1 opened any format PIL detects); the deprecated mask image
+  reads still return masks as stored.
+* Images stored in formats outside :class:`~ncore.data.camera_codecs.ImageEncoding.Codec` (e.g., ``"ppm"`` of earlier
+  conversions) no longer decode: the new reads and the deprecated reads raise ``ValueError`` naming the format. The
+  other data of such cameras (timestamps, poses, masks, generic data) remains readable.
+* ``CameraSensorComponent.Writer.store_frame`` validates the image format and stores the normalized codec name (e.g.,
+  ``"PNG"`` and ``"png"`` are stored as ``"png"``, ``"jpg"`` as ``"jpeg"``); unsupported formats (e.g., ``"ppm"``)
+  raise ``ValueError``. It takes the encoded image as ``image=EncodedImage(...)`` (keyword-only); passing
+  ``image_binary_data`` and ``image_format`` is deprecated.
+* Implementations of the compatibility protocols must implement the new members, which have no default
+  implementations: ``image_encoding``, ``get_encoded_image`` and ``get_decoded_image`` / ``get_decoded_images`` of
+  ``CameraSensorProtocol`` (plus their ``*_async`` variants for ``AsyncCameraSensorProtocol``), and
+  ``any_camera_ids`` / ``get_any_camera_sensor`` of ``SequenceLoaderProtocol``, ``get_masks`` (``get_masks_async``)
+  of ``AnyCameraSensorProtocol``, and ``decoders=`` of the label handles' ``get_data``. Their deprecated members wrap
+  the new ones and need no implementation. Members of the protocols without implementation raise
+  ``NotImplementedError`` when called on classes explicitly derived from a protocol that don't implement them.
+* The compatibility protocols are based on ``typing_extensions.Protocol`` (on Python < 3.12, ``isinstance`` checks
+  then don't evaluate properties, e.g., ``image_encoding``). Protocols of user code extending them must be based on
+  ``typing_extensions.Protocol`` as well on Python < 3.12: ``isinstance`` checks of protocols based on
+  ``typing.Protocol`` extending them raise ``TypeError``.
+
+New APIs:
+
+* :mod:`ncore.data.camera_codecs`: ``ImageEncoding``, ``EncodedImage``, the ``ImageDecoder`` protocol, the decoders
+  of reads by camera kind (``CameraDecoders``: lists of decoders tried in order) and their process-wide default
+  (``set_default_decoders`` / ``get_default_decoders``), the ``DecoderRegistry`` of image decoder types
+  (``image_decoders``), and the ``DecodedImage`` returned by decoded reads.
+* :mod:`ncore.data`: ``NCoreDeprecationWarning`` (the category of NCore's deprecation warnings), ``Device`` and
+  ``DLPackArray`` (the device of decoders and the decoded images in its memory), and
+  ``AnyCameraSensorProtocol`` / ``AsyncAnyCameraSensorProtocol`` (the API common to cameras of all kinds, returned by
+  ``get_any_camera_sensor``).

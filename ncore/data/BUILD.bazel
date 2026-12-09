@@ -25,6 +25,7 @@ py_library(
     ],
     deps = [
         "//ncore/impl/data:pylib_compat",
+        "//ncore/impl/data:pylib_deprecation",
         "//ncore/impl/data:pylib_json_types",
         "//ncore/impl/data:pylib_types",
         "//ncore/impl/data:pylib_util",
@@ -36,5 +37,7 @@ pytest_test(
     srcs = ["test.py"],
     deps = [
         ":pylib",
+        "//ncore/impl/data/v4:pylib_compat",
+        "//ncore/impl/data/v4:pylib_components",
     ],
 )

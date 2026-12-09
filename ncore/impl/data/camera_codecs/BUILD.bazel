@@ -1,0 +1,118 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+load("@ncore_pip_deps//:requirements.bzl", "requirement")
+load("@rules_python//python:defs.bzl", "py_library")
+load("//bazel/pytest:defs.bzl", "pytest_test")
+
+package(default_visibility = ["//visibility:public"])
+
+py_library(
+    name = "pylib_registry",
+    srcs = [
+        "__init__.py",
+        "registry.py",
+    ],
+)
+
+py_library(
+    name = "pylib_image",
+    srcs = ["image.py"],
+    deps = [
+        ":pylib_registry",  # (the package)
+        "//ncore/impl/data:pylib_types",
+        requirement("numpy"),
+        requirement("pillow"),
+        requirement("typing_extensions"),
+    ],
+)
+
+py_library(
+    name = "pylib_defaults",
+    srcs = ["defaults.py"],
+    deps = [
+        ":pylib_image",
+        ":pylib_registry",  # (the package)
+        requirement("typing_extensions"),
+    ],
+)
+
+py_library(
+    name = "pylib_arrays",
+    srcs = ["arrays.py"],
+    deps = [
+        ":pylib_registry",  # (the package)
+        "//ncore/impl/data:pylib_types",
+        requirement("numpy"),
+        requirement("pillow"),
+    ],
+)
+
+py_library(
+    name = "pylib_decoded_images",
+    srcs = ["decoded_images.py"],
+    deps = [
+        ":pylib_arrays",
+        ":pylib_registry",  # (the package)
+        "//ncore/impl/data:pylib_types",
+        requirement("numpy"),
+        requirement("pillow"),
+        # (imported on use only, for frames of other array libraries than numpy)
+        requirement("torch"),
+        requirement("typing_extensions"),
+    ],
+)
+
+pytest_test(
+    name = "pytest_registry",
+    srcs = ["registry_test.py"],
+    deps = [
+        ":pylib_registry",
+    ],
+)
+
+pytest_test(
+    name = "pytest_image",
+    srcs = ["image_test.py"],
+    deps = [
+        ":pylib_decoded_images",
+        ":pylib_image",
+        "//ncore/impl/data:pylib_types",
+        requirement("numpy"),
+        requirement("pillow"),
+    ],
+)
+
+pytest_test(
+    name = "pytest_decoded_images",
+    srcs = ["decoded_images_test.py"],
+    deps = [
+        ":pylib_decoded_images",
+        "//ncore/impl/data:pylib_types",
+        requirement("numpy"),
+        requirement("pillow"),
+        requirement("torch"),
+    ],
+)
+
+pytest_test(
+    name = "pytest_defaults",
+    srcs = ["defaults_test.py"],
+    deps = [
+        ":pylib_defaults",
+        ":pylib_image",
+        "//ncore/impl/data:pylib_types",
+    ],
+)

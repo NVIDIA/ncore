@@ -377,7 +377,7 @@ def _render_frame_comparison(
     lidar_center_us = lidar_start_us + (lidar_end_us - lidar_start_us) // 2
 
     cam_frame_index = cam_sensor.get_closest_frame_index(lidar_center_us, relative_frame_time=0.5)
-    cam_image = cam_sensor.get_frame_image_array(cam_frame_index)
+    cam_image = cam_sensor.get_decoded_image(cam_frame_index).to_numpy()
 
     # Get camera transforms
     T_world_cam_start = se3_inverse(

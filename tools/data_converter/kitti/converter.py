@@ -30,6 +30,7 @@ import tqdm
 from upath import UPath
 
 from ncore.data import BBox3, CuboidTrackObservation, IdealPinholeCameraModelParameters, LabelSource, ShutterType
+from ncore.data.camera_codecs import EncodedImage, ImageEncoding
 from ncore.data.v4 import (
     CameraSensorComponent,
     ComponentGroupAssignments,
@@ -464,8 +465,7 @@ class KittiConverter4(FileBasedDataConverter):
                 frame_ts = cam_timestamps[i]
 
                 camera_writer.store_frame(
-                    image_binary_data=image_binary,
-                    image_format="png",
+                    image=EncodedImage(image_binary, ImageEncoding.Codec.PNG),
                     frame_timestamps_us=np.array([frame_ts, frame_ts], dtype=np.uint64),
                     generic_data={},
                     generic_meta_data={},

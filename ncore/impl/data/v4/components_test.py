@@ -23,8 +23,9 @@ import threading
 import types
 import typing
 import unittest
+import warnings
 
-from typing import Any, Dict, List, Literal, Optional, Tuple, cast
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, cast
 from unittest import mock
 
 import numpy as np
@@ -37,6 +38,10 @@ from upath import UPath
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.common.util import unpack_optional
 from ncore.impl.data import nodes, stores
+from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
+from ncore.impl.data.camera_codecs.defaults import CameraDecoders
+from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding, ImageValuesDecoder
+from ncore.impl.data.deprecation import NCoreDeprecationWarning
 from ncore.impl.data.itar import IndexedTarArchive
 from ncore.impl.data.json_types import JsonDocument
 from ncore.impl.data.nodes import BloscCompression
@@ -46,6 +51,8 @@ from ncore.impl.data.types import (
     BivariateWindshieldModelParameters,
     CameraLabelDescriptor,
     CuboidTrackObservation,
+    Device,
+    DLPackArray,
     LabelCategory,
     LabelEncoding,
     LabelSchema,
@@ -432,12 +439,13 @@ class TestData4Reload(unittest.TestCase):
             )
 
             camera_writer.store_frame(
-                ref_image_binary0 := buffer.getvalue(),
-                "png",
-                ref_camera_timestamps_us0 := np.array([0 * 1e6, 0.1 * 1e6], dtype=np.uint64),
-                ref_camera_generic_data0 := {"some-frame-data": np.random.default_rng().random((6, 2))},
-                ref_camera_generic_metadata0 := cast(
-                    JsonDocument, {"some-frame-meta-data": {"something": 1, "else": 2}}
+                image=EncodedImage((ref_image_binary0 := buffer.getvalue()), "png"),
+                frame_timestamps_us=(ref_camera_timestamps_us0 := np.array([0 * 1e6, 0.1 * 1e6], dtype=np.uint64)),
+                generic_data=(ref_camera_generic_data0 := {"some-frame-data": np.random.default_rng().random((6, 2))}),
+                generic_meta_data=(
+                    ref_camera_generic_metadata0 := cast(
+                        JsonDocument, {"some-frame-meta-data": {"something": 1, "else": 2}}
+                    )
                 ),
             )
 
@@ -447,12 +455,13 @@ class TestData4Reload(unittest.TestCase):
             )
 
             camera_writer.store_frame(
-                ref_image_binary1 := buffer.getvalue(),
-                "png",
-                ref_camera_timestamps_us1 := np.array([0.1 * 1e6, 0.2 * 1e6], dtype=np.uint64),
-                ref_camera_generic_data1 := {"some-frame-data": np.random.default_rng().random((6, 2))},
-                ref_camera_generic_metadata1 := cast(
-                    JsonDocument, {"some-more-frame-meta-data": {"even": True, "more": None}}
+                image=EncodedImage((ref_image_binary1 := buffer.getvalue()), "png"),
+                frame_timestamps_us=(ref_camera_timestamps_us1 := np.array([0.1 * 1e6, 0.2 * 1e6], dtype=np.uint64)),
+                generic_data=(ref_camera_generic_data1 := {"some-frame-data": np.random.default_rng().random((6, 2))}),
+                generic_meta_data=(
+                    ref_camera_generic_metadata1 := cast(
+                        JsonDocument, {"some-more-frame-meta-data": {"even": True, "more": None}}
+                    )
                 ),
             )
 
@@ -709,13 +718,28 @@ class TestData4Reload(unittest.TestCase):
         self.assertEqual(masks_reader.generic_meta_data, ref_masks_generic_meta_data)
 
         self.assertEqual(masks_reader.get_camera_mask_names(ref_camera_id), [ref_camera_mask_name])
-        self.assertEqual(
-            masks_reader.get_camera_mask_image(ref_camera_id, ref_camera_mask_name).tobytes(),
-            ref_camera_mask_image.tobytes(),
-        )
-        for mask_name, mask_image in masks_reader.get_camera_mask_images(ref_camera_id):
+        # (bilevel masks decode to their values as stored: 0 / 1 as uint8 [H, W, 1], as np.asarray of ncore 20.1)
+        ref_camera_mask = np.asarray(ref_camera_mask_image).astype(np.uint8)[..., np.newaxis]
+        mask = masks_reader.get_camera_mask(ref_camera_id, ref_camera_mask_name)
+        np.testing.assert_array_equal(mask.to_numpy(), ref_camera_mask)
+        for mask_name, mask in masks_reader.get_camera_masks(ref_camera_id):
             self.assertEqual(mask_name, ref_camera_mask_name)
-            self.assertEqual(mask_image.tobytes(), ref_camera_mask_image.tobytes())
+            np.testing.assert_array_equal(mask.to_numpy(), ref_camera_mask)
+        mask = asyncio.run(masks_reader.get_camera_mask_async(ref_camera_id, ref_camera_mask_name))
+        np.testing.assert_array_equal(mask.to_numpy(), ref_camera_mask)
+
+        # (the deprecated reads return PIL images, as stored)
+        with self.assertWarnsRegex(NCoreDeprecationWarning, r"get_camera_mask_image\(\).*get_camera_mask\(\)"):
+            image = masks_reader.get_camera_mask_image(ref_camera_id, ref_camera_mask_name)  # ty: ignore[deprecated]
+        self.assertEqual(image.tobytes(), ref_camera_mask_image.tobytes())
+        with self.assertWarnsRegex(NCoreDeprecationWarning, r"get_camera_mask_images\(\).*get_camera_masks\(\)"):
+            images = dict(masks_reader.get_camera_mask_images(ref_camera_id))  # ty: ignore[deprecated]
+        self.assertEqual(images[ref_camera_mask_name].tobytes(), ref_camera_mask_image.tobytes())
+        with self.assertWarnsRegex(NCoreDeprecationWarning, r"get_camera_mask_image_async\(\)"):
+            read = masks_reader.get_camera_mask_image_async(  # ty: ignore[deprecated]
+                ref_camera_id, ref_camera_mask_name
+            )
+        self.assertEqual(asyncio.run(read).tobytes(), ref_camera_mask_image.tobytes())
 
         # check camera data
         camera_readers = store_reader.open_component_readers(CameraSensorComponent.Reader)
@@ -743,19 +767,13 @@ class TestData4Reload(unittest.TestCase):
         )
 
         self.assertEqual(
-            (
-                frame0_data := camera_reader.get_frame_handle(ref_camera_timestamps_us0[1]).get_data()
-            ).get_encoded_image_data(),
-            ref_image_binary0,
+            camera_reader.get_encoded_image(int(ref_camera_timestamps_us0[1])),
+            EncodedImage(ref_image_binary0, ImageEncoding.Codec.PNG),
         )
-        self.assertEqual(frame0_data.get_encoded_image_format(), "png")
         self.assertEqual(
-            (
-                frame1_data := camera_reader.get_frame_handle(ref_camera_timestamps_us1[1]).get_data()
-            ).get_encoded_image_data(),
-            ref_image_binary1,
+            camera_reader.get_encoded_image(int(ref_camera_timestamps_us1[1])),
+            EncodedImage(ref_image_binary1, ImageEncoding.Codec.PNG),
         )
-        self.assertEqual(frame1_data.get_encoded_image_format(), "png")
 
         self.assertEqual(
             names := camera_reader.get_frame_generic_data_names(ref_camera_timestamps_us0[1]),
@@ -1153,7 +1171,10 @@ class TestData4Reload(unittest.TestCase):
         frames_generic_data = [{"a": np.zeros(2), "b": np.ones(3)}, {"b": np.ones(3)}, {}]
         for i, generic_data in enumerate(frames_generic_data):
             camera_writer.store_frame(
-                b"image", "png", np.array([i * 1_000, i * 1_000 + 1], dtype=np.uint64), generic_data, {}
+                image=EncodedImage(b"image", "png"),
+                frame_timestamps_us=np.array([i * 1_000, i * 1_000 + 1], dtype=np.uint64),
+                generic_data=generic_data,
+                generic_meta_data={},
             )
 
         store_reader = SequenceComponentGroupsReader(store_writer.finalize(), open_consolidated=open_consolidated)
@@ -2601,6 +2622,87 @@ class TestCameraLabelsComponent(unittest.TestCase):
         self.assertIsNotNone(encoded)
         self.assertEqual(encoded, png_bytes)
 
+        tmpdir.cleanup()
+
+    def test_image_encoded_labels_decode_as_ncore_20_1(self) -> None:
+        """Palette and bilevel labels decode to their values as stored, [H, W] of the schema's dtype: the values of
+        ncore 20.1 (np.asarray(PIL.Image.open(...), dtype=schema.dtype))"""
+        rng = np.random.default_rng(6)
+        palette = PILImage.fromarray(rng.integers(0, 20, (32, 48), dtype=np.uint8), mode="L").convert("P")
+        palette.putpalette(list(rng.integers(0, 256, 3 * 256, dtype=np.uint8)))
+        bilevel = PILImage.fromarray(rng.integers(0, 2, (32, 48), dtype=np.uint8) * 255, mode="L").convert("1")
+        for name, image, dtype in (
+            ("palette", palette, "uint8"),
+            ("bilevel", bilevel, "uint8"),
+            ("bool", bilevel, "bool"),
+        ):
+            with self.subTest(name=name):
+                writer, store_writer, tmpdir = self._make_writer(
+                    CameraLabelDescriptor(
+                        camera_id="left",
+                        label_type=LabelType.SEGMENTATION_SEMANTIC,
+                        label_schema=LabelSchema(
+                            dtype=np.dtype(dtype), encoding=LabelEncoding.IMAGE_ENCODED, encoded_format="png"
+                        ),
+                        label_source=LabelSource.AUTOLABEL,
+                    )
+                )
+                image.save(buf := io.BytesIO(), format="PNG")
+                writer.store_label(data=buf.getvalue(), timestamp_us=1_000_000)
+                label = self._finalize_and_open_readers(store_writer)["segmentation.semantic@left"].get_label(1_000_000)
+                expected = np.asarray(PILImage.open(io.BytesIO(buf.getvalue())), dtype=np.dtype(dtype))
+                for decoded in (label.get_data(), asyncio.run(label.get_data_async())):
+                    self.assertEqual(decoded.dtype, np.dtype(dtype))
+                    np.testing.assert_array_equal(decoded, expected)
+                tmpdir.cleanup()
+
+    def test_image_encoded_16_bit_labels_decode_with_decoders(self) -> None:
+        """Image-encoded labels decode with image decoders (the default ones, or those of the read): 16-bit PNG labels
+        to uint16 arrays [H, W] (as ncore 20.1), also asynchronously"""
+        writer, store_writer, tmpdir = self._make_writer(
+            CameraLabelDescriptor(
+                camera_id="left",
+                label_type=LabelType.DEPTH_Z_M,
+                label_schema=LabelSchema(
+                    dtype=np.dtype("uint16"), encoding=LabelEncoding.IMAGE_ENCODED, encoded_format="png"
+                ),
+                label_source=LabelSource.AUTOLABEL,
+            )
+        )
+        depth = np.random.default_rng(3).integers(0, 2**16, size=(32, 48), dtype=np.int64).astype(np.uint16)
+        image = PILImage.fromarray(depth)
+        if image.mode != "I;16":
+            image = image.convert("I;16")
+        image.save(buf := io.BytesIO(), format="PNG")
+        writer.store_label(data=buf.getvalue(), timestamp_us=1_000_000)
+        label = self._finalize_and_open_readers(store_writer)["depth.z@left"].get_label(1_000_000)
+
+        for decoded in (label.get_data(), asyncio.run(label.get_data_async())):
+            self.assertEqual(decoded.dtype, np.uint16)
+            self.assertEqual(decoded.shape, (32, 48))
+            np.testing.assert_array_equal(decoded, depth)
+
+        decoded_images: List[EncodedImage] = []
+
+        class _Decoder:
+            device = Device.CPU
+
+            def supports(self, encoding: ImageEncoding) -> bool:
+                return True
+
+            def decode_images(self, images: Sequence[EncodedImage]) -> List[DLPackArray]:
+                raise AssertionError("labels decode to their values as stored")
+
+            def decode_image_values(self, images: Sequence[EncodedImage]) -> List[DLPackArray]:
+                decoded_images.extend(images)
+                return [np.full((32, 48, 1), 7, dtype=np.uint16) for _ in images]
+
+        decoders: CameraDecoders = {"image": [_Decoder()]}
+        for decoded in (label.get_data(decoders=decoders), asyncio.run(label.get_data_async(decoders=decoders))):
+            np.testing.assert_array_equal(decoded, np.full((32, 48), 7, dtype=np.uint16))
+        self.assertEqual([image.encoding.codec for image in decoded_images], [ImageEncoding.Codec.PNG] * 2)
+        with self.assertRaisesRegex(LookupError, "png"):
+            label.get_data(decoders={"image": []})
         tmpdir.cleanup()
 
     # ------------------------------------------------------------------
@@ -4237,8 +4339,9 @@ class TestReaderOpenConsolidated(unittest.TestCase):
 
 
 @parameterized_class(("store_type", "zarr_format"), STORE_TYPES_AND_ZARR_FORMATS)
-class TestCameraImageFormat(unittest.TestCase):
-    """The image format of the frames of a camera sensor component is constant, and stored at component level"""
+class TestCameraImageEncoding(unittest.TestCase):
+    """The encoding of the images of a camera sensor component is constant, stored at component level (ncore >= 20.1),
+    else per frame (ncore <= 20.0)"""
 
     store_type: Literal["itar", "directory"]
     zarr_format: nodes.ZarrFormat
@@ -4259,32 +4362,31 @@ class TestCameraImageFormat(unittest.TestCase):
         self.camera_writer = self.writer.register_component_writer(CameraSensorComponent.Writer, "camera", "cameras")
 
     @staticmethod
-    def _png() -> bytes:
+    def _png(value: int = 0) -> bytes:
         with io.BytesIO() as buffer:
-            PILImage.fromarray(np.zeros((4, 6, 3), dtype=np.uint8)).save(buffer, format="png")
+            PILImage.fromarray(np.full((4, 6, 3), value, dtype=np.uint8)).save(buffer, format="png")
             return buffer.getvalue()
+
+    @staticmethod
+    def _timestamps(index: int) -> np.ndarray:
+        return np.array([index * 1_000, index * 1_000 + 1], dtype=np.uint64)
 
     def _store(self, image_format: str, index: int) -> None:
         self.camera_writer.store_frame(
-            self._png(), image_format, np.array([index * 1_000, index * 1_000 + 1], dtype=np.uint64), {}, {}
+            image=EncodedImage(self._png(index), image_format),
+            frame_timestamps_us=self._timestamps(index),
+            generic_data={},
+            generic_meta_data={},
         )
 
-    def test_camera_image_format_is_constant(self) -> None:
-        self._store("png", 0)
-        with self.assertRaisesRegex(ValueError, "image format"):
-            self._store("jpeg", 1)
+    def _store_unchecked(self, image_format: str, index: int) -> None:
+        """Stores a frame of any image format, as ncore <= 20.1 did (which didn't check image formats)"""
+        frame_group = self.camera_writer._store_base_frame(self._timestamps(index), {"value": np.array([index])}, {})
+        frame_group.create_bytes_array("image", self._png(index), attributes={"format": image_format})
+        self.camera_writer._image_format = image_format
 
-        self._store("png", 1)
-        camera_reader = SequenceComponentGroupsReader(self.writer.finalize()).open_component_readers(
-            CameraSensorComponent.Reader
-        )["camera"]
-
-        self.assertEqual(camera_reader.image_format, "png")
-        self.assertEqual(camera_reader.frames_count, 2)
-
-    def test_camera_image_format_legacy_component(self) -> None:
-        """Components written without the component-level image format (ncore <= 20.0) read back without it"""
-        self._store("png", 0)
+    def _finalize_without_camera_image_format(self) -> List[UPath]:
+        """Finalizes the store without the component-level image format, as ncore <= 20.0 did"""
         frames_group = self.camera_writer._frames_group
         finalize_frames_group_attrs = frames_group.update_attrs
 
@@ -4292,10 +4394,430 @@ class TestCameraImageFormat(unittest.TestCase):
             finalize_frames_group_attrs({key: value for key, value in attributes.items() if key != "image_format"})
 
         with mock.patch.object(frames_group, "update_attrs", side_effect=without_image_format):
-            paths = self.writer.finalize()
-        camera_reader = SequenceComponentGroupsReader(paths).open_component_readers(CameraSensorComponent.Reader)[
-            "camera"
-        ]
+            return self.writer.finalize()
 
-        self.assertIsNone(camera_reader.image_format)
-        self.assertEqual(camera_reader.get_frame_image(1).size, (6, 4))
+    def _camera_reader(self, paths: List[UPath]) -> CameraSensorComponent.Reader:
+        return SequenceComponentGroupsReader(paths).open_component_readers(CameraSensorComponent.Reader)["camera"]
+
+    def test_camera_image_format_is_constant(self) -> None:
+        self._store("png", 0)
+        with self.assertRaisesRegex(ValueError, "image format"):
+            self._store("jpeg", 1)
+
+        self._store("PNG", 1)
+        camera_reader = self._camera_reader(self.writer.finalize())
+
+        self.assertEqual(camera_reader.image_encoding, ImageEncoding(ImageEncoding.Codec.PNG))
+        self.assertEqual(camera_reader._group.group("frames").attrs["image_format"], "png")
+        self.assertEqual(camera_reader.frames_count, 2)
+
+    def test_store_frame_rejects_unsupported_image_formats(self) -> None:
+        with self.assertRaisesRegex(ValueError, "ppm"):
+            self._store("ppm", 0)
+
+    def test_image_encoding_fallbacks(self) -> None:
+        # (ncore >= 20.1: the component-level image format)
+        self._store("png", 0)
+        self._store("png", 1)
+        camera_reader = self._camera_reader(self.writer.finalize())
+        self.assertEqual(camera_reader.image_encoding, ImageEncoding(ImageEncoding.Codec.PNG))
+        self.assertEqual(camera_reader.get_decoded_image(1).to_numpy().shape, (4, 6, 3))
+
+    def test_image_encoding_of_legacy_components(self) -> None:
+        """Components written without the component-level image format (ncore <= 20.0) have the encoding of their
+        first frame"""
+        self._store("png", 0)
+        self._store("png", 1)
+        camera_reader = self._camera_reader(self._finalize_without_camera_image_format())
+
+        self.assertNotIn("image_format", camera_reader._group.group("frames").attrs)
+        self.assertEqual(camera_reader.image_encoding, ImageEncoding(ImageEncoding.Codec.PNG))
+        self.assertEqual(camera_reader.get_encoded_image(1_001), EncodedImage(self._png(1), ImageEncoding.Codec.PNG))
+        np.testing.assert_array_equal(camera_reader.get_decoded_image(1_001).to_numpy(), np.full((4, 6, 3), 1))
+
+    def test_image_encoding_of_cameras_without_frames(self) -> None:
+        camera_reader = self._camera_reader(self.writer.finalize())
+        self.assertEqual(camera_reader.frames_count, 0)
+        with self.assertRaisesRegex(ValueError, "no frames"):
+            camera_reader.image_encoding
+
+    def test_unsupported_image_formats(self) -> None:
+        """Cameras with images of formats unsupported by NCore (e.g., "ppm" of earlier conversions) open (e.g., for
+        their timestamps and generic data), and raise on decoding their images"""
+        for with_camera_image_format in (True, False):
+            with self.subTest(with_camera_image_format=with_camera_image_format):
+                self.setUp()
+                masks_writer = self.writer.register_component_writer(MasksComponent.Writer, "masks", "masks")
+                masks_writer.store_camera_masks(
+                    "camera", {"ego": PILImage.fromarray(np.zeros((4, 6), dtype=np.uint8), mode="L")}
+                )
+                self._store_unchecked("ppm", 0)
+                self._store_unchecked("ppm", 1)
+                paths = (
+                    self.writer.finalize() if with_camera_image_format else self._finalize_without_camera_image_format()
+                )
+
+                camera_reader = self._camera_reader(paths)
+                np.testing.assert_array_equal(
+                    camera_reader.frames_timestamps_us, [self._timestamps(0), self._timestamps(1)]
+                )
+                np.testing.assert_array_equal(camera_reader.get_frame_generic_data(1_001, "value"), [1])
+                masks_reader = SequenceComponentGroupsReader(paths).open_component_readers(MasksComponent.Reader)
+                self.assertEqual(masks_reader["masks"].get_camera_mask_names("camera"), ["ego"])
+                with self.assertRaisesRegex(ValueError, "'ppm'"):
+                    camera_reader.image_encoding
+                with self.assertRaisesRegex(ValueError, "'ppm'"):
+                    camera_reader.get_decoded_image(1_001)
+                with self.assertRaisesRegex(ValueError, "'ppm'"):
+                    camera_reader.get_encoded_image(1_001)
+
+    def test_store_frame_of_image_data_and_format_is_deprecated(self) -> None:
+        """The 20.1 form store_frame(image_binary_data, image_format, ...) warns (at the caller), and stores as
+        image=EncodedImage(...)"""
+        with self.assertWarnsRegex(
+            NCoreDeprecationWarning, r"store_frame\(image_binary_data, image_format, \.\.\.\).*image=EncodedImage"
+        ) as caught:
+            self.camera_writer.store_frame(  # ty: ignore[deprecated]
+                self._png(0), "PNG", self._timestamps(0), {}, {}
+            )
+        self.assertEqual(caught.filename, __file__)
+        with self.assertWarns(NCoreDeprecationWarning):
+            self.camera_writer.store_frame(  # ty: ignore[deprecated]
+                image_binary_data=self._png(1),
+                image_format="png",
+                frame_timestamps_us=self._timestamps(1),
+                generic_data={},
+                generic_meta_data={},
+            )
+        camera_reader = self._camera_reader(self.writer.finalize())
+        for index in (0, 1):
+            self.assertEqual(camera_reader.get_encoded_image(index * 1_000 + 1), EncodedImage(self._png(index), "png"))
+
+    def test_masks_decode_with_decoders(self) -> None:
+        """Masks decode with the image decoders of their reads; masks of unsupported formats (stored as ncore <= 20.1
+        could) raise ValueError, while the deprecated reads return them as stored"""
+        self._store("png", 0)
+        masks_writer = self.writer.register_component_writer(MasksComponent.Writer, "masks", "masks")
+        masks_writer.store_camera_masks("camera", {"ego": PILImage.fromarray(np.full((4, 6), 255, dtype=np.uint8))})
+        with io.BytesIO() as buffer:
+            PILImage.fromarray(np.full((4, 6, 3), 9, dtype=np.uint8)).save(buffer, format="ppm")
+            ppm = buffer.getvalue()
+        masks_writer._cameras_group.create_group("legacy", attributes={"mask_names": ["ego"]}).create_bytes_array(
+            "ego", ppm, attributes={"format": "ppm"}
+        )
+        reader = SequenceComponentGroupsReader(self.writer.finalize())
+        masks_reader = reader.open_component_readers(MasksComponent.Reader)["masks"]
+        camera_reader = reader.open_component_readers(CameraSensorComponent.Reader)["camera"]
+        np.testing.assert_array_equal(masks_reader.get_camera_mask("camera", "ego").to_numpy(), np.full((4, 6, 1), 255))
+
+        decoded: List[str] = []
+
+        class _ColorsDecoder:
+            """An image decoder without the capability of decoding values as stored (e.g., to colors only)"""
+
+            device = Device.CPU
+
+            def supports(self, encoding: ImageEncoding) -> bool:
+                return True
+
+            def decode_images(self, images: Sequence[EncodedImage]) -> List[DLPackArray]:
+                decoded.extend("colors" for _ in images)
+                return [np.ones((4, 6, 3), dtype=np.uint8) for _ in images]
+
+        class _ValuesDecoder(_ColorsDecoder):
+            def decode_image_values(self, images: Sequence[EncodedImage]) -> List[DLPackArray]:
+                decoded.extend("values" for _ in images)
+                return [np.zeros((4, 6, 1), dtype=np.uint8) for _ in images]
+
+        # (decoders without the capability are skipped for masks, the first with it decodes)
+        decoders: CameraDecoders = {"image": [_ColorsDecoder(), _ValuesDecoder()]}
+        self.assertNotIsInstance(_ColorsDecoder(), ImageValuesDecoder)
+        self.assertIsInstance(_ValuesDecoder(), ImageValuesDecoder)
+        for mask in (
+            masks_reader.get_camera_mask("camera", "ego", decoders=decoders),
+            dict(masks_reader.get_camera_masks("camera", decoders=decoders))["ego"],
+            asyncio.run(masks_reader.get_camera_mask_async("camera", "ego", decoders=decoders)),
+        ):
+            np.testing.assert_array_equal(mask.to_numpy(), np.zeros((4, 6, 1)))
+        self.assertEqual(decoded, ["values"] * 3)
+        # (alone, a decoder without the capability raises for masks, while it decodes camera images)
+        with self.assertRaisesRegex(LookupError, "ImageValuesDecoder.*_ColorsDecoder"):
+            masks_reader.get_camera_mask("camera", "ego", decoders={"image": [_ColorsDecoder()]})
+        image = camera_reader.get_decoded_image(1, decoders={"image": [_ColorsDecoder()]})
+        np.testing.assert_array_equal(image.to_numpy(), np.ones((4, 6, 3)))
+        self.assertEqual(decoded[-1], "colors")
+        with self.assertRaisesRegex(LookupError, "png"):
+            masks_reader.get_camera_mask("camera", "ego", decoders={"image": []})
+
+        # (the error of a chain without a supporting decoder of the capability lists the skipped decoders as well)
+        class _JpegValuesDecoder(_ValuesDecoder):
+            def supports(self, encoding: ImageEncoding) -> bool:
+                return encoding.codec == ImageEncoding.Codec.JPEG
+
+            def __repr__(self) -> str:
+                return "JpegValues"
+
+        class _NamedColorsDecoder(_ColorsDecoder):
+            def __repr__(self) -> str:
+                return "Colors"
+
+        with self.assertRaises(LookupError) as context:
+            masks_reader.get_camera_mask(
+                "camera", "ego", decoders={"image": [_NamedColorsDecoder(), _JpegValuesDecoder()]}
+            )
+        self.assertEqual(
+            str(context.exception),
+            "None of the image decoders supports png images, tried: JpegValues; skipped (no ImageValuesDecoder, "
+            "needed for masks and labels): Colors",
+        )
+
+        with self.assertRaisesRegex(ValueError, "'ppm'"):
+            masks_reader.get_camera_mask("legacy", "ego")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", NCoreDeprecationWarning)
+            image = masks_reader.get_camera_mask_image("legacy", "ego")  # ty: ignore[deprecated]
+        np.testing.assert_array_equal(np.asarray(image), np.full((4, 6, 3), 9))
+
+    def test_masks_decode_to_values_as_stored(self) -> None:
+        """Palette masks decode to their indices, bilevel masks to 0 / 1, grayscale masks to their values (C = 1), and
+        multi-band masks to their bands as stored: the values of ncore 20.1 (np.asarray of the PIL images as stored)"""
+        rng = np.random.default_rng(4)
+        palette = PILImage.fromarray(rng.integers(0, 4, (4, 6), dtype=np.uint8), mode="L").convert("P")
+        palette.putpalette([0, 0, 0, 255, 0, 255, 0, 255, 0, 10, 20, 30])
+        masks = {
+            "palette": palette,
+            "bilevel": PILImage.fromarray(rng.integers(0, 2, (4, 6), dtype=np.uint8) * 255, mode="L").convert("1"),
+            "gray": PILImage.fromarray(rng.integers(0, 256, (4, 6), dtype=np.uint8), mode="L"),
+            "la": PILImage.fromarray(rng.integers(0, 256, (4, 6, 2), dtype=np.uint8), mode="LA"),
+        }
+        self.writer.register_component_writer(MasksComponent.Writer, "masks", "masks").store_camera_masks(
+            "camera", masks
+        )
+        masks_reader = SequenceComponentGroupsReader(self.writer.finalize()).open_component_readers(
+            MasksComponent.Reader
+        )["masks"]
+        for name, channels in (("palette", 1), ("bilevel", 1), ("gray", 1), ("la", 2)):
+            with self.subTest(name=name):
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", NCoreDeprecationWarning)
+                    stored = np.asarray(masks_reader.get_camera_mask_image("camera", name))  # ty: ignore[deprecated]
+                mask = masks_reader.get_camera_mask("camera", name).to_numpy()
+                self.assertEqual(mask.dtype, np.uint8)
+                self.assertEqual(mask.shape, (4, 6, channels))
+                np.testing.assert_array_equal(mask, stored.reshape(4, 6, channels).astype(np.uint8))
+        np.testing.assert_array_equal(
+            masks_reader.get_camera_mask("camera", "palette").to_numpy()[..., 0], np.asarray(palette)
+        )
+        self.assertEqual(set(np.unique(masks_reader.get_camera_mask("camera", "bilevel").to_numpy())), {0, 1})
+        # (masks of all these modes convert to PIL images, e.g., by the protocol default of get_mask_images)
+        la = masks_reader.get_camera_mask("camera", "la").to_pil_image()
+        self.assertEqual(la.mode, "LA")
+        np.testing.assert_array_equal(np.asarray(la), np.asarray(masks["la"]))
+
+    def test_store_frame_accepts_encoded_image(self) -> None:
+        self.camera_writer.store_frame(
+            image=EncodedImage(self._png(0), "PNG"),
+            frame_timestamps_us=self._timestamps(0),
+            generic_data={},
+            generic_meta_data={},
+        )
+        self._store("png", 1)
+        for image_binary_data, image_format in ((self._png(2), None), (None, "png"), (self._png(2), "png")):
+            with self.subTest(image_binary_data=image_binary_data is not None, image_format=image_format):
+                with self.assertRaisesRegex(TypeError, "not both"):
+                    cast(Any, self.camera_writer.store_frame)(
+                        image_binary_data,
+                        image_format,
+                        self._timestamps(2),
+                        {},
+                        {},
+                        image=EncodedImage(self._png(2), "png"),
+                    )
+        with self.assertRaisesRegex(TypeError, "Missing the frame's image"):
+            cast(Any, self.camera_writer.store_frame)(
+                frame_timestamps_us=self._timestamps(2), generic_data={}, generic_meta_data={}
+            )
+        camera_reader = self._camera_reader(self.writer.finalize())
+
+        self.assertEqual(camera_reader.frames_count, 2)
+        for index in (0, 1):
+            self.assertEqual(camera_reader.get_encoded_image(index * 1_000 + 1), EncodedImage(self._png(index), "png"))
+        self.assertEqual(camera_reader._group.array("frames/1/image").attrs["format"], "png")
+
+    def test_decoded_image_reads(self) -> None:
+        for index in range(3):
+            self._store("png", index)
+        camera_reader = self._camera_reader(self.writer.finalize())
+        timestamps_us = [2_001, 1]
+        expected = [np.full((4, 6, 3), 2), np.full((4, 6, 3), 0)]
+        for images in (
+            camera_reader.get_decoded_images(timestamps_us),
+            [camera_reader.get_decoded_image(timestamp_us) for timestamp_us in timestamps_us],
+            asyncio.run(camera_reader.get_decoded_images_async(timestamps_us)),
+            [asyncio.run(camera_reader.get_decoded_image_async(timestamp_us)) for timestamp_us in timestamps_us],
+        ):
+            self.assertEqual(len(images), 2)
+            for image, expected_image in zip(images, expected):
+                np.testing.assert_array_equal(image.to_numpy(), expected_image)
+        self.assertEqual(asyncio.run(camera_reader.get_encoded_image_async(1)), camera_reader.get_encoded_image(1))
+
+    def test_decoded_image_reads_with_decoders(self) -> None:
+        """Reads decode with the first of the given image decoders supporting the encoding (else raise LookupError),
+        and return decoded images wrapping the decoded arrays"""
+        self._store("png", 0)
+        camera_reader = self._camera_reader(self.writer.finalize())
+        decoded = np.full((4, 6, 1), 7, dtype=np.uint8)
+        calls: List[Tuple[str, int]] = []
+
+        class _Decoder:
+            def __init__(self, name: str, supported: bool) -> None:
+                self.name, self.supported = name, supported
+
+            @property
+            def device(self) -> Device:
+                return Device.CPU
+
+            def supports(self, encoding: ImageEncoding) -> bool:
+                return self.supported
+
+            def decode_images(self, images: Any) -> List[DLPackArray]:
+                calls.append((self.name, len(images)))
+                return [decoded.copy() for _ in images]
+
+        decoders: CameraDecoders = {"image": [_Decoder("a", False), _Decoder("b", True), _Decoder("c", True)]}
+        images = [
+            camera_reader.get_decoded_image(1, decoders=decoders),
+            *camera_reader.get_decoded_images([1, 1], decoders=decoders),
+            asyncio.run(camera_reader.get_decoded_image_async(1, decoders=decoders)),
+            *asyncio.run(camera_reader.get_decoded_images_async([1], decoders=decoders)),
+        ]
+        self.assertEqual(calls, [("b", 1), ("b", 2), ("b", 1), ("b", 1)])
+        for image in images:
+            self.assertIsInstance(image, DecodedImage)
+            self.assertEqual(image.shape, (4, 6, 1))
+            np.testing.assert_array_equal(image.to_numpy(), decoded)
+            np.testing.assert_array_equal(image.to_rgb().to_numpy(), np.full((4, 6, 3), 7))
+        with self.assertRaisesRegex(LookupError, "png"):
+            camera_reader.get_decoded_image(1, decoders={"image": [_Decoder("a", False)]})
+        with self.assertRaisesRegex(LookupError, "png"):
+            asyncio.run(camera_reader.get_decoded_images_async([1], decoders={"image": []}))
+        with self.assertRaisesRegex(ValueError, "Unknown camera kind"):
+            camera_reader.get_decoded_images([1], decoders=cast(CameraDecoders, {"images": []}))
+
+    def test_deprecated_reads_warn_and_wrap(self) -> None:
+        self._store("png", 0)
+        camera_reader = self._camera_reader(self.writer.finalize())
+        encoded = camera_reader.get_encoded_image(1)
+
+        with self.assertWarnsRegex(NCoreDeprecationWarning, r"image_format.*image_encoding"):
+            self.assertEqual(camera_reader.image_format, "png")  # ty: ignore[deprecated]
+        with self.assertWarnsRegex(
+            NCoreDeprecationWarning, r"get_frame_image\(\).*get_decoded_image\(\)\.to_pil_image\(\)"
+        ):
+            image = camera_reader.get_frame_image(1)  # ty: ignore[deprecated]
+        np.testing.assert_array_equal(np.asarray(image), camera_reader.get_decoded_image(1).to_numpy())
+        with self.assertWarnsRegex(NCoreDeprecationWarning, r"get_frame_data\(\).*get_encoded_image\(\)"):
+            data = camera_reader.get_frame_data(1)  # ty: ignore[deprecated]
+        self.assertEqual((data.get_encoded_image_data(), data.get_encoded_image_format()), (encoded.data, "png"))
+        with self.assertWarnsRegex(NCoreDeprecationWarning, r"get_frame_data_async\(\).*get_encoded_image_async\(\)"):
+            data = asyncio.run(camera_reader.get_frame_data_async(1))  # ty: ignore[deprecated]
+        self.assertEqual((data.get_encoded_image_data(), data.get_encoded_image_format()), (encoded.data, "png"))
+        with self.assertWarnsRegex(
+            NCoreDeprecationWarning,
+            r"get_frame_handle\(\).*get_encoded_image\(\) / get_encoded_image_async\(\) "
+            r"\(or get_decoded_image\(\) / get_decoded_image_async\(\)\)",
+        ):
+            handle = camera_reader.get_frame_handle(1)  # ty: ignore[deprecated]
+        self.assertIsInstance(handle, CameraSensorComponent.Reader.EncodedImageDataHandle)  # ty: ignore[deprecated]
+        with self.assertWarnsRegex(
+            NCoreDeprecationWarning,
+            r"get_data\(\).*get_encoded_image\(\) / get_encoded_image_async\(\) "
+            r"\(or get_decoded_image\(\) / get_decoded_image_async\(\)\)",
+        ):
+            data = handle.get_data()  # ty: ignore[deprecated]
+        self.assertEqual(data.get_encoded_image_data(), encoded.data)
+        with self.assertWarnsRegex(
+            NCoreDeprecationWarning,
+            r"get_data_async\(\).*get_encoded_image\(\) / get_encoded_image_async\(\) "
+            r"\(or get_decoded_image\(\) / get_decoded_image_async\(\)\)",
+        ):
+            data = asyncio.run(handle.get_data_async())  # ty: ignore[deprecated]
+        self.assertEqual(data.get_encoded_image_data(), encoded.data)
+
+    def test_deprecated_handles_read_via_encoded_images(self) -> None:
+        """The deprecated frame handles read as the deprecated frame data reads: the normalized image format, and
+        errors for unsupported image formats"""
+        # (ncore <= 20.0 stored the image format as given)
+        self._store_unchecked("PNG", 0)
+        camera_reader = self._camera_reader(self._finalize_without_camera_image_format())
+        self.assertEqual(camera_reader._group.array("frames/1/image").attrs["format"], "PNG")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", NCoreDeprecationWarning)
+            handle = camera_reader.get_frame_handle(1)  # ty: ignore[deprecated]
+            for data in (
+                handle.get_data(),  # ty: ignore[deprecated]
+                asyncio.run(handle.get_data_async()),  # ty: ignore[deprecated]
+                camera_reader.get_frame_data(1),  # ty: ignore[deprecated]
+                asyncio.run(camera_reader.get_frame_data_async(1)),  # ty: ignore[deprecated]
+            ):
+                self.assertEqual(data.get_encoded_image_format(), "png")
+                self.assertEqual(data.get_encoded_image_data(), self._png(0))
+
+    def test_deprecated_handles_constructed_from_image_arrays(self) -> None:
+        """Deprecated frame handles are constructed from the arrays of the frames' encoded images, as in ncore 20.1"""
+        # (ncore <= 20.0 stored the image format as given)
+        self._store_unchecked("PNG", 0)
+        camera_reader = self._camera_reader(self._finalize_without_camera_image_format())
+        image_array = camera_reader._group.array("frames/1/image")
+        with self.assertWarnsRegex(NCoreDeprecationWarning, r"EncodedImageDataHandle is deprecated"):
+            handle = CameraSensorComponent.Reader.EncodedImageDataHandle(image_array)  # ty: ignore[deprecated]
+        with self.assertWarnsRegex(NCoreDeprecationWarning, r"EncodedImageDataHandle.get_data\(\)"):
+            data = handle.get_data()  # ty: ignore[deprecated]
+        self.assertEqual((data.get_encoded_image_data(), data.get_encoded_image_format()), (self._png(0), "png"))
+        with self.assertWarnsRegex(NCoreDeprecationWarning, r"EncodedImageDataHandle.get_data_async\(\)"):
+            data = asyncio.run(handle.get_data_async())  # ty: ignore[deprecated]
+        self.assertEqual((data.get_encoded_image_data(), data.get_encoded_image_format()), (self._png(0), "png"))
+
+    def test_deprecated_handles_of_unsupported_image_formats_raise(self) -> None:
+        self._store_unchecked("ppm", 0)
+        camera_reader = self._camera_reader(self.writer.finalize())
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", NCoreDeprecationWarning)
+            handle = camera_reader.get_frame_handle(1)  # ty: ignore[deprecated]
+            with self.assertRaisesRegex(ValueError, "'ppm'"):
+                handle.get_data()  # ty: ignore[deprecated]
+            with self.assertRaisesRegex(ValueError, "'ppm'"):
+                asyncio.run(handle.get_data_async())  # ty: ignore[deprecated]
+
+    def test_async_reads_of_legacy_components(self) -> None:
+        """Asynchronous reads of components written by ncore <= 20.0 determine the image encoding (from the first
+        frame's image format) on a worker thread, not on the event loop"""
+        self._store("png", 0)
+        self._store("png", 1)
+        camera_reader = self._camera_reader(self._finalize_without_camera_image_format())
+        threads: List[int] = []
+        first_frame_image_format = CameraSensorComponent.Reader._first_frame_image_format
+
+        def recording(reader: CameraSensorComponent.Reader) -> str:
+            threads.append(threading.get_ident())
+            return first_frame_image_format(reader)
+
+        async def read() -> Tuple[int, List[EncodedImage], List[Any]]:
+            encoded = list(await asyncio.gather(*(camera_reader.get_encoded_image_async(ts) for ts in (1, 1_001))))
+            return threading.get_ident(), encoded, await camera_reader.get_decoded_images_async([1_001])
+
+        with mock.patch.object(CameraSensorComponent.Reader, "_first_frame_image_format", recording):
+            loop_thread, encoded, images = asyncio.run(read())
+        self.assertEqual(encoded, [EncodedImage(self._png(i), "png") for i in (0, 1)])
+        np.testing.assert_array_equal(images[0].to_numpy(), np.full((4, 6, 3), 1))
+        self.assertTrue(threads)
+        self.assertNotIn(loop_thread, threads)
+        # (determined once, cached)
+        self.assertEqual(camera_reader.image_encoding, ImageEncoding(ImageEncoding.Codec.PNG))
+        self.assertLessEqual(len(threads), 2)
+
+    def test_deprecated_image_format_of_legacy_components(self) -> None:
+        self._store("png", 0)
+        camera_reader = self._camera_reader(self._finalize_without_camera_image_format())
+        with self.assertWarns(NCoreDeprecationWarning):
+            self.assertIsNone(camera_reader.image_format)  # ty: ignore[deprecated]

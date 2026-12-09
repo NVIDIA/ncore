@@ -23,6 +23,7 @@ py_library(
     visibility = ["//visibility:public"],
     deps = [
         "@ncore_repo//ncore/data:pylib",
+        "@ncore_repo//ncore/data/camera_codecs:pylib",
         "@ncore_repo//ncore/data/stores:pylib",
         "@ncore_repo//ncore/data/v4:pylib",
         "@ncore_repo//ncore/data_converter:pylib",
@@ -70,7 +71,9 @@ py_wheel(
         "cbor2",
         "scipy",
         "torch",
-        "typing_extensions",
+        # typing_extensions.deprecated (of NCore's deprecated APIs) was added in 4.5; with 4.5, isinstance checks
+        # against deprecated (runtime-checkable) protocols are always false, fixed in 4.6
+        "typing_extensions>=4.6",
         "universal_pathlib",
     ],
     summary = "A unified data format and library for AV / robotics",
