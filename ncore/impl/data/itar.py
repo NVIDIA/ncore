@@ -51,7 +51,6 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import (
     IO,
-    Any,
     Callable,
     ClassVar,
     Dict,
@@ -74,7 +73,8 @@ from typing_extensions import Buffer, Self
 from upath import UPath
 
 from ncore.impl.common.async_util import run_in_thread
-from ncore.impl.data.encoding import decode_cbor_xz, encode_cbor_xz
+from ncore.impl.data.encoding import DecompressedSizeError, EncodedDocument, decode_cbor_xz, encode_cbor_xz
+from ncore.impl.data.json_types import JsonDocument
 
 
 _logger = logging.getLogger(__name__)
@@ -100,6 +100,11 @@ class RecordExistsError(ValueError):
         super().__init__(message or f"IndexedTarArchive: record {key} already exists, records are write-once")
         #: the key of the record
         self.key = key
+
+
+class InvalidArchiveError(ValueError):
+    """An archive opened for reading is not a valid indexed tar archive (e.g., truncated or corrupt): its index header
+    or record index is invalid"""
 
 
 # -------------------------------------------------------------------------------------------------------------------
@@ -177,10 +182,23 @@ class IndexFormat:
     INDEX_TYPE: ClassVar[IndexType] = IndexType.CBOR_LZMA_XZ_V1
 
     #: Decoders / encoders of the supported index types (the index is a structure of arrays: record keys, payload
-    #: offsets and payload sizes, ordered by payload offsets)
-    CODECS: ClassVar[Dict[IndexType, Tuple[Callable[[bytes], Any], Callable[[Any], bytes]]]] = {
+    #: offsets and payload sizes, ordered by payload offsets). Decoders take the maximum decompressed size (None: no
+    #: maximum) and raise ValueError for invalid indices.
+    CODECS: ClassVar[
+        Dict[
+            IndexType, Tuple[Callable[[bytes, Optional[int]], JsonDocument], Callable[[JsonDocument], EncodedDocument]]
+        ]
+    ] = {
         IndexType.CBOR_LZMA_XZ_V1: (decode_cbor_xz, encode_cbor_xz),
     }
+
+    #: Maximum decompressed size of loaded indices (4 GiB): larger indices (e.g., decompression bombs of corrupt or
+    #: malicious archives) are rejected while decompressing, unless disabled via :attr:`NO_SIZE_CHECK_ENV`
+    MAX_DECOMPRESSED_SIZE: ClassVar[int] = 4 << 30
+
+    #: Environment variable disabling the decompressed size check of loaded indices (:attr:`MAX_DECOMPRESSED_SIZE`) if
+    #: set to ``1``, ``true``, ``yes`` or ``on``
+    NO_SIZE_CHECK_ENV: ClassVar[str] = "NCORE_ITAR_NO_INDEX_SIZE_CHECK"
 
     class Location(NamedTuple):
         """The location of the record index (from the index header in the last tar block)"""
@@ -190,18 +208,42 @@ class IndexFormat:
         size: int
 
     @classmethod
-    def locate(cls, tail: TailBuffer) -> IndexFormat.Location:
-        """The location of the record index, from a tail read ending at the end of the archive"""
-        if len(tail.data) < tarfile.BLOCKSIZE:
-            raise ValueError("IndexedTarArchive: invalid index header, can't load indexed tar archive")
-        magic, index_type, offset, size = struct.unpack_from(
-            cls.HEADER_FORMAT, tail.data, len(tail.data) - tarfile.BLOCKSIZE
-        )
+    def _parse_header(cls, data: bytes) -> IndexFormat.Location:
+        """The location of the record index of the index header in the last block of `data` (not validated against the
+        archive's size)"""
+        if len(data) < tarfile.BLOCKSIZE:
+            raise InvalidArchiveError("IndexedTarArchive: invalid index header, can't load indexed tar archive")
+        magic, index_type, offset, size = struct.unpack_from(cls.HEADER_FORMAT, data, len(data) - tarfile.BLOCKSIZE)
         if magic != cls.HEADER_MAGIC:
-            raise ValueError("IndexedTarArchive: invalid index header, can't load indexed tar archive")
+            raise InvalidArchiveError("IndexedTarArchive: invalid index header, can't load indexed tar archive")
         if index_type not in cls.CODECS:
             raise TypeError(f"IndexedTarArchive: unsupported index type {index_type}")
+        if offset % tarfile.BLOCKSIZE:
+            raise InvalidArchiveError(
+                f"IndexedTarArchive: invalid index header, index offset {offset} not at a tar block boundary"
+            )
         return cls.Location(IndexType(index_type), offset, size)
+
+    @classmethod
+    def locate(cls, tail: TailBuffer) -> IndexFormat.Location:
+        """The location of the record index, from a tail read ending at the end of the archive: the index lies before
+        the index header block"""
+        location = cls._parse_header(tail.data)
+        if (index_end := location.offset + location.size) > (
+            header_start := tail.start + len(tail.data) - tarfile.BLOCKSIZE
+        ):
+            raise InvalidArchiveError(
+                f"IndexedTarArchive: invalid index header, index ends at {index_end}, after the index header at "
+                f"{header_start} (truncated archive?)"
+            )
+        return location
+
+    @classmethod
+    def max_decompressed_size(cls) -> Optional[int]:
+        """The maximum decompressed size of loaded indices (None if disabled via :attr:`NO_SIZE_CHECK_ENV`)"""
+        if os.environ.get(cls.NO_SIZE_CHECK_ENV, "").strip().lower() in ("1", "true", "yes", "on"):
+            return None
+        return cls.MAX_DECOMPRESSED_SIZE
 
     @staticmethod
     def index_in_tail(location: IndexFormat.Location, tail: TailBuffer) -> Optional[bytes]:
@@ -213,30 +255,63 @@ class IndexFormat:
 
     @classmethod
     def decode(cls, location: IndexFormat.Location, index: bytes) -> Dict[str, Record]:
-        """The records of a serialized index (of the type and size of its location)"""
-        table = cls.CODECS[location.index_type][0](index)
-        _logger.debug(f"IndexedTarArchive: loaded index of {len(table['items'])} records ({location.size} bytes)")
+        """The records of a serialized index (of the type and size of its location, raises InvalidArchiveError if the
+        index is invalid, or decompresses to more than :meth:`max_decompressed_size`)"""
+        if len(index) != location.size:
+            raise InvalidArchiveError(
+                f"IndexedTarArchive: read {len(index)} bytes of the index of {location.size} bytes (truncated archive?)"
+            )
+        try:
+            table = cls.CODECS[location.index_type][0](index, cls.max_decompressed_size())
+        except DecompressedSizeError as error:
+            raise InvalidArchiveError(
+                f"IndexedTarArchive: invalid index, {error} (set {cls.NO_SIZE_CHECK_ENV}=1 to load larger indices)"
+            ) from error
+        except ValueError as error:
+            raise InvalidArchiveError(f"IndexedTarArchive: invalid index, {error}") from error
+        keys, offsets, sizes = table.get("items"), table.get("offset_datas"), table.get("sizes")
+        if not (isinstance(keys, list) and isinstance(offsets, list) and isinstance(sizes, list)):
+            raise InvalidArchiveError("IndexedTarArchive: invalid index, expected lists items, offset_datas and sizes")
+        if not len(keys) == len(offsets) == len(sizes):
+            raise InvalidArchiveError(
+                f"IndexedTarArchive: invalid index, {len(keys)} keys, {len(offsets)} offsets and {len(sizes)} sizes"
+            )
+        _logger.debug(f"IndexedTarArchive: loaded index of {len(keys)} records ({location.size} bytes)")
+        # (checks of the structure only: the types of the record keys, offsets and sizes aren't validated, which would
+        # iterate the records)
         return {
             key: Record(offset, size)
-            for key, offset, size in zip(table["items"], table["offset_datas"], table["sizes"])
+            for key, offset, size in zip(cast(List[str], keys), cast(List[int], offsets), cast(List[int], sizes))
         }
 
     @classmethod
-    def encode(cls, records: Dict[str, Record], index_offset: int) -> Tuple[bytes, bytes]:
+    def encode(cls, records: Dict[str, Record], index_offset: int) -> Tuple[EncodedDocument, bytes]:
         """The serialized index and its header (not padded) for an index stored at `index_offset`"""
-        table = sorted(((key, record.offset, record.size) for key, record in records.items()), key=lambda item: item[1])
-        keys, offsets, sizes = (list(column) for column in zip(*table)) if table else ([], [], [])
-        index = cls.CODECS[cls.INDEX_TYPE][1]({"items": keys, "offset_datas": offsets, "sizes": sizes})
-        return index, struct.pack(cls.HEADER_FORMAT, cls.HEADER_MAGIC, cls.INDEX_TYPE, index_offset, len(index))
+        ordered = sorted(records.items(), key=lambda item: item[1].offset)
+        table: JsonDocument = {
+            "items": [key for key, _ in ordered],
+            "offset_datas": [record.offset for _, record in ordered],
+            "sizes": [record.size for _, record in ordered],
+        }
+        index = cls.CODECS[cls.INDEX_TYPE][1](table)
+        header = struct.pack(cls.HEADER_FORMAT, cls.HEADER_MAGIC, cls.INDEX_TYPE, index_offset, len(index.data))
+        return index, header
 
     @classmethod
-    def tail(cls, data: bytes) -> TailBuffer:
-        """The tail buffer of a read of the archive's end of unknown offset (e.g., a suffix range request): the archive
-        ends one block after the index, padded to blocks (the index header in the last block locates the index)"""
-        location = cls.locate(TailBuffer(0, data))
+    def tail(cls, data: bytes, read_size: int) -> TailBuffer:
+        """The tail buffer of a read of the last `read_size` bytes of an archive of unknown size (e.g., a suffix range
+        request, returning the whole archive if it's smaller): the archive ends one block after the index, padded to
+        blocks (the index header in the last block locates the index)"""
+        location = cls._parse_header(data)
         archive_size = (
             -(-(location.offset + location.size) // tarfile.BLOCKSIZE) * tarfile.BLOCKSIZE + tarfile.BLOCKSIZE
         )
+        # (a read of fewer bytes than requested holds the whole archive)
+        if archive_size < len(data) or (len(data) < read_size and archive_size != len(data)):
+            raise InvalidArchiveError(
+                f"IndexedTarArchive: invalid index header, index ends at {location.offset + location.size}, after the "
+                f"end of the archive (truncated archive?)"
+            )
         return TailBuffer(archive_size - len(data), data)
 
     @staticmethod
@@ -474,7 +549,8 @@ class _RemoteSource(_Source):
         """Loads the record index via a suffix range request of the end of the archive (``bytes=-N``), and a range
         request of the index if it doesn't lie within the tail read. The archive's size isn't needed (no metadata
         request): the archive ends one block after the padded index (see :meth:`IndexFormat.tail`)."""
-        tail = IndexFormat.tail(await self._cat(start=-IndexFormat.tail_size(tail_read_size)))
+        tail_size = IndexFormat.tail_size(tail_read_size)
+        tail = IndexFormat.tail(await self._cat(start=-tail_size), tail_size)
         location = IndexFormat.locate(tail)
         if (index := IndexFormat.index_in_tail(location, tail)) is None:
             index = await self._cat(start=location.offset, end=location.offset + location.size)
@@ -551,11 +627,17 @@ class _Writer:
         index_offset = file.tell()
         assert index_offset % tarfile.BLOCKSIZE == 0, "IndexedTarArchive: archive end not at a tar block boundary"
         index, header = IndexFormat.encode(self.records, index_offset)
-        file.write(index)
+        file.write(index.data)
         pad_to_block()
         file.write(header)
         pad_to_block()
-        _logger.debug(f"IndexedTarArchive: saved index of {len(self.records)} records ({len(index)} bytes)")
+        _logger.debug(f"IndexedTarArchive: saved index of {len(self.records)} records ({len(index.data)} bytes)")
+        if index.decoded_size > IndexFormat.MAX_DECOMPRESSED_SIZE:
+            _logger.warning(
+                f"IndexedTarArchive: the index of {len(self.records)} records decompresses to {index.decoded_size} bytes, "
+                f"more than the maximum of {IndexFormat.MAX_DECOMPRESSED_SIZE} bytes of loaded indices: loading the archive requires "
+                f"{IndexFormat.NO_SIZE_CHECK_ENV}=1"
+            )
 
 
 # -------------------------------------------------------------------------------------------------------------------

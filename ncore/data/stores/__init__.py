@@ -26,7 +26,13 @@ from ncore.impl.data.backend import (
     ZarrFormat,
     ZarrStore,
 )
-from ncore.impl.data.itar import IndexedTarArchive, IndexTailRetention, Record, RecordExistsError
+from ncore.impl.data.itar import (
+    IndexedTarArchive,
+    IndexTailRetention,
+    InvalidArchiveError,
+    Record,
+    RecordExistsError,
+)
 from ncore.impl.data.nodes import Array, EncodedArray, Group, NodeCache
 from ncore.impl.data.stores import IndexedTarZarrStore, Store, ZarrStoreAdapter
 
@@ -36,6 +42,7 @@ __all__ = [
     "IndexedTarArchive",
     "Record",
     "RecordExistsError",
+    "InvalidArchiveError",
     "IndexTailRetention",
     # zarr hierarchy stores
     "Store",

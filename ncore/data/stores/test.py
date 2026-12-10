@@ -33,6 +33,7 @@ class TestPackage(unittest.TestCase):
             "IndexedTarArchive": itar.IndexedTarArchive,
             "Record": itar.Record,
             "RecordExistsError": itar.RecordExistsError,
+            "InvalidArchiveError": itar.InvalidArchiveError,
             "IndexTailRetention": itar.IndexTailRetention,
             "Store": stores.Store,
             "IndexedTarZarrStore": stores.IndexedTarZarrStore,
