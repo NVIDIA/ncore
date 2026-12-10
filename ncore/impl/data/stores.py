@@ -40,6 +40,11 @@ from zarr.util import json_loads, normalize_storage_path
 _logger = logging.getLogger(__name__)
 
 
+class InvalidArchiveError(ValueError):
+    """A file opened by :class:`IndexedTarStore` for reading is not a valid indexed tar file (e.g., truncated or
+    corrupt): its index header or tar index is invalid"""
+
+
 class IndexedTarStore(Store):
     """A zarr store over *indexed* tar files
 
@@ -299,6 +304,64 @@ class IndexedTarStore(Store):
 
         CBOR_LZMA_XZ_V1 = auto()
 
+    # Maximum decompressed size of loaded indices (4 GiB): larger indices (e.g., decompression bombs of corrupt or
+    # malicious files) are rejected while decompressing, unless disabled via INDEX_NO_SIZE_CHECK_ENV
+    INDEX_MAX_DECOMPRESSED_SIZE = 4 << 30
+
+    # Environment variable disabling the decompressed size check of loaded indices if set to 1, true, yes or on
+    INDEX_NO_SIZE_CHECK_ENV = "NCORE_ITAR_NO_INDEX_SIZE_CHECK"
+
+    @classmethod
+    def _index_max_decompressed_size(cls) -> Optional[int]:
+        """The maximum decompressed size of loaded indices (None if disabled via INDEX_NO_SIZE_CHECK_ENV)"""
+        if os.environ.get(cls.INDEX_NO_SIZE_CHECK_ENV, "").strip().lower() in ("1", "true", "yes", "on"):
+            return None
+        return cls.INDEX_MAX_DECOMPRESSED_SIZE
+
+    @classmethod
+    def _decode_index(cls, index_binary: bytes) -> Dict[str, IndexedTarStore.TarRecord]:
+        """The records of a lzma-compressed (xz archive format) CBOR index, decompressing at most
+        :meth:`_index_max_decompressed_size` bytes. Raises InvalidArchiveError for invalid indices (checks of the
+        structure only: the records aren't validated, which would iterate them)."""
+        max_size = cls._index_max_decompressed_size()
+        decompressor = lzma.LZMADecompressor()
+        try:
+            decompressed = decompressor.decompress(index_binary, -1 if max_size is None else max_size + 1)
+        except lzma.LZMAError as error:
+            raise InvalidArchiveError(f"IndexedTarStore: invalid index, not an xz stream: {error}") from error
+        if max_size is not None and len(decompressed) > max_size:
+            raise InvalidArchiveError(
+                f"IndexedTarStore: invalid index, decompressed size exceeds the maximum of {max_size} bytes (set "
+                f"{cls.INDEX_NO_SIZE_CHECK_ENV}=1 to load larger indices)"
+            )
+        if not decompressor.eof:
+            raise InvalidArchiveError("IndexedTarStore: invalid index, truncated xz stream")
+        if decompressor.unused_data:
+            raise InvalidArchiveError(
+                f"IndexedTarStore: invalid index, {len(decompressor.unused_data)} bytes of trailing data after the xz "
+                "stream"
+            )
+        try:
+            document: object = cbor2.loads(decompressed)
+        except cbor2.CBORDecodeError as error:
+            raise InvalidArchiveError(f"IndexedTarStore: invalid index, not a CBOR document: {error}") from error
+        if not isinstance(document, dict):
+            raise InvalidArchiveError(f"IndexedTarStore: invalid index, not a CBOR map: {type(document).__name__}")
+        table = cast(Dict[str, object], document)
+        items, offset_datas, sizes = table.get("items"), table.get("offset_datas"), table.get("sizes")
+        if not (isinstance(items, list) and isinstance(offset_datas, list) and isinstance(sizes, list)):
+            raise InvalidArchiveError("IndexedTarStore: invalid index, expected lists items, offset_datas and sizes")
+        if not len(items) == len(offset_datas) == len(sizes):
+            raise InvalidArchiveError(
+                f"IndexedTarStore: invalid index, {len(items)} keys, {len(offset_datas)} offsets and {len(sizes)} sizes"
+            )
+        # (checks of the structure only: the types of the record keys, offsets and sizes aren't validated, which would
+        # iterate the records)
+        return {
+            item: cls.TarRecord(offset, size)
+            for item, offset, size in zip(cast(List[str], items), cast(List[int], offset_datas), cast(List[int], sizes))
+        }
+
     @classmethod
     def _load_tar_index(
         cls, tar_file_object: IO[Any], index_tail_read_size: Optional[int]
@@ -324,6 +387,10 @@ class IndexedTarStore(Store):
         tar_file_object.seek(file_size - tail_buffer_size)
         tail_buffer = tar_file_object.read(tail_buffer_size)
 
+        # (files smaller than a block don't hold an index header)
+        if len(tail_buffer) < tarfile.BLOCKSIZE:
+            raise InvalidArchiveError("IndexedTarStore: invalid index header, can't load indexed tar file")
+
         # Extract the header from the last 512-byte block (it's guaranteed that the header fits into a single block)
         header_binary_size = struct.calcsize(cls.INDEX_HEADER_FORMAT)
         header_offset_in_tail_buffer = tail_buffer_size - tarfile.BLOCKSIZE
@@ -335,7 +402,18 @@ class IndexedTarStore(Store):
         )
 
         if header.magic != cls.INDEX_HEADER_MAGIC:
-            raise ValueError("IndexedTarStore: invalid index header, can't load indexed tar file")
+            raise InvalidArchiveError("IndexedTarStore: invalid index header, can't load indexed tar file")
+
+        # (the index starts at a block boundary, and ends before the index header in the last block)
+        if header.offset % tarfile.BLOCKSIZE:
+            raise InvalidArchiveError(
+                f"IndexedTarStore: invalid index header, index offset {header.offset} not at a tar block boundary"
+            )
+        if (index_end := header.offset + header.size) > (header_start := file_size - tarfile.BLOCKSIZE):
+            raise InvalidArchiveError(
+                f"IndexedTarStore: invalid index header, index ends at {index_end}, after the index header at "
+                f"{header_start} (truncated archive?)"
+            )
 
         # Try to extract the compressed index payload from the tail buffer
         index_start_in_file = file_size - tail_buffer_size
@@ -350,19 +428,22 @@ class IndexedTarStore(Store):
 
         tar_file_object.seek(original_file_position)
 
+        if len(index_binary) != header.size:
+            raise InvalidArchiveError(
+                f"IndexedTarStore: read {len(index_binary)} bytes of the index of {header.size} bytes (truncated "
+                "archive?)"
+            )
+
         if header.type == cls.IndexType.CBOR_LZMA_XZ_V1.value:
             _logger.debug(f"IndexedTarStore: lzma-compressed (xz archive format) index load size={len(index_binary)}")
 
             # load table (SOA)
-            table = cbor2.loads(lzma.LZMADecompressor().decompress(index_binary))
-            items = table["items"]
-            offset_datas = table["offset_datas"]
-            sizes = table["sizes"]
+            records = cls._decode_index(index_binary)
         else:
             raise TypeError(f"IndexedTarStore: unsupported header type {header.type}")
 
         # Construct record index from loaded table
-        index = cls.TarRecordIndex({item: cls.TarRecord(offset_datas[i], sizes[i]) for i, item in enumerate(items)})
+        index = cls.TarRecordIndex(records)
         return index, cls.TailBuffer(start=index_start_in_file, data=tail_buffer)
 
     @classmethod
@@ -391,11 +472,18 @@ class IndexedTarStore(Store):
             # Compress table to in-memory buffer
             with lzma.open(index_buffer, "wb", format=lzma.FORMAT_XZ) as lzma_file:
                 cbor2.dump({"items": items, "offset_datas": offset_datas, "sizes": sizes}, lzma_file)
+                decompressed_size = lzma_file.tell()
 
             index_binary = index_buffer.getvalue()
             index_size = len(index_binary)
 
             _logger.debug(f"IndexedTarStore lzma-compressed index store size={index_size}")
+            if decompressed_size > cls.INDEX_MAX_DECOMPRESSED_SIZE:
+                _logger.warning(
+                    f"IndexedTarStore: the index of {len(items)} records decompresses to {decompressed_size} bytes, "
+                    f"more than the maximum of {cls.INDEX_MAX_DECOMPRESSED_SIZE} bytes of loaded indices: loading the archive "
+                    f"requires {cls.INDEX_NO_SIZE_CHECK_ENV}=1"
+                )
 
             # Append buffer to tar file
             tar_file_object.write(index_binary)

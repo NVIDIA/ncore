@@ -49,6 +49,13 @@ Tradeoffs
 * **directory store** -- individual chunk files on disk; simpler for debugging
   and incremental updates
 
+Opening an ``.itar`` archive validates its index header and record index:
+truncated or corrupt archives raise ``InvalidArchiveError`` (a ``ValueError``).
+Record indices decompressing to more than 4 GiB are rejected while
+decompressing (e.g., decompression bombs of untrusted archives); set
+``NCORE_ITAR_NO_INDEX_SIZE_CHECK=1`` to load archives with larger indices
+(writing such an archive logs a warning).
+
 Both formats are accessed through the same
 :class:`~ncore.data.v4.SequenceComponentGroupsReader` and
 :class:`~ncore.data.v4.SequenceComponentGroupsWriter` APIs.
