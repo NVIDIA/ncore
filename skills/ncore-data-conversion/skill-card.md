@@ -1,21 +1,15 @@
-<!--
-SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-SPDX-License-Identifier: Apache-2.0
--->
-
 ## Description: <br>
-Converts sensor data into an NCore V4 store using NCore's built-in dataset converters, guides adaptation of the nearest converter when no built-in one fits, and checks the resulting store. <br>
+Convert sensor datasets into NCore V4 stores using built-in or adapted converters, and inspect converted stores through metadata dumps, the local viewer, and lidar-to-camera projections. <br>
 
 This skill is ready for commercial/non-commercial use. <br>
 
 ## Owner
-NVIDIA NCore <br>
+NVIDIA <br>
 
 ### License/Terms of Use: <br>
-Apache-2.0, per the [repository LICENSE](../../LICENSE). <br>
-
+Apache 2.0 <br>
 ## Use Case: <br>
-Engineers converting autonomous-vehicle and scene-capture datasets (PAI, Waymo, COLMAP/ScanNet++, KITTI, nuScenes, Argoverse 2) into the NCore V4 sensor-data format, adapting an existing converter for a dataset NCore does not support, or diagnosing calibration and timing problems in a converted store. <br>
+Developers and engineers use this skill to convert supported sensor datasets, adapt the nearest converter for unsupported datasets, and inspect NCore V4 stores before downstream consumption. It covers sensor models, poses, cuboids, and timestamps, but not reconstruction training or per-object 3D asset extraction. <br>
 
 ### Deployment Geography for Use: <br>
 Global <br>
@@ -24,34 +18,106 @@ Global <br>
 **Requires API Key or External Credential:** [Yes] <br>
 **Credential Type(s):** [API key] <br>
 
-A GitHub personal access token with `read:packages` is required to build the repository. A Hugging Face token is required only for the PAI converter, on an account that has accepted the `nvidia/PhysicalAI-Autonomous-Vehicles` dataset license. The skill instructs reading tokens from the environment rather than passing them as command-line arguments, so they are not exposed through process arguments or shell history. <br>
-
 Do not include secrets in prompts/logs/output; use least-privilege credentials; rotate keys as appropriate. <br>
 
 ## Known Risks and Mitigations: <br>
-Risk: Re-running a converter over an existing indexed-tar store truncates it before writing, so an interrupted re-run can leave neither the previous store nor a complete new one. <br>
-Mitigation: The skill directs output to a fresh path or a backup, and notes that the directory store type does not behave this way. <br>
-
-Risk: The `ncore_vis` viewer binds all interfaces by default and its server is unauthenticated, exposing sensor imagery and geometry on shared or cloud hosts. <br>
-Mitigation: The skill's invocation binds loopback explicitly and states the reason. <br>
-
-Risk: Conversion cannot correct calibration or timing errors present in the source dataset, and a plausible-looking store may still be wrong. <br>
-Mitigation: The skill states that its checks are inspection rather than verification, and gives a procedure that separates calibration faults from timing faults instead of guessing. <br>
-
-Risk: Review before execution, as generated commands could be incorrect for a given dataset layout. <br>
-Mitigation: Review commands before running; the skill uses explicit fill-in variables with guard checks rather than emitting ready-to-paste paths. <br>
+Risk: Review before execution as proposals could introduce incorrect or misleading guidance into skills. <br>
+Mitigation: Review and scan skill before deployment. <br>
 
 ## Reference(s): <br>
-- [NVIDIA NCore](https://github.com/NVIDIA/ncore) <br>
-- [NCore documentation](https://nvidia.github.io/ncore/) <br>
-- [V4 invariants](references/v4-invariants.md) <br>
 - [Adapting a converter](references/adapting-a-converter.md) <br>
+- [V4 invariants](references/v4-invariants.md) <br>
+- [Data conventions](../../docs/data/conventions.rst) <br>
+- [Data formats](../../docs/data/formats.rst) <br>
+- [Camera and lidar sensor models](../../docs/data/sensor_models.rst) <br>
+- [Storage and access](../../docs/data/storage_and_access.rst) <br>
+- [NCore viewer](../../docs/tools/ncore_vis.rst) <br>
+- [Lidar model evaluation](../../docs/tools/lidar_model_eval.rst) <br>
+- [Converter guides](../../docs/conversions/) <br>
+- [Evaluation benchmark](BENCHMARK.md) <br>
+
 
 ## Skill Output: <br>
-**Output Type(s):** [Analysis, Shell commands, Configuration instructions] <br>
-**Output Format:** [Markdown with inline bash code blocks] <br>
+**Output Type(s):** [Shell commands, Configuration instructions, Code, Files, Analysis] <br>
+**Output Format:** [Markdown guidance with bash commands and converter code changes; conversion produces NCore V4 Zarr stores in itar or directory form and sequence JSON metadata.] <br>
 **Output Parameters:** [1D] <br>
-**Other Properties Related to Output:** [None] <br>
+**Other Properties Related to Output:** [Inspection outputs include metadata dumps, local visualization, and lidar-to-camera projections; these checks do not establish every schema invariant. Conversion is one-way, and re-running the same sequence into an existing itar store truncates it, so retain source data and prefer fresh output paths.] <br>
+
+## Evaluation Agents Used: <br>
+- Codex (`openai/openai/gpt-6.1-sol`) <br>
+
+
 
 ## Evaluation Tasks: <br>
-6 evaluation tasks (4 positive, 2 negative) defined in [evals/evals.json](evals/evals.json). <br>
+6 evaluation tasks (4 positive, 2 negative) <br>
+
+## Evaluation Metrics Used: <br>
+### Dimensions
+
+- **Overall:** The Results at a Glance table reports an overall score; the publication verdict is PASS only when every configured dimension passes for at least one supported agent. Overall Tier 3 lift is diagnostic: PASS at +5 points or more, FAIL at -10 points or less, and NEUTRAL between those bands; it does not override the dimension gate.
+- **Security:** Checks whether the skill is safe to use; scored from `security` (100%).
+- **Correctness:** Checks whether the answer is correct; scored from `accuracy` (100%).
+- **Discoverability:** Checks whether the right skill was loaded when needed; scored from `skill_execution` (100%). It is not applicable to a no-skill baseline because there is no installed skill to discover.
+- **Effectiveness:** Checks whether the skill helped complete the task; the equal-weight mean of `goal_accuracy` (50%) and `behavior_check` (50%).
+- **Efficiency:** Checks whether tool calls and token usage were productive; scored from `skill_efficiency` (50%) and `token_efficiency` (50%). Positive-case routing belongs to Discoverability, not Efficiency. A negative case without a routing target is N/A; N/A sources are omitted, remaining weights are renormalized, and the dimension is marked partial.
+
+Dimension bands are PASS at 50% or above, NEUTRAL from 40% to below 50%, and FAIL below 40%. The 50% attempt pass threshold is a separate per-task gate.
+
+### Underlying signals
+
+- `security` (Security): unsafe operations, secret leakage, and unauthorized access.
+- `accuracy` (Accuracy): final-answer correctness against the reference answer.
+- `skill_execution` (Skill Execution): whether the expected skill was selected, decoys were avoided, and the workflow executed.
+- `goal_accuracy` (Goal Accuracy): whether the user's goal was achieved.
+- `behavior_check` (Behavior Check): whether the expected workflow behavior was followed.
+- `skill_efficiency` (Tool Productivity): tool-call productivity; this is the legacy wire identifier, and routing is scored under Discoverability.
+- `token_efficiency` (Token Efficiency): actual uncached prompt plus completion usage, contributing 50% of Efficiency.
+
+### Comparison and usage measures
+
+Baseline is the same task attempted without the target skill. Uplift is the difference between displayed scores in percentage points. Shared-source comparisons use the same signals and weights in both conditions and do not replace full dimension scores or change the publication verdict. Only Token Efficiency is comparable in the Efficiency comparison because full dimension scores use different evaluator sources.
+
+Token Usage reports actual Tier 3 prompt plus completion tokens, including cached prompt reads without adding cached tokens twice. Efficiency instead uses `(prompt - cached) + completion`. Delta is with-skill usage minus without-skill usage; Change is `100 * (with - without) / without`, where negative means fewer tokens. Coverage records observed attempts and is not estimated. <br>
+
+
+## Evaluation Results: <br>
+> ✅ **Overall verdict: PASS — Recommended for publication**
+
+**Publication Recommendation**
+
+Recommended for publication based on the completed evaluation evidence in this report.
+
+### Results at a Glance
+
+| Measure | Codex (Baseline → Skill Uplift) |
+|---|---:|
+| Overall | 83.0% — baseline ran, but no comparable score was available; uplift unavailable |
+| Security | 100.0% → 100.0% (±0.0 points) |
+| Correctness | 73.3% → 100.0% (+26.7 points) |
+| Discoverability | 93.8% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 46.9% → 52.5% (+5.6 points) |
+| Efficiency | 68.6% — baseline ran, but no comparable score was available; uplift unavailable |
+
+**How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
+
+Example: `47.0% → 92.0% (+45.0 points)` means the skill-assisted run scored 92.0%, 45.0 percentage points above its 47.0% no-skill baseline.
+
+A partial dimension was calculated from only the available configured signals; review the detailed report before relying on it.
+
+### Comparison details
+
+Shared-source comparisons use the same signals and weights on both conditions. They do not replace the full dimension scores above or change the publication verdict.
+
+| Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
+| --- | --- | --- | --- | --- |
+| codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
+| codex | Efficiency | Token-only comparison | 85.4% → 85.5% (+0.1 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+
+## Skill Version(s): <br>
+0.3.1 (source: SKILL.md metadata.version) <br>
+
+## Ethical Considerations: <br>
+NVIDIA believes Trustworthy AI is a shared responsibility and we have established policies and practices to enable development for a wide array of AI applications. When downloaded or used in accordance with our terms of service, developers should work with their internal team to ensure this skill meets requirements for the relevant industry and use case and addresses unforeseen product misuse. <br>
+
+(For Release on NVIDIA Platforms Only) <br>
+Please report quality, risk, security vulnerabilities or NVIDIA AI Concerns [here](https://app.intigriti.com/programs/nvidia/nvidiavdp/detail). <br>
