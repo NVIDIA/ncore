@@ -101,7 +101,7 @@ def encode_v2_consolidated_metadata(metadata: Mapping[str, JsonDocument]) -> byt
     """The consolidated metadata record of a zarr format v2 hierarchy (see :data:`V2_CONSOLIDATED_METADATA_KEY`) of the
     node metadata documents by node metadata key"""
     document: V2ConsolidatedMetadata = {"zarr_consolidated_format": 1, "metadata": dict(metadata)}
-    return encode_cbor_xz(cast(JsonDocument, document))
+    return encode_cbor_xz(cast(JsonDocument, document)).data
 
 
 def decode_v2_consolidated_metadata(record: bytes) -> Dict[str, JsonDocument]:

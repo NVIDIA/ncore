@@ -22,24 +22,52 @@ import io
 import lzma
 import zlib
 
-from typing import cast
+from typing import NamedTuple, Optional, cast
 
 import cbor2
 
 from ncore.impl.data.json_types import JsonDocument
 
 
-def encode_cbor_xz(document: JsonDocument) -> bytes:
+class EncodedDocument(NamedTuple):
+    """An encoded document"""
+
+    data: bytes  #: The encoding
+    decoded_size: int  #: Size of the decompressed (CBOR) encoding in bytes
+
+
+def encode_cbor_xz(document: JsonDocument) -> EncodedDocument:
     """Encodes a document as CBOR + LZMA (xz container format)"""
     with io.BytesIO() as buffer:
         with lzma.open(buffer, "wb", format=lzma.FORMAT_XZ) as lzma_file:
             cbor2.dump(document, lzma_file)
-        return buffer.getvalue()
+            decoded_size = lzma_file.tell()
+        return EncodedDocument(buffer.getvalue(), decoded_size)
 
 
-def decode_cbor_xz(data: bytes) -> JsonDocument:
-    """Decodes a CBOR + LZMA (xz container format) encoded document"""
-    return _document(cbor2.loads(lzma.LZMADecompressor().decompress(data)))
+class DecompressedSizeError(ValueError):
+    """Decoding exceeds the maximum decompressed size"""
+
+
+def decode_cbor_xz(data: bytes, max_size: Optional[int] = None) -> JsonDocument:
+    """Decodes a CBOR + LZMA (xz container format) encoded document. Raises ValueError for invalid encodings: data that
+    isn't a single complete xz stream of a CBOR document, or that decompresses to more than `max_size` bytes (if not
+    None, checked while decompressing: decompression bombs don't allocate more)."""
+    decompressor = lzma.LZMADecompressor()
+    try:
+        decompressed = decompressor.decompress(data, -1 if max_size is None else max_size + 1)
+    except lzma.LZMAError as error:
+        raise ValueError(f"Not an xz stream: {error}") from error
+    if max_size is not None and len(decompressed) > max_size:
+        raise DecompressedSizeError(f"Decompressed size exceeds the maximum of {max_size} bytes")
+    if not decompressor.eof:
+        raise ValueError("Truncated xz stream")
+    if decompressor.unused_data:
+        raise ValueError(f"{len(decompressor.unused_data)} bytes of trailing data after the xz stream")
+    try:
+        return _document(cbor2.loads(decompressed))
+    except cbor2.CBORDecodeError as error:
+        raise ValueError(f"Not a CBOR document: {error}") from error
 
 
 def encode_cbor_zlib(document: JsonDocument) -> bytes:
