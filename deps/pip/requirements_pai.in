@@ -17,9 +17,10 @@ cbor2>=5.9.0; python_version>="3.9"
 cbor2; python_version<"3.9"
 imageio>=2.35.0
 # PyNvVideoCodec: MIT-licensed GPU-accelerated video codec library (NVIDIA).
-# Used for H.264 decode in the PAI data converter. Requires an NVIDIA GPU (Turing+).
+# Used by the PAI data converter: demuxing the camera videos (no GPU needed), and decoding them for the image
+# camera format (requires an NVIDIA GPU, Turing+).
 # See https://developer.nvidia.com/pynvvideocodec
-PyNvVideoCodec
+PyNvVideoCodec>=2.1
 DracoPy>=2.0.0
 remotezip>=0.12.0
 requests>=2.31.0

@@ -15,6 +15,7 @@
 
 load("@ncore_pip_deps//:requirements.bzl", "requirement")
 load("@rules_python//python:defs.bzl", "py_binary", "py_library")
+load("//bazel/pytest:defs.bzl", "pytest_test")
 
 # targets might be used in various places also outside of the repo, so make it public
 package(default_visibility = ["//visibility:public"])
@@ -164,5 +165,25 @@ py_binary(
         "//ncore/data:pylib",
         "//ncore/data/v4:pylib",
         requirement("click"),
+    ],
+)
+
+#################################################################
+
+pytest_test(
+    name = "pytest_camera_tools",
+    srcs = ["camera_tools_test.py"],
+    python_versions = ["3.11"],
+    deps = [
+        ":ncore_export_camera",
+        "//ncore/data:pylib",
+        "//ncore/data/camera_codecs:pylib",
+        "//ncore/data/v4:pylib",
+        "//ncore/geometry:pylib",
+        "//ncore/impl/data/camera_codecs:pylib",
+        requirement("click"),
+        requirement("numpy"),
+        requirement("opencv_python_headless"),
+        requirement("universal_pathlib"),
     ],
 )

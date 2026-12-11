@@ -169,6 +169,13 @@ Both subcommands support:
 | `--store-type {itar,directory}` | `itar` | Output store format |
 | `--profile {default,separate-sensors,separate-all}` | `separate-sensors` | Component group layout |
 | `--sequence-meta / --no-sequence-meta` | enabled | Write a JSON metadata sidecar |
+| `--camera-format {image,video}` | `image` | JPEG images (decoded on the GPU), or video cameras (as is, no GPU) |
+| `--camera-video-range {stated,full}` | `stated` | Sample range of video cameras (`--camera-format video` only) |
+
+The PAI videos state limited range, but their sample levels span 0-255 (values outside of 16-235 clipped): `stated`
+decodes with the same range and matrix as the released image data, `full` reproduces the original sample levels
+(clipped values stay clipped).
+Readers can override the range when decoding (`ncore.data.camera_codecs.YuvToRgb`).
 
 ## How It Works
 

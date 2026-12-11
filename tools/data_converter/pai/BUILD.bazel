@@ -14,23 +14,23 @@
 # limitations under the License.
 
 load("@ncore_pip_deps//:requirements.bzl", "requirement")
-load("@rules_python//python:defs.bzl", "py_binary")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library")
+load("//bazel/pytest:defs.bzl", "pytest_test")
 
 # targets might be used in various places also outside of the repo, so make it public
 package(default_visibility = ["//visibility:public"])
 
-# Standalone CLI binary for converting local PAI data to NCore V4
-py_binary(
-    name = "convert",
+py_library(
+    name = "pylib",
     srcs = [
         "converter.py",
         "data_provider.py",
         "utils.py",
     ],
-    main = "converter.py",
     deps = [
         "//ncore:pylib",
         "//tools/data_converter:pylib_cli",
+        "//tools/data_converter:pylib_video_passthrough",
         "//tools/data_converter/pai/pai_remote:pylib_pai_remote",
         requirement("click"),
         requirement("DracoPy"),
@@ -43,6 +43,30 @@ py_binary(
         requirement("scipy"),
         requirement("tqdm"),
         requirement("universal-pathlib"),
+    ],
+)
+
+# Standalone CLI binary for converting local PAI data to NCore V4
+py_binary(
+    name = "convert",
+    srcs = ["converter.py"],
+    main = "converter.py",
+    deps = [":pylib"],
+)
+
+pytest_test(
+    name = "pytest_converter",
+    srcs = ["converter_test.py"],
+    args = ["--import-mode=importlib"],
+    data = ["@test-data-video//:containers"],
+    # (PyNvVideoCodec is locked for python 3.11 only)
+    python_versions = ["3.11"],
+    deps = [
+        ":pylib",
+        requirement("numpy"),
+        requirement("pandas"),
+        requirement("universal-pathlib"),
+        "@rules_python//python/runfiles",
     ],
 )
 
