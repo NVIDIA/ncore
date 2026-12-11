@@ -130,6 +130,8 @@ Compatibility API (``SequenceLoaderV4``)
 * ``RayBundleSensorProtocol.FramePointCloud`` has an optional ``timestamp_us`` field (the per-point timestamps,
   read-only); lidar / radar point-cloud sources adapted via ``get_point_clouds_source`` reuse it.
 * ``get_closest_frame_index`` raises ``ValueError`` for an out-of-range ``relative_frame_time``.
+* Members of the compatibility protocols without an implementation raise ``NotImplementedError``: explicit subclasses
+  that miss a member fail when it is used instead of returning None.
 
 Storage
 -------
