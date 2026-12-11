@@ -24,3 +24,19 @@ Pre-releases are only installed with ``--pre`` or an exact version:
 .. code-block:: bash
 
    pip install --pre nvidia-ncore
+
+Two extras install the video decoders of video cameras (see :ref:`video_cameras`):
+
+- ``nvdec``: the GPU decoder (NVDEC via `PyNvVideoCodec <https://pypi.org/project/PyNvVideoCodec>`_, an NVIDIA GPU and
+  Python 3.10 or above), the default video decoder;
+- ``pyav``: the CPU decoder (`PyAV <https://pypi.org/project/av>`_, i.e., FFmpeg; ``av>=12``).
+
+.. code-block:: bash
+
+   pip install "nvidia-ncore[nvdec]"
+   pip install "nvidia-ncore[pyav]"
+
+NCore doesn't ship PyAV or FFmpeg. The PyAV wheels on PyPI bundle FFmpeg built with GPL components: treat them as
+GPL-2.0-or-later. For deployments that can't use GPL software, build PyAV against an LGPL FFmpeg (``--disable-gpl
+--disable-nonfree``, e.g., conda-forge's ``lgpl`` variant): such local builds (e.g., ``av==19.1.0+lgpl1``) satisfy the
+extra, which requires a minimum version only.

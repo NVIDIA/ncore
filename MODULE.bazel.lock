@@ -1502,10 +1502,10 @@
         "bzlTransitiveDigest": "zc0QWNGxYYxPvHvT1CA/9+X0h1JuhXagw7k7q1jOhwg=",
         "usagesDigest": "rf/YOtMUZwRHGFAE+9knWdjNz4HOysfZIlX5MJbhT+E=",
         "recordedFileInputs": {
-          "@@//deps/pip/requirements_3_11.txt": "3bec61d443e6c72a1b60c4a1c9d215815d829e92e3d82ddf0816c93e4bb736f5",
-          "@@//deps/pip/requirements_3_12.txt": "56ddea672a89523c8b93e54bcbcffc28c91aeff4f0e72c8b95306dc287af0068",
-          "@@//deps/pip/requirements_3_13.txt": "81e3dc5cc6fd0ad9c8a3245c6645328adf2bbc40040f84f10b3cb9b43278e9fb",
-          "@@//deps/pip/requirements_3_8.txt": "94c254d645dc1d0555f48e66fa499aa2efecfc5e547500cd4ed409aee28e8880",
+          "@@//deps/pip/requirements_3_11.txt": "a78e86f40d39f2a1c36e416d80c24259eb0b70e5735184b4cb4fc1e5ea17b6ce",
+          "@@//deps/pip/requirements_3_12.txt": "36aeabf727c46a99ffedbdde00cfab36558c8a4c8406be961ac63ff9d4c8f26d",
+          "@@//deps/pip/requirements_3_13.txt": "4dba261792193f8852225bbd5d642e36e47fd349ec4f3e2ea0a4e9d61594b7fd",
+          "@@//deps/pip/requirements_3_8.txt": "35e657b33b638a72466b929e46424153e433da08ec15cfc59bae2009001bdc2b",
           "@@rules_fuzzing+//fuzzing/requirements.txt": "ab04664be026b632a0d2a2446c4f65982b7654f5b6851d2f9d399a19b7242a5b",
           "@@rules_python+//tools/publish/requirements_darwin.txt": "095d4a4f3d639dce831cd493367631cd51b53665292ab20194bac2c0c6458fa8",
           "@@rules_python+//tools/publish/requirements_linux.txt": "d576e0d8542df61396a9b38deeaa183c24135ed5e8e73bb9622f298f2671811e",
@@ -1892,6 +1892,228 @@
               "sha256": "1c97078a80c814273a76b2a298a932eb681c87415c11dee0a6921de7f1b02c3e",
               "urls": [
                 "https://files.pythonhosted.org/packages/49/7c/fdf464bcc51d23881d110abd74b512a42b3d5d376a55a831b44c603ae17f/attrs-25.1.0.tar.gz"
+              ]
+            }
+          },
+          "ncore_pip_deps_311_av_cp311_abi3_macosx_11_0_x86_64_976135ca": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp311_linux_aarch64",
+                "cp311_linux_arm",
+                "cp311_linux_ppc",
+                "cp311_linux_s390x",
+                "cp311_linux_x86_64",
+                "cp311_osx_aarch64",
+                "cp311_osx_x86_64",
+                "cp311_windows_x86_64"
+              ],
+              "filename": "av-18.1.1-cp311-abi3-macosx_11_0_x86_64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_11_host//:python",
+              "repo": "ncore_pip_deps_311",
+              "requirement": "av==18.1.1",
+              "sha256": "976135ca19c2f4dbd7bb9a1021d778e96f31a4d6ca8bb8ac71b159cd3f2c56f7",
+              "urls": [
+                "https://files.pythonhosted.org/packages/64/4e/796c8bc3d4be4e688dfcdda6381beb1989b85f8a9bcb5c3015c25ec7faea/av-18.1.1-cp311-abi3-macosx_11_0_x86_64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_311_av_cp311_abi3_macosx_14_0_arm64_bf001d23": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp311_linux_aarch64",
+                "cp311_linux_arm",
+                "cp311_linux_ppc",
+                "cp311_linux_s390x",
+                "cp311_linux_x86_64",
+                "cp311_osx_aarch64",
+                "cp311_osx_x86_64",
+                "cp311_windows_x86_64"
+              ],
+              "filename": "av-18.1.1-cp311-abi3-macosx_14_0_arm64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_11_host//:python",
+              "repo": "ncore_pip_deps_311",
+              "requirement": "av==18.1.1",
+              "sha256": "bf001d2390ac0f7d58b252109e130b2042da0bdcd887c0e41425b96dd9859f32",
+              "urls": [
+                "https://files.pythonhosted.org/packages/8a/05/533b7f47d564d2936784bcf7baf693213ec6be8820a43c4a37060bd92639/av-18.1.1-cp311-abi3-macosx_14_0_arm64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_311_av_cp311_abi3_manylinux_2_28_aarch64_86564224": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp311_linux_aarch64",
+                "cp311_linux_arm",
+                "cp311_linux_ppc",
+                "cp311_linux_s390x",
+                "cp311_linux_x86_64",
+                "cp311_osx_aarch64",
+                "cp311_osx_x86_64",
+                "cp311_windows_x86_64"
+              ],
+              "filename": "av-18.1.1-cp311-abi3-manylinux_2_28_aarch64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_11_host//:python",
+              "repo": "ncore_pip_deps_311",
+              "requirement": "av==18.1.1",
+              "sha256": "86564224ad0029241181db8721093b8858d914ac0218cbe61c5575a172c4d80b",
+              "urls": [
+                "https://files.pythonhosted.org/packages/fd/1b/3dcc1588170bde80bb976b03daf40b2fb90e551de01818d0f8b19984ca1b/av-18.1.1-cp311-abi3-manylinux_2_28_aarch64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_311_av_cp311_abi3_manylinux_2_28_x86_64_99c8f12a": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp311_linux_aarch64",
+                "cp311_linux_arm",
+                "cp311_linux_ppc",
+                "cp311_linux_s390x",
+                "cp311_linux_x86_64",
+                "cp311_osx_aarch64",
+                "cp311_osx_x86_64",
+                "cp311_windows_x86_64"
+              ],
+              "filename": "av-18.1.1-cp311-abi3-manylinux_2_28_x86_64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_11_host//:python",
+              "repo": "ncore_pip_deps_311",
+              "requirement": "av==18.1.1",
+              "sha256": "99c8f12ad952f86376b80e3d3dbb792d76036018d3e25233c34d5f225faf55e1",
+              "urls": [
+                "https://files.pythonhosted.org/packages/3c/9f/a189b28e331bbe2e97a6151258ef7dfeecf1e41ef409f336303dbed01c5c/av-18.1.1-cp311-abi3-manylinux_2_28_x86_64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_311_av_cp311_abi3_manylinux_2_31_armv7l_22c93e65": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp311_linux_aarch64",
+                "cp311_linux_arm",
+                "cp311_linux_ppc",
+                "cp311_linux_s390x",
+                "cp311_linux_x86_64",
+                "cp311_osx_aarch64",
+                "cp311_osx_x86_64",
+                "cp311_windows_x86_64"
+              ],
+              "filename": "av-18.1.1-cp311-abi3-manylinux_2_31_armv7l.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_11_host//:python",
+              "repo": "ncore_pip_deps_311",
+              "requirement": "av==18.1.1",
+              "sha256": "22c93e65736010adcf0c0b59465702ee49b424dbfa0b6516773d2437f1774f5d",
+              "urls": [
+                "https://files.pythonhosted.org/packages/97/4d/29c0ef7c14f13d05e28cc44819932a0ad47ec8a3434d80e56d32a461320c/av-18.1.1-cp311-abi3-manylinux_2_31_armv7l.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_311_av_cp311_abi3_musllinux_1_2_aarch64_113566c5": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp311_linux_aarch64",
+                "cp311_linux_arm",
+                "cp311_linux_ppc",
+                "cp311_linux_s390x",
+                "cp311_linux_x86_64",
+                "cp311_osx_aarch64",
+                "cp311_osx_x86_64",
+                "cp311_windows_x86_64"
+              ],
+              "filename": "av-18.1.1-cp311-abi3-musllinux_1_2_aarch64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_11_host//:python",
+              "repo": "ncore_pip_deps_311",
+              "requirement": "av==18.1.1",
+              "sha256": "113566c5e6e4b704816f2a435d43b5949ec8b73879c300c1c275a7877e7e5941",
+              "urls": [
+                "https://files.pythonhosted.org/packages/c1/fb/4ab0f053ad7cdb7e0e95cf09d1bbf543468bf1f7a903a7e972db3765a3f7/av-18.1.1-cp311-abi3-musllinux_1_2_aarch64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_311_av_cp311_abi3_musllinux_1_2_x86_64_e3bddd6b": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp311_linux_aarch64",
+                "cp311_linux_arm",
+                "cp311_linux_ppc",
+                "cp311_linux_s390x",
+                "cp311_linux_x86_64",
+                "cp311_osx_aarch64",
+                "cp311_osx_x86_64",
+                "cp311_windows_x86_64"
+              ],
+              "filename": "av-18.1.1-cp311-abi3-musllinux_1_2_x86_64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_11_host//:python",
+              "repo": "ncore_pip_deps_311",
+              "requirement": "av==18.1.1",
+              "sha256": "e3bddd6bb9873e87e9e9217e2ebc454700a67b0728368901620fc7ae86d601d7",
+              "urls": [
+                "https://files.pythonhosted.org/packages/78/70/d36674dbdb4c67ff72cfc212aeec993cac723e0dbee9a4478ea61eab134b/av-18.1.1-cp311-abi3-musllinux_1_2_x86_64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_311_av_cp311_abi3_win_amd64_2f93f859": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp311_linux_aarch64",
+                "cp311_linux_arm",
+                "cp311_linux_ppc",
+                "cp311_linux_s390x",
+                "cp311_linux_x86_64",
+                "cp311_osx_aarch64",
+                "cp311_osx_x86_64",
+                "cp311_windows_x86_64"
+              ],
+              "filename": "av-18.1.1-cp311-abi3-win_amd64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_11_host//:python",
+              "repo": "ncore_pip_deps_311",
+              "requirement": "av==18.1.1",
+              "sha256": "2f93f859e0705abe2958889ef08699db44a3ff11964e1bbe2a6beb95a680e248",
+              "urls": [
+                "https://files.pythonhosted.org/packages/a7/7a/0fbac30a189599d32a9cb8439b38b95521c091e041c3736d2a0c947c7f10/av-18.1.1-cp311-abi3-win_amd64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_311_av_sdist_2e364c39": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp311_linux_aarch64",
+                "cp311_linux_arm",
+                "cp311_linux_ppc",
+                "cp311_linux_s390x",
+                "cp311_linux_x86_64",
+                "cp311_osx_aarch64",
+                "cp311_osx_x86_64",
+                "cp311_windows_x86_64"
+              ],
+              "extra_pip_args": [
+                "--index-url",
+                "https://pypi.org/simple",
+                "--find-links",
+                "https://download.pytorch.org/whl/cu128/torch"
+              ],
+              "filename": "av-18.1.1.tar.gz",
+              "python_interpreter_target": "@@rules_python++python+python_3_11_host//:python",
+              "repo": "ncore_pip_deps_311",
+              "requirement": "av==18.1.1",
+              "sha256": "2e364c39521e10a1599c3cffad3f1039999fe727f56bd8545746beb311a060a2",
+              "urls": [
+                "https://files.pythonhosted.org/packages/d8/d0/879cbd987c085e3c0d45e1bb2e30445f8f5d9265603e3580c71c28687002/av-18.1.1.tar.gz"
               ]
             }
           },
@@ -17687,6 +17909,228 @@
               ]
             }
           },
+          "ncore_pip_deps_312_av_cp312_abi3_macosx_11_0_x86_64_e4fb20a7": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp312_linux_aarch64",
+                "cp312_linux_arm",
+                "cp312_linux_ppc",
+                "cp312_linux_s390x",
+                "cp312_linux_x86_64",
+                "cp312_osx_aarch64",
+                "cp312_osx_x86_64",
+                "cp312_windows_x86_64"
+              ],
+              "filename": "av-19.1.0-cp312-abi3-macosx_11_0_x86_64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_12_host//:python",
+              "repo": "ncore_pip_deps_312",
+              "requirement": "av==19.1.0",
+              "sha256": "e4fb20a760c25339253716d4b5e726bbd5a6d0738116a97cc944378f42086940",
+              "urls": [
+                "https://files.pythonhosted.org/packages/da/04/63c5a86045eab856c882a8875e7c195343049887de6e85c4cc7d91043bac/av-19.1.0-cp312-abi3-macosx_11_0_x86_64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_312_av_cp312_abi3_macosx_14_0_arm64_13cc5410": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp312_linux_aarch64",
+                "cp312_linux_arm",
+                "cp312_linux_ppc",
+                "cp312_linux_s390x",
+                "cp312_linux_x86_64",
+                "cp312_osx_aarch64",
+                "cp312_osx_x86_64",
+                "cp312_windows_x86_64"
+              ],
+              "filename": "av-19.1.0-cp312-abi3-macosx_14_0_arm64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_12_host//:python",
+              "repo": "ncore_pip_deps_312",
+              "requirement": "av==19.1.0",
+              "sha256": "13cc54108dbbc010a15d94692319dd4184ec21cba46616f0517bf589dbdf8143",
+              "urls": [
+                "https://files.pythonhosted.org/packages/2e/34/b13c48f65a1003dfd95d7578861bd32205775f8ef63a4f152d103bcccc73/av-19.1.0-cp312-abi3-macosx_14_0_arm64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_312_av_cp312_abi3_manylinux_2_28_aarch64_b12898d1": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp312_linux_aarch64",
+                "cp312_linux_arm",
+                "cp312_linux_ppc",
+                "cp312_linux_s390x",
+                "cp312_linux_x86_64",
+                "cp312_osx_aarch64",
+                "cp312_osx_x86_64",
+                "cp312_windows_x86_64"
+              ],
+              "filename": "av-19.1.0-cp312-abi3-manylinux_2_28_aarch64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_12_host//:python",
+              "repo": "ncore_pip_deps_312",
+              "requirement": "av==19.1.0",
+              "sha256": "b12898d1d6179ebd544e9b10b857396f9656cb654c3c2ae0056772c06c10ddf0",
+              "urls": [
+                "https://files.pythonhosted.org/packages/40/39/c2cc1b4c556f8f15b79b9088cdaac3f6effa61c2143766f85d078ab49a15/av-19.1.0-cp312-abi3-manylinux_2_28_aarch64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_312_av_cp312_abi3_manylinux_2_28_x86_64_11b038fd": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp312_linux_aarch64",
+                "cp312_linux_arm",
+                "cp312_linux_ppc",
+                "cp312_linux_s390x",
+                "cp312_linux_x86_64",
+                "cp312_osx_aarch64",
+                "cp312_osx_x86_64",
+                "cp312_windows_x86_64"
+              ],
+              "filename": "av-19.1.0-cp312-abi3-manylinux_2_28_x86_64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_12_host//:python",
+              "repo": "ncore_pip_deps_312",
+              "requirement": "av==19.1.0",
+              "sha256": "11b038fd6a842030fb7d2bc9bb43c1fe3fe57009f98fe7c9ac9a5c26e1c4c190",
+              "urls": [
+                "https://files.pythonhosted.org/packages/ce/11/93c598ed5b6add25853444c65f0a7a74186d4f919d272ec20f27f28a9af4/av-19.1.0-cp312-abi3-manylinux_2_28_x86_64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_312_av_cp312_abi3_manylinux_2_31_armv7l_dbd2f029": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp312_linux_aarch64",
+                "cp312_linux_arm",
+                "cp312_linux_ppc",
+                "cp312_linux_s390x",
+                "cp312_linux_x86_64",
+                "cp312_osx_aarch64",
+                "cp312_osx_x86_64",
+                "cp312_windows_x86_64"
+              ],
+              "filename": "av-19.1.0-cp312-abi3-manylinux_2_31_armv7l.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_12_host//:python",
+              "repo": "ncore_pip_deps_312",
+              "requirement": "av==19.1.0",
+              "sha256": "dbd2f029659b1fa64ca56f4b6202829d344e9fd30714c6f1006013ae45f46685",
+              "urls": [
+                "https://files.pythonhosted.org/packages/ce/6a/2219c7344da220bedaeaaa61056b736a73759c82875ffc05297fa8dc6581/av-19.1.0-cp312-abi3-manylinux_2_31_armv7l.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_312_av_cp312_abi3_musllinux_1_2_aarch64_488f6867": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp312_linux_aarch64",
+                "cp312_linux_arm",
+                "cp312_linux_ppc",
+                "cp312_linux_s390x",
+                "cp312_linux_x86_64",
+                "cp312_osx_aarch64",
+                "cp312_osx_x86_64",
+                "cp312_windows_x86_64"
+              ],
+              "filename": "av-19.1.0-cp312-abi3-musllinux_1_2_aarch64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_12_host//:python",
+              "repo": "ncore_pip_deps_312",
+              "requirement": "av==19.1.0",
+              "sha256": "488f6867ac51c1adc273fa239879156976a04d708591bb34efae399247685d8f",
+              "urls": [
+                "https://files.pythonhosted.org/packages/bf/e3/4924d0e4257d0f3272702f585dc8441f5b571cc4565b50a29dc5818cc6db/av-19.1.0-cp312-abi3-musllinux_1_2_aarch64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_312_av_cp312_abi3_musllinux_1_2_x86_64_d3015d48": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp312_linux_aarch64",
+                "cp312_linux_arm",
+                "cp312_linux_ppc",
+                "cp312_linux_s390x",
+                "cp312_linux_x86_64",
+                "cp312_osx_aarch64",
+                "cp312_osx_x86_64",
+                "cp312_windows_x86_64"
+              ],
+              "filename": "av-19.1.0-cp312-abi3-musllinux_1_2_x86_64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_12_host//:python",
+              "repo": "ncore_pip_deps_312",
+              "requirement": "av==19.1.0",
+              "sha256": "d3015d48cbd51c52c5b861a8c58209e854a3dd8f619e9635cc7fc61916b63c04",
+              "urls": [
+                "https://files.pythonhosted.org/packages/43/24/60cc1bed9a9feae1a4f27bb3465f25fef6f2fc0b0f69fde883febb692b9c/av-19.1.0-cp312-abi3-musllinux_1_2_x86_64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_312_av_cp312_abi3_win_amd64_08f65c24": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp312_linux_aarch64",
+                "cp312_linux_arm",
+                "cp312_linux_ppc",
+                "cp312_linux_s390x",
+                "cp312_linux_x86_64",
+                "cp312_osx_aarch64",
+                "cp312_osx_x86_64",
+                "cp312_windows_x86_64"
+              ],
+              "filename": "av-19.1.0-cp312-abi3-win_amd64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_12_host//:python",
+              "repo": "ncore_pip_deps_312",
+              "requirement": "av==19.1.0",
+              "sha256": "08f65c244f6101d295d0562d7fccec842322c6835559054408d5a07a47b85bd7",
+              "urls": [
+                "https://files.pythonhosted.org/packages/6b/d0/e684dc38aa450adc3734d3fd757d331728a90cb3e14812199ab874b7ed5d/av-19.1.0-cp312-abi3-win_amd64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_312_av_sdist_ad3b5d28": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp312_linux_aarch64",
+                "cp312_linux_arm",
+                "cp312_linux_ppc",
+                "cp312_linux_s390x",
+                "cp312_linux_x86_64",
+                "cp312_osx_aarch64",
+                "cp312_osx_x86_64",
+                "cp312_windows_x86_64"
+              ],
+              "extra_pip_args": [
+                "--index-url",
+                "https://pypi.org/simple",
+                "--find-links",
+                "https://download.pytorch.org/whl/cpu/torch"
+              ],
+              "filename": "av-19.1.0.tar.gz",
+              "python_interpreter_target": "@@rules_python++python+python_3_12_host//:python",
+              "repo": "ncore_pip_deps_312",
+              "requirement": "av==19.1.0",
+              "sha256": "ad3b5d28670c1fe1ea8d4754f723ed9a05748fc882ff1af41455c9c76e6262b8",
+              "urls": [
+                "https://files.pythonhosted.org/packages/63/8f/2fde0455ca6da60fbb9a6f0e0d6b90f969ebd017207ffe83f4b5991513aa/av-19.1.0.tar.gz"
+              ]
+            }
+          },
           "ncore_pip_deps_312_cbor2_cp312_cp312_macosx_11_0_arm64_0c1565bc": {
             "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
             "attributes": {
@@ -20648,6 +21092,228 @@
               "sha256": "b2b8f66f14dac4af66b180d2338819981b981f70e196c9a66e6bfaa9e59572f5",
               "urls": [
                 "https://files.pythonhosted.org/packages/da/1d/01cf9e3ab2d85190278efc3fca9f68563de35ae30ee59e7640e3af98abe3/zarr-2.18.7.tar.gz"
+              ]
+            }
+          },
+          "ncore_pip_deps_313_av_cp312_abi3_macosx_11_0_x86_64_e4fb20a7": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp313_linux_aarch64",
+                "cp313_linux_arm",
+                "cp313_linux_ppc",
+                "cp313_linux_s390x",
+                "cp313_linux_x86_64",
+                "cp313_osx_aarch64",
+                "cp313_osx_x86_64",
+                "cp313_windows_x86_64"
+              ],
+              "filename": "av-19.1.0-cp312-abi3-macosx_11_0_x86_64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_13_host//:python",
+              "repo": "ncore_pip_deps_313",
+              "requirement": "av==19.1.0",
+              "sha256": "e4fb20a760c25339253716d4b5e726bbd5a6d0738116a97cc944378f42086940",
+              "urls": [
+                "https://files.pythonhosted.org/packages/da/04/63c5a86045eab856c882a8875e7c195343049887de6e85c4cc7d91043bac/av-19.1.0-cp312-abi3-macosx_11_0_x86_64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_313_av_cp312_abi3_macosx_14_0_arm64_13cc5410": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp313_linux_aarch64",
+                "cp313_linux_arm",
+                "cp313_linux_ppc",
+                "cp313_linux_s390x",
+                "cp313_linux_x86_64",
+                "cp313_osx_aarch64",
+                "cp313_osx_x86_64",
+                "cp313_windows_x86_64"
+              ],
+              "filename": "av-19.1.0-cp312-abi3-macosx_14_0_arm64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_13_host//:python",
+              "repo": "ncore_pip_deps_313",
+              "requirement": "av==19.1.0",
+              "sha256": "13cc54108dbbc010a15d94692319dd4184ec21cba46616f0517bf589dbdf8143",
+              "urls": [
+                "https://files.pythonhosted.org/packages/2e/34/b13c48f65a1003dfd95d7578861bd32205775f8ef63a4f152d103bcccc73/av-19.1.0-cp312-abi3-macosx_14_0_arm64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_313_av_cp312_abi3_manylinux_2_28_aarch64_b12898d1": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp313_linux_aarch64",
+                "cp313_linux_arm",
+                "cp313_linux_ppc",
+                "cp313_linux_s390x",
+                "cp313_linux_x86_64",
+                "cp313_osx_aarch64",
+                "cp313_osx_x86_64",
+                "cp313_windows_x86_64"
+              ],
+              "filename": "av-19.1.0-cp312-abi3-manylinux_2_28_aarch64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_13_host//:python",
+              "repo": "ncore_pip_deps_313",
+              "requirement": "av==19.1.0",
+              "sha256": "b12898d1d6179ebd544e9b10b857396f9656cb654c3c2ae0056772c06c10ddf0",
+              "urls": [
+                "https://files.pythonhosted.org/packages/40/39/c2cc1b4c556f8f15b79b9088cdaac3f6effa61c2143766f85d078ab49a15/av-19.1.0-cp312-abi3-manylinux_2_28_aarch64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_313_av_cp312_abi3_manylinux_2_28_x86_64_11b038fd": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp313_linux_aarch64",
+                "cp313_linux_arm",
+                "cp313_linux_ppc",
+                "cp313_linux_s390x",
+                "cp313_linux_x86_64",
+                "cp313_osx_aarch64",
+                "cp313_osx_x86_64",
+                "cp313_windows_x86_64"
+              ],
+              "filename": "av-19.1.0-cp312-abi3-manylinux_2_28_x86_64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_13_host//:python",
+              "repo": "ncore_pip_deps_313",
+              "requirement": "av==19.1.0",
+              "sha256": "11b038fd6a842030fb7d2bc9bb43c1fe3fe57009f98fe7c9ac9a5c26e1c4c190",
+              "urls": [
+                "https://files.pythonhosted.org/packages/ce/11/93c598ed5b6add25853444c65f0a7a74186d4f919d272ec20f27f28a9af4/av-19.1.0-cp312-abi3-manylinux_2_28_x86_64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_313_av_cp312_abi3_manylinux_2_31_armv7l_dbd2f029": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp313_linux_aarch64",
+                "cp313_linux_arm",
+                "cp313_linux_ppc",
+                "cp313_linux_s390x",
+                "cp313_linux_x86_64",
+                "cp313_osx_aarch64",
+                "cp313_osx_x86_64",
+                "cp313_windows_x86_64"
+              ],
+              "filename": "av-19.1.0-cp312-abi3-manylinux_2_31_armv7l.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_13_host//:python",
+              "repo": "ncore_pip_deps_313",
+              "requirement": "av==19.1.0",
+              "sha256": "dbd2f029659b1fa64ca56f4b6202829d344e9fd30714c6f1006013ae45f46685",
+              "urls": [
+                "https://files.pythonhosted.org/packages/ce/6a/2219c7344da220bedaeaaa61056b736a73759c82875ffc05297fa8dc6581/av-19.1.0-cp312-abi3-manylinux_2_31_armv7l.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_313_av_cp312_abi3_musllinux_1_2_aarch64_488f6867": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp313_linux_aarch64",
+                "cp313_linux_arm",
+                "cp313_linux_ppc",
+                "cp313_linux_s390x",
+                "cp313_linux_x86_64",
+                "cp313_osx_aarch64",
+                "cp313_osx_x86_64",
+                "cp313_windows_x86_64"
+              ],
+              "filename": "av-19.1.0-cp312-abi3-musllinux_1_2_aarch64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_13_host//:python",
+              "repo": "ncore_pip_deps_313",
+              "requirement": "av==19.1.0",
+              "sha256": "488f6867ac51c1adc273fa239879156976a04d708591bb34efae399247685d8f",
+              "urls": [
+                "https://files.pythonhosted.org/packages/bf/e3/4924d0e4257d0f3272702f585dc8441f5b571cc4565b50a29dc5818cc6db/av-19.1.0-cp312-abi3-musllinux_1_2_aarch64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_313_av_cp312_abi3_musllinux_1_2_x86_64_d3015d48": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp313_linux_aarch64",
+                "cp313_linux_arm",
+                "cp313_linux_ppc",
+                "cp313_linux_s390x",
+                "cp313_linux_x86_64",
+                "cp313_osx_aarch64",
+                "cp313_osx_x86_64",
+                "cp313_windows_x86_64"
+              ],
+              "filename": "av-19.1.0-cp312-abi3-musllinux_1_2_x86_64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_13_host//:python",
+              "repo": "ncore_pip_deps_313",
+              "requirement": "av==19.1.0",
+              "sha256": "d3015d48cbd51c52c5b861a8c58209e854a3dd8f619e9635cc7fc61916b63c04",
+              "urls": [
+                "https://files.pythonhosted.org/packages/43/24/60cc1bed9a9feae1a4f27bb3465f25fef6f2fc0b0f69fde883febb692b9c/av-19.1.0-cp312-abi3-musllinux_1_2_x86_64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_313_av_cp312_abi3_win_amd64_08f65c24": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp313_linux_aarch64",
+                "cp313_linux_arm",
+                "cp313_linux_ppc",
+                "cp313_linux_s390x",
+                "cp313_linux_x86_64",
+                "cp313_osx_aarch64",
+                "cp313_osx_x86_64",
+                "cp313_windows_x86_64"
+              ],
+              "filename": "av-19.1.0-cp312-abi3-win_amd64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_13_host//:python",
+              "repo": "ncore_pip_deps_313",
+              "requirement": "av==19.1.0",
+              "sha256": "08f65c244f6101d295d0562d7fccec842322c6835559054408d5a07a47b85bd7",
+              "urls": [
+                "https://files.pythonhosted.org/packages/6b/d0/e684dc38aa450adc3734d3fd757d331728a90cb3e14812199ab874b7ed5d/av-19.1.0-cp312-abi3-win_amd64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_313_av_sdist_ad3b5d28": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp313_linux_aarch64",
+                "cp313_linux_arm",
+                "cp313_linux_ppc",
+                "cp313_linux_s390x",
+                "cp313_linux_x86_64",
+                "cp313_osx_aarch64",
+                "cp313_osx_x86_64",
+                "cp313_windows_x86_64"
+              ],
+              "extra_pip_args": [
+                "--index-url",
+                "https://pypi.org/simple",
+                "--find-links",
+                "https://download.pytorch.org/whl/cpu/torch"
+              ],
+              "filename": "av-19.1.0.tar.gz",
+              "python_interpreter_target": "@@rules_python++python+python_3_13_host//:python",
+              "repo": "ncore_pip_deps_313",
+              "requirement": "av==19.1.0",
+              "sha256": "ad3b5d28670c1fe1ea8d4754f723ed9a05748fc882ff1af41455c9c76e6262b8",
+              "urls": [
+                "https://files.pythonhosted.org/packages/63/8f/2fde0455ca6da60fbb9a6f0e0d6b90f969ebd017207ffe83f4b5991513aa/av-19.1.0.tar.gz"
               ]
             }
           },
@@ -23960,6 +24626,156 @@
               "sha256": "4aa4b9b649f85e3fcb343363d97564aa1fb62e249677f2e18a96765145cc0f6e",
               "urls": [
                 "https://files.pythonhosted.org/packages/2d/6a/885bc91484e1aa8f618f6f0228d76d0e67000b0fdd6090673b777e311913/asciitree-0.3.3.tar.gz"
+              ]
+            }
+          },
+          "ncore_pip_deps_38_av_cp38_cp38_macosx_10_13_x86_64_d04d908f": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp38_linux_aarch64",
+                "cp38_linux_arm",
+                "cp38_linux_ppc",
+                "cp38_linux_s390x",
+                "cp38_linux_x86_64",
+                "cp38_osx_aarch64",
+                "cp38_osx_x86_64",
+                "cp38_windows_x86_64"
+              ],
+              "filename": "av-12.3.0-cp38-cp38-macosx_10_13_x86_64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_8_host//:python",
+              "repo": "ncore_pip_deps_38",
+              "requirement": "av==12.3.0",
+              "sha256": "d04d908febe4673311cae47b3f43d1c4858177fb5028fd3bb1b9fb46291e9748",
+              "urls": [
+                "https://files.pythonhosted.org/packages/b4/f5/91b296f15577593cae0c6d4465dd3fdb09836c99195230fc70d192a06231/av-12.3.0-cp38-cp38-macosx_10_13_x86_64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_38_av_cp38_cp38_macosx_11_0_arm64_8f380ee8": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp38_linux_aarch64",
+                "cp38_linux_arm",
+                "cp38_linux_ppc",
+                "cp38_linux_s390x",
+                "cp38_linux_x86_64",
+                "cp38_osx_aarch64",
+                "cp38_osx_x86_64",
+                "cp38_windows_x86_64"
+              ],
+              "filename": "av-12.3.0-cp38-cp38-macosx_11_0_arm64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_8_host//:python",
+              "repo": "ncore_pip_deps_38",
+              "requirement": "av==12.3.0",
+              "sha256": "8f380ee818f28435daa5ffc10d7f6e3854f3019bafb210dea5977a7292ae2467",
+              "urls": [
+                "https://files.pythonhosted.org/packages/bc/4b/fdcd86866d7f528bd01d27c9fba0c9880b9fbac488617071ed8b8b8c74f9/av-12.3.0-cp38-cp38-macosx_11_0_arm64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_38_av_cp38_cp38_manylinux_2_17_aarch64_ebbfe391": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp38_linux_aarch64",
+                "cp38_linux_arm",
+                "cp38_linux_ppc",
+                "cp38_linux_s390x",
+                "cp38_linux_x86_64",
+                "cp38_osx_aarch64",
+                "cp38_osx_x86_64",
+                "cp38_windows_x86_64"
+              ],
+              "filename": "av-12.3.0-cp38-cp38-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_8_host//:python",
+              "repo": "ncore_pip_deps_38",
+              "requirement": "av==12.3.0",
+              "sha256": "ebbfe391ee4d4d4dd1f8ec3969ced65362a811d3edb210933ce46c946f6e9263",
+              "urls": [
+                "https://files.pythonhosted.org/packages/d0/9a/8c9f718ab00c42fc7de27c70e8954535f6ce1166a38a6654d366b092acea/av-12.3.0-cp38-cp38-manylinux_2_17_aarch64.manylinux2014_aarch64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_38_av_cp38_cp38_manylinux_2_17_x86_64_f1a6512a": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp38_linux_aarch64",
+                "cp38_linux_arm",
+                "cp38_linux_ppc",
+                "cp38_linux_s390x",
+                "cp38_linux_x86_64",
+                "cp38_osx_aarch64",
+                "cp38_osx_x86_64",
+                "cp38_windows_x86_64"
+              ],
+              "filename": "av-12.3.0-cp38-cp38-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_8_host//:python",
+              "repo": "ncore_pip_deps_38",
+              "requirement": "av==12.3.0",
+              "sha256": "f1a6512a12ace56d17ffb8a4909db724e2b6cc968ab8370ae75e7743387e86d1",
+              "urls": [
+                "https://files.pythonhosted.org/packages/b1/32/186d20f016c549e095c5cb2fb2ac5dbc7c89d4dc699b84b592f65cc1004b/av-12.3.0-cp38-cp38-manylinux_2_17_x86_64.manylinux2014_x86_64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_38_av_cp38_cp38_win_amd64_7faadac7": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp38_linux_aarch64",
+                "cp38_linux_arm",
+                "cp38_linux_ppc",
+                "cp38_linux_s390x",
+                "cp38_linux_x86_64",
+                "cp38_osx_aarch64",
+                "cp38_osx_x86_64",
+                "cp38_windows_x86_64"
+              ],
+              "filename": "av-12.3.0-cp38-cp38-win_amd64.whl",
+              "python_interpreter_target": "@@rules_python++python+python_3_8_host//:python",
+              "repo": "ncore_pip_deps_38",
+              "requirement": "av==12.3.0",
+              "sha256": "7faadac791efee412f17309a3471d3a64f84a1761c3dfb360b8eda26dfc60f70",
+              "urls": [
+                "https://files.pythonhosted.org/packages/11/2d/eca0b61697352aaf14a68e9eb80dcc0eaca43744c24ccc5196b88c83bb5f/av-12.3.0-cp38-cp38-win_amd64.whl"
+              ]
+            }
+          },
+          "ncore_pip_deps_38_av_sdist_04b18925": {
+            "repoRuleId": "@@rules_python+//python/private/pypi:whl_library.bzl%whl_library",
+            "attributes": {
+              "dep_template": "@ncore_pip_deps//{name}:{target}",
+              "experimental_target_platforms": [
+                "cp38_linux_aarch64",
+                "cp38_linux_arm",
+                "cp38_linux_ppc",
+                "cp38_linux_s390x",
+                "cp38_linux_x86_64",
+                "cp38_osx_aarch64",
+                "cp38_osx_x86_64",
+                "cp38_windows_x86_64"
+              ],
+              "extra_pip_args": [
+                "--index-url",
+                "https://pypi.org/simple",
+                "--find-links",
+                "https://download.pytorch.org/whl/torch_stable.html"
+              ],
+              "filename": "av-12.3.0.tar.gz",
+              "python_interpreter_target": "@@rules_python++python+python_3_8_host//:python",
+              "repo": "ncore_pip_deps_38",
+              "requirement": "av==12.3.0",
+              "sha256": "04b1892562aff3277efc79f32bd8f1d0cbb64ed011241cb3e96f9ad471816c22",
+              "urls": [
+                "https://files.pythonhosted.org/packages/00/f8/5adeeae0c42a7130933d168b8d84a21c98a32cb9fcf9222e2541ed0d9c7b/av-12.3.0.tar.gz"
               ]
             }
           },
@@ -28349,6 +29165,7 @@
                 "asttokens": "{\"ncore_pip_deps_311_asttokens_py3_none_any_15a3ebc0\":[{\"filename\":\"asttokens-3.0.1-py3-none-any.whl\",\"version\":\"3.11\"}],\"ncore_pip_deps_311_asttokens_sdist_71a4ee5d\":[{\"filename\":\"asttokens-3.0.1.tar.gz\",\"version\":\"3.11\"}]}",
                 "astunparse": "{\"ncore_pip_deps_311_astunparse_py2_none_any_c2652417\":[{\"filename\":\"astunparse-1.6.3-py2.py3-none-any.whl\",\"version\":\"3.11\"}],\"ncore_pip_deps_311_astunparse_sdist_5ad93a84\":[{\"filename\":\"astunparse-1.6.3.tar.gz\",\"version\":\"3.11\"}]}",
                 "attrs": "{\"ncore_pip_deps_311_attrs_py3_none_any_c75a69e2\":[{\"filename\":\"attrs-25.1.0-py3-none-any.whl\",\"version\":\"3.11\"}],\"ncore_pip_deps_311_attrs_sdist_1c97078a\":[{\"filename\":\"attrs-25.1.0.tar.gz\",\"version\":\"3.11\"}]}",
+                "av": "{\"ncore_pip_deps_311_av_cp311_abi3_macosx_11_0_x86_64_976135ca\":[{\"filename\":\"av-18.1.1-cp311-abi3-macosx_11_0_x86_64.whl\",\"version\":\"3.11\"}],\"ncore_pip_deps_311_av_cp311_abi3_macosx_14_0_arm64_bf001d23\":[{\"filename\":\"av-18.1.1-cp311-abi3-macosx_14_0_arm64.whl\",\"version\":\"3.11\"}],\"ncore_pip_deps_311_av_cp311_abi3_manylinux_2_28_aarch64_86564224\":[{\"filename\":\"av-18.1.1-cp311-abi3-manylinux_2_28_aarch64.whl\",\"version\":\"3.11\"}],\"ncore_pip_deps_311_av_cp311_abi3_manylinux_2_28_x86_64_99c8f12a\":[{\"filename\":\"av-18.1.1-cp311-abi3-manylinux_2_28_x86_64.whl\",\"version\":\"3.11\"}],\"ncore_pip_deps_311_av_cp311_abi3_manylinux_2_31_armv7l_22c93e65\":[{\"filename\":\"av-18.1.1-cp311-abi3-manylinux_2_31_armv7l.whl\",\"version\":\"3.11\"}],\"ncore_pip_deps_311_av_cp311_abi3_musllinux_1_2_aarch64_113566c5\":[{\"filename\":\"av-18.1.1-cp311-abi3-musllinux_1_2_aarch64.whl\",\"version\":\"3.11\"}],\"ncore_pip_deps_311_av_cp311_abi3_musllinux_1_2_x86_64_e3bddd6b\":[{\"filename\":\"av-18.1.1-cp311-abi3-musllinux_1_2_x86_64.whl\",\"version\":\"3.11\"}],\"ncore_pip_deps_311_av_cp311_abi3_win_amd64_2f93f859\":[{\"filename\":\"av-18.1.1-cp311-abi3-win_amd64.whl\",\"version\":\"3.11\"}],\"ncore_pip_deps_311_av_sdist_2e364c39\":[{\"filename\":\"av-18.1.1.tar.gz\",\"version\":\"3.11\"}],\"ncore_pip_deps_312_av_cp312_abi3_macosx_11_0_x86_64_e4fb20a7\":[{\"filename\":\"av-19.1.0-cp312-abi3-macosx_11_0_x86_64.whl\",\"version\":\"3.12\"}],\"ncore_pip_deps_312_av_cp312_abi3_macosx_14_0_arm64_13cc5410\":[{\"filename\":\"av-19.1.0-cp312-abi3-macosx_14_0_arm64.whl\",\"version\":\"3.12\"}],\"ncore_pip_deps_312_av_cp312_abi3_manylinux_2_28_aarch64_b12898d1\":[{\"filename\":\"av-19.1.0-cp312-abi3-manylinux_2_28_aarch64.whl\",\"version\":\"3.12\"}],\"ncore_pip_deps_312_av_cp312_abi3_manylinux_2_28_x86_64_11b038fd\":[{\"filename\":\"av-19.1.0-cp312-abi3-manylinux_2_28_x86_64.whl\",\"version\":\"3.12\"}],\"ncore_pip_deps_312_av_cp312_abi3_manylinux_2_31_armv7l_dbd2f029\":[{\"filename\":\"av-19.1.0-cp312-abi3-manylinux_2_31_armv7l.whl\",\"version\":\"3.12\"}],\"ncore_pip_deps_312_av_cp312_abi3_musllinux_1_2_aarch64_488f6867\":[{\"filename\":\"av-19.1.0-cp312-abi3-musllinux_1_2_aarch64.whl\",\"version\":\"3.12\"}],\"ncore_pip_deps_312_av_cp312_abi3_musllinux_1_2_x86_64_d3015d48\":[{\"filename\":\"av-19.1.0-cp312-abi3-musllinux_1_2_x86_64.whl\",\"version\":\"3.12\"}],\"ncore_pip_deps_312_av_cp312_abi3_win_amd64_08f65c24\":[{\"filename\":\"av-19.1.0-cp312-abi3-win_amd64.whl\",\"version\":\"3.12\"}],\"ncore_pip_deps_312_av_sdist_ad3b5d28\":[{\"filename\":\"av-19.1.0.tar.gz\",\"version\":\"3.12\"}],\"ncore_pip_deps_313_av_cp312_abi3_macosx_11_0_x86_64_e4fb20a7\":[{\"filename\":\"av-19.1.0-cp312-abi3-macosx_11_0_x86_64.whl\",\"version\":\"3.13\"}],\"ncore_pip_deps_313_av_cp312_abi3_macosx_14_0_arm64_13cc5410\":[{\"filename\":\"av-19.1.0-cp312-abi3-macosx_14_0_arm64.whl\",\"version\":\"3.13\"}],\"ncore_pip_deps_313_av_cp312_abi3_manylinux_2_28_aarch64_b12898d1\":[{\"filename\":\"av-19.1.0-cp312-abi3-manylinux_2_28_aarch64.whl\",\"version\":\"3.13\"}],\"ncore_pip_deps_313_av_cp312_abi3_manylinux_2_28_x86_64_11b038fd\":[{\"filename\":\"av-19.1.0-cp312-abi3-manylinux_2_28_x86_64.whl\",\"version\":\"3.13\"}],\"ncore_pip_deps_313_av_cp312_abi3_manylinux_2_31_armv7l_dbd2f029\":[{\"filename\":\"av-19.1.0-cp312-abi3-manylinux_2_31_armv7l.whl\",\"version\":\"3.13\"}],\"ncore_pip_deps_313_av_cp312_abi3_musllinux_1_2_aarch64_488f6867\":[{\"filename\":\"av-19.1.0-cp312-abi3-musllinux_1_2_aarch64.whl\",\"version\":\"3.13\"}],\"ncore_pip_deps_313_av_cp312_abi3_musllinux_1_2_x86_64_d3015d48\":[{\"filename\":\"av-19.1.0-cp312-abi3-musllinux_1_2_x86_64.whl\",\"version\":\"3.13\"}],\"ncore_pip_deps_313_av_cp312_abi3_win_amd64_08f65c24\":[{\"filename\":\"av-19.1.0-cp312-abi3-win_amd64.whl\",\"version\":\"3.13\"}],\"ncore_pip_deps_313_av_sdist_ad3b5d28\":[{\"filename\":\"av-19.1.0.tar.gz\",\"version\":\"3.13\"}],\"ncore_pip_deps_38_av_cp38_cp38_macosx_10_13_x86_64_d04d908f\":[{\"filename\":\"av-12.3.0-cp38-cp38-macosx_10_13_x86_64.whl\",\"version\":\"3.8\"}],\"ncore_pip_deps_38_av_cp38_cp38_macosx_11_0_arm64_8f380ee8\":[{\"filename\":\"av-12.3.0-cp38-cp38-macosx_11_0_arm64.whl\",\"version\":\"3.8\"}],\"ncore_pip_deps_38_av_cp38_cp38_manylinux_2_17_aarch64_ebbfe391\":[{\"filename\":\"av-12.3.0-cp38-cp38-manylinux_2_17_aarch64.manylinux2014_aarch64.whl\",\"version\":\"3.8\"}],\"ncore_pip_deps_38_av_cp38_cp38_manylinux_2_17_x86_64_f1a6512a\":[{\"filename\":\"av-12.3.0-cp38-cp38-manylinux_2_17_x86_64.manylinux2014_x86_64.whl\",\"version\":\"3.8\"}],\"ncore_pip_deps_38_av_cp38_cp38_win_amd64_7faadac7\":[{\"filename\":\"av-12.3.0-cp38-cp38-win_amd64.whl\",\"version\":\"3.8\"}],\"ncore_pip_deps_38_av_sdist_04b18925\":[{\"filename\":\"av-12.3.0.tar.gz\",\"version\":\"3.8\"}]}",
                 "babel": "{\"ncore_pip_deps_311_babel_py3_none_any_4d0b5309\":[{\"filename\":\"babel-2.17.0-py3-none-any.whl\",\"version\":\"3.11\"}],\"ncore_pip_deps_311_babel_sdist_0c54cffb\":[{\"filename\":\"babel-2.17.0.tar.gz\",\"version\":\"3.11\"}]}",
                 "beautifulsoup4": "{\"ncore_pip_deps_311_beautifulsoup4_py3_none_any_99045d7d\":[{\"filename\":\"beautifulsoup4-4.13.3-py3-none-any.whl\",\"version\":\"3.11\"}],\"ncore_pip_deps_311_beautifulsoup4_sdist_1bd32405\":[{\"filename\":\"beautifulsoup4-4.13.3.tar.gz\",\"version\":\"3.11\"}]}",
                 "bleach": "{\"ncore_pip_deps_311_bleach_py3_none_any_117d9c60\":[{\"filename\":\"bleach-6.2.0-py3-none-any.whl\",\"version\":\"3.11\"}],\"ncore_pip_deps_311_bleach_sdist_123e8941\":[{\"filename\":\"bleach-6.2.0.tar.gz\",\"version\":\"3.11\"}]}",
@@ -28540,6 +29357,7 @@
                 "asttokens",
                 "astunparse",
                 "attrs",
+                "av",
                 "babel",
                 "beautifulsoup4",
                 "bleach",

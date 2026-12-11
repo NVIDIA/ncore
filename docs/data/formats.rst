@@ -49,6 +49,8 @@ types:
 * :class:`~ncore.data.v4.MasksComponent` - Static masks associated with sensors
 * :class:`~ncore.data.v4.ImageCameraSensorComponent` - Camera frame data including
   images
+* :class:`~ncore.data.v4.VideoCameraSensorComponent` - Camera frame data of
+  video cameras (the recorded H.264 / HEVC / AV1 bitstream)
 * :class:`~ncore.data.v4.LidarSensorComponent` - Lidar frame data including
   point clouds
 * :class:`~ncore.data.v4.RadarSensorComponent` - Radar frame data including
@@ -224,6 +226,31 @@ Sensor components (cameras, lidars, radars) share a common frame-based structure
    cameras/{camera_id}/frames/{frame_name}/
    ├── image () |Sx  (encoded image, attrs: format: str)
    └── generic_data/...
+
+*Video Camera Sensor Frames* (see :ref:`video_cameras`): frames as above without images; the video is stored GOP-wise,
+its index in the attributes of the ``video`` group (part of the consolidated metadata: opening a camera reads no
+arrays). Index integers are int64, as frame index -1 marks decode-only packets. Video cameras require NCore 20.2.
+
+.. code-block:: text
+
+   video_cameras/{camera_id}/
+   ├── frames/...  (timestamps / generic data, as for image cameras)
+   └── video/
+       ├── {attrs}
+       │   ├── encoding: {codec: "h264" | "hevc" | "av1", width, height, chroma_format, bit_depth,
+       │   │              color: {matrix: "bt709" | "bt601" | "unspecified", range: "limited" | "full" | "unspecified"}}
+       │   ├── video_data_digest: str  (SHA-256 hex digest, 64 characters, of the video data, see below)
+       │   ├── codec_config: str  (base64: parameter sets / sequence header)
+       │   ├── gop_decode_start: [G] int64  (per GOP: the first GOP of the clips decoding it)
+       │   └── packets: [P, 5] int64  (per packet in decode order: GOP, byte offset in the GOP, byte size,
+       │                               frame index (-1: decode-only), display rank)
+       └── gops/{gop} () |Sx  (the packets of the GOP, concatenated in decode order)
+
+``video_data_digest`` is the SHA-256 digest of the video data, hashed while writing: it covers the encoding (canonical
+JSON), the codec configuration and each stored packet in decode order with its GOP structure (data, display rank,
+frame timestamps or decode-only), and leaves out the per-frame generic data and meta-data (they don't change the
+decoded images). Stores of the same video data (e.g., written twice) have the same digest; any change of it gives a new
+digest.
 
 *Lidar Sensor Frames*:
 

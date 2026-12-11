@@ -429,7 +429,7 @@ class TestSequenceLoaderV4MotionCompensation(_AsyncReadsTestCase):
         loader = self.loaders[MotionCompensator.Parameters.Method.EXACT]
         lidar_reader = cast(Any, loader._lidars_readers[loader.lidar_ids[0]])  # noqa: SLF001
         radar_reader = cast(Any, loader._radars_readers[loader.radar_ids[0]])  # noqa: SLF001
-        camera_reader = cast(Any, loader._cameras_readers[loader.image_camera_ids[0]])  # noqa: SLF001
+        camera_reader = cast(Any, loader._image_cameras_readers[loader.image_camera_ids[0]])  # noqa: SLF001
         for construct in (
             lambda: cast(Any, SequenceLoaderV4.LidarSensor)(lidar_reader, loader.pose_graph),
             lambda: cast(Any, SequenceLoaderV4.RadarSensor)(radar_reader, loader.pose_graph),

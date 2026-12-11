@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import pathlib
 import unittest
 import warnings
 
@@ -22,11 +23,13 @@ import numpy as np
 import torch
 
 from numpy.polynomial.polynomial import Polynomial
+from upath import UPath
 
 from ncore.impl.data.util import (
     DecodedValueCache,
     closest_index_sorted,
     compute_max_angle_with_monotonicity,
+    local_file_path,
     relative_angle,
 )
 
@@ -535,3 +538,14 @@ class TestDecodedValueCache(unittest.TestCase):
         self.assertEqual(len(cache), 0)
         cache({"name": "a"})
         self.assertEqual(len(calls), 2)
+
+
+class TestLocalFilePath(unittest.TestCase):
+    def test_local_paths(self) -> None:
+        for path in ("/data/camera.mp4", pathlib.Path("/data/camera.mp4"), UPath("/data/camera.mp4")):
+            self.assertEqual(local_file_path(path), "/data/camera.mp4")
+        self.assertEqual(local_file_path(UPath("file:///data/camera.mp4")), "/data/camera.mp4")
+
+    def test_remote_paths_are_rejected(self) -> None:
+        with self.assertRaisesRegex(ValueError, "is not a local file"):
+            local_file_path(UPath("s3://bucket/camera.mp4"))

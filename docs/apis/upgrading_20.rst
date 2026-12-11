@@ -21,8 +21,8 @@ check the sections below for the APIs you use. Common changes:
 * invalid input raises ``ValueError`` instead of ``AssertionError``;
 * the storage APIs below the components are new (:mod:`ncore.data.stores`).
 
-NCore 20.2: camera images
--------------------------
+NCore 20.2: camera images and video cameras
+-------------------------------------------
 
 Camera images are read via :mod:`ncore.data.camera_codecs` (see :ref:`reading_camera_images`). The previous image
 APIs keep working as in 20.1, but are deprecated (removal in the next major version) and warn with
@@ -68,17 +68,17 @@ previous names are deprecated aliases (removal in the next major version) and wa
 
    * - Deprecated
      - Replacement
-   * - ``SequenceLoaderProtocol.camera_ids`` (also ``SequenceLoaderV4``)
+   * - ``SequenceLoaderProtocol.image_camera_ids`` (also ``SequenceLoaderV4``)
      - ``image_camera_ids``
-   * - ``get_camera_sensor(...)`` (synchronous / asynchronous protocols, ``SequenceLoaderV4``)
+   * - ``get_image_camera_sensor(...)`` (synchronous / asynchronous protocols, ``SequenceLoaderV4``)
      - ``get_image_camera_sensor(...)``
-   * - ``CameraSensorProtocol`` / ``AsyncCameraSensorProtocol``
+   * - ``ImageCameraSensorProtocol`` / ``AsyncImageCameraSensorProtocol``
      - ``ImageCameraSensorProtocol`` / ``AsyncImageCameraSensorProtocol``
-   * - ``ncore.data.v4.CameraSensorComponent``
+   * - ``ncore.data.v4.ImageCameraSensorComponent``
      - ``ImageCameraSensorComponent``
-   * - ``SequenceLoaderV4.CameraSensor`` (flagged by type checkers only, no runtime warning)
+   * - ``SequenceLoaderV4.ImageCameraSensor`` (flagged by type checkers only, no runtime warning)
      - ``SequenceLoaderV4.ImageCameraSensor``
-   * - ``SequenceLoaderV4.CameraSensor.camera_reader``
+   * - ``SequenceLoaderV4.ImageCameraSensor.image_camera_reader``
      - ``image_camera_reader``
 
 The renamed classes are the same objects (``isinstance`` checks and subclasses keep working). Loaders implementing
@@ -101,6 +101,18 @@ Breaking changes:
 * Images stored in formats outside ``ImageEncoding.Codec`` don't decode via the new reads (the deprecated reads keep
   decoding them). Camera writers reject such formats and store aliases normalized (e.g., ``"jpg"`` as ``"jpeg"``).
 * The wheel requires ``typing_extensions>=4.7``.
+
+Video cameras (new in 20.2) store the video bitstream of their recording (H.264 / HEVC / AV1, without re-encoding, see
+:ref:`video_cameras`; reading them needs NCore 20.2, 19.x / 20.1 skip them):
+:class:`~ncore.data.v4.VideoCameraSensorComponent`, read via ``video_camera_ids`` / ``get_video_camera_sensor``
+(:class:`~ncore.data.VideoCameraSensorProtocol`). ``image_camera_ids`` / ``get_image_camera_sensor`` return image
+cameras only; ``any_camera_ids`` / ``get_any_camera_sensor`` return cameras of either kind
+(:class:`~ncore.data.AnyCameraSensorProtocol`, the new base of ``ImageCameraSensorProtocol`` holding the decoded reads,
+masks and ``set_decoders``; ``kind`` tells the kinds apart). Implementations of ``SequenceLoaderProtocol`` add
+``video_camera_ids`` and ``get_video_camera_sensor`` (``any_camera_ids`` / ``get_any_camera_sensor`` have defaults built
+on them); camera sensor implementations of ``ImageCameraSensorProtocol`` inherit ``kind``. ``SequenceLoaderV4`` opens
+both camera kinds (``camera_kinds`` selects them). The video decoders are installed with the ``nvdec`` (GPU) and
+``pyav`` (CPU) extras (see :ref:`installation`).
 
 Pillow is imported on use only (by the built-in image decoder and the APIs returning PIL images), no longer by
 ``import ncore.data``; it becomes an optional dependency in the next major version.
@@ -142,8 +154,8 @@ Import public names from the public packages instead of ``ncore.impl``:
   ``BaseRayBundleSensorComponentReader`` / ``BaseRayBundleSensorComponentWriter``, ``SequenceMeta``,
   ``ComponentGroupAssignments`` and ``IndexTailRetention``.
 * ``ncore.impl.data.v4.compat`` no longer re-exports the compatibility protocols (``SequenceLoaderProtocol``,
-  ``CameraSensorProtocol``, ...): import them from :mod:`ncore.data`.
-* ``ncore.data.EncodedImageHandle`` is ``CameraSensorProtocol.EncodedImageDataHandleProtocol`` (same ``get_data()``
+  ``ImageCameraSensorProtocol``, ...): import them from :mod:`ncore.data`.
+* ``ncore.data.EncodedImageHandle`` is ``ImageCameraSensorProtocol.EncodedImageDataHandleProtocol`` (same ``get_data()``
   method, now runtime-checkable).
 
 Component readers
@@ -209,7 +221,7 @@ Compatibility API (``SequenceLoaderV4``)
   ``MotionCompensator(pose_graph)``, exposed by the new ``motion_compensator`` property. ``set_pose_graph`` replaces
   the compensator by one of the new pose graph with the same parameters, so point clouds of a sensor with a replaced
   pose graph are motion-compensated with that pose graph (19.x kept compensating with the original pose graph).
-* ``get_camera_sensor`` / ``get_lidar_sensor`` / ``get_radar_sensor`` raise ``KeyError`` for unknown sensor ids
+* ``get_image_camera_sensor`` / ``get_lidar_sensor`` / ``get_radar_sensor`` raise ``KeyError`` for unknown sensor ids
   (19.x raised ``ValueError``), like the other getters.
 * ``RayBundleSensorPointCloudsSourceAdapter(sensor, *, return_index=..., promote_generic_data=...)`` and its
   asynchronous twin take their optional arguments by keyword.

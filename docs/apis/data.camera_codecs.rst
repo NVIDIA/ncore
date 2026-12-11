@@ -74,8 +74,9 @@ Custom decoders decode e.g. on the GPU (see `Writing a Custom Decoder`_).
 Choosing Decoders
 -----------------
 
-:class:`CameraDecoders` is a dict holding at most one decoder per camera kind (``"image"``). Decoded reads take it as
-``decoders=``; sensors take it as default for their reads:
+:class:`CameraDecoders` is a dict holding at most one decoder per camera kind (``"image"``, and ``"video"`` for
+`Video Cameras`_; a camera uses the decoder of its kind, so one dict serves cameras of both kinds). Decoded reads take
+it as ``decoders=``; sensors take it as default for their reads:
 
 .. code-block:: python
 
@@ -170,6 +171,228 @@ the GPU, everything else with Pillow:
            return torchvision.io.decode_jpeg(data, device="cuda").permute(1, 2, 0)
 
    camera = loader.get_image_camera_sensor("camera_front", decoders={"image": GpuJpegDecoder()})
+
+.. _video_cameras:
+
+Video Cameras
+-------------
+
+Video cameras store the video bitstream of their recording as is: H.264 / HEVC as Annex B, AV1 as OBUs, without
+re-encoding (layout in :ref:`data_formats`). Their decoded reads are the ones of image cameras and return RGB images
+``[H, W, 3]`` uint8; their encoded reads return :class:`EncodedVideoClip` s.
+
+Reading
+~~~~~~~
+
+Loaders list video cameras as ``video_camera_ids`` and return them with ``get_video_camera_sensor``;
+``any_camera_ids`` / ``get_any_camera_sensor`` return cameras of both kinds. ``camera.kind`` (a :class:`CameraKind`,
+``"image"`` or ``"video"``) tells them apart, also for mocks (prefer it to ``isinstance`` checks of protocols).
+``SequenceLoaderV4(..., camera_kinds=...)`` selects the kinds of cameras to open (default: both), e.g. one kind of a
+camera stored both ways.
+
+.. code-block:: python
+
+   camera = loader.get_video_camera_sensor("camera_front")
+   images = camera.get_images([0, 1, 2], decoders={"video": PyNvVideoCodecDecoder(device_output=True)})
+   camera.get_encoded_video_clips([0, 1, 2])  # the clips decoding the frames
+   camera.undecodable_reason()  # None, or why reads would raise LookupError (e.g., no video decoder)
+
+Writing
+~~~~~~~
+
+``VideoCameraSensorComponent.Writer.store_video`` stores the video's encoding, codec configuration and packets, each
+packet as a ``Writer.Frame``: a :class:`VideoPacket` with the timestamps and generic data of its camera frame.
+:meth:`DemuxedVideo.create` demuxes container files (e.g., MP4) to the encoding, codec configuration and packets with
+display ranks (``nvdec`` extra, no GPU needed). Writers with a demuxer of their own split the codec configuration off
+the first packet with :meth:`VideoEncoding.split_codec_config`.
+
+Video cameras store 4:2:0 video of 8, 10 or 12 bits, of one format: the :class:`VideoEncoding` must be the one its
+codec configuration states (:meth:`VideoEncoding.parse`: resolution, chroma format, bit depth and colour of the SPS /
+sequence header), and ``store_video`` rejects streams whose in-band parameter sets / sequence headers change the
+format mid-stream (repeated identical ones are fine).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 22 25 25
+
+   * - Stream property
+     - Stored
+     - NVDEC (``PyNvVideoCodecDecoder``)
+     - PyAV (``PyAVDecoder``)
+   * - Codecs H.264, HEVC, AV1
+     - yes
+     - if the GPU's NVDEC decodes the codec at the bit depth and resolution (e.g., Ampere GPUs: H.264 8-bit only;
+       HEVC 8 / 10 / 12-bit; AV1 8 / 10-bit)
+     - yes (FFmpeg's decoders, AV1: libdav1d)
+   * - 4:2:0, 8 / 10 / 12 bits
+     - yes
+     - yes (above 8 bits as P016, converted to 8-bit RGB)
+     - yes
+   * - Monochrome, 4:2:2, 4:4:4, other bit depths
+     - no (``ValueError``)
+     - no
+     - no
+   * - Odd width or height (AV1 can state them)
+     - no (``ValueError``: 4:2:0 chroma covers 2x2 luma samples)
+     - no
+     - no
+   * - Open / closed GOPs, B-frames (also B-pyramids)
+     - yes
+     - yes
+     - yes
+   * - Decode-only packets (e.g., outside of the sequence time range)
+     - yes, where needed to decode frames
+     - yes (decoded, not returned)
+     - yes
+   * - AV1 film grain
+     - yes
+     - yes, applied as signalled (bit-exact to libdav1d's default)
+     - yes
+   * - AV1 hidden (forward) key frames
+     - yes (one GOP: containers mark only the first packet as a key frame)
+     - no: they may crash NVDEC (tested up to PyNvVideoCodec 3.0.0)
+     - yes
+   * - Scalable AV1 (spatial layers)
+     - yes
+     - no: NVDEC returns the base layer, reads raise ``RuntimeError``
+     - not tested
+   * - Format changes mid-stream (resolution, chroma format, bit depth)
+     - no (``ValueError``: split the recording)
+     - no
+     - no
+
+GOPs and Clips
+~~~~~~~~~~~~~~
+
+A *packet* holds one compressed frame; a *GOP* starts at a keyframe and holds the packets following it in decode
+order up to the next keyframe. Decode order differs from display order with B-frames, and GOPs with *leading* frames
+(displayed before their keyframe, "open GOPs") also depend on the previous GOP.
+
+An :class:`EncodedVideoClip` is a run of whole GOPs decodable on its own: the GOPs of the requested frames, preceded
+by the previous GOP of open GOPs. Each packet carries:
+
+- its camera frame index, or -1 for *decode-only* packets (needed to decode other frames, e.g., outside of the
+  sequence time range);
+- its *display rank*: its unique position in display order, also of decode-only packets.
+
+Video Decoders
+~~~~~~~~~~~~~~
+
+A :class:`VideoDecoder` states the encodings it decodes (``supports``) and decodes the wanted frames of a clip
+(``decode_clip``); decoders may also name why they don't decode an encoding (the optional ``unsupported_reason``,
+used in the LookupError of reads) to new RGB arrays ``[H, W, 3]`` uint8, in the order of ``clip.wanted_frame_indices``.
+
+Decoders identify the image decoded from each packet by its display rank, never by its frame index: decoders
+reordering to display order assign the timestamps they were given in increasing order, which frame indices (-1) aren't.
+Images of decode-only packets are decoded, but not returned. Decoders may stop once the wanted images are out (the
+built-in ones do).
+
+Without a configured video decoder, reads use :class:`PyNvVideoCodecDecoder` if it is installed. Without a decoder (or
+with one not decoding the camera's video), reads raise LookupError naming why (``undecodable_reason`` tells up front).
+
+The Built-in Decoders
+~~~~~~~~~~~~~~~~~~~~~
+
+NCore has two video decoders:
+
+- :class:`PyNvVideoCodecDecoder` decodes on the GPU with NVDEC (``pip install nvidia-ncore[nvdec]``, CUDA required):
+  the default video decoder, the fast choice on GPU machines;
+- :class:`PyAVDecoder` decodes on the CPU with PyAV, i.e., FFmpeg (``pip install nvidia-ncore[pyav]``): for machines
+  without NVDEC, videos NVDEC doesn't decode (see the table above), and processes forked after the parent used CUDA
+  (e.g., data loader workers with the ``fork`` start method). Configure it explicitly:
+
+.. code-block:: python
+
+   camera = loader.get_video_camera_sensor("camera_front", decoders={"video": PyAVDecoder()})
+
+:class:`PyNvVideoCodecDecoder` decodes on the current CUDA device (``gpu=`` for a fixed one) to RGB images in CPU
+memory (``device_output=True``: GPU memory). Threads sharing it decode concurrently, in up to ``max_sessions`` NVDEC
+sessions (default 8) per GPU and stream format. Processes forked after their parent used CUDA can't decode on the GPU:
+use the ``spawn`` / ``forkserver`` start methods, or :class:`PyAVDecoder` there.
+
+:class:`PyAVDecoder` decodes the clip's packets directly (no demuxer) to RGB images in CPU memory, a decoder context
+per clip (threads decode concurrently).
+
+Both stop decoding once the wanted images are out, convert the wanted images only (with their ``conversion``, see
+`Colour`_) and pickle (e.g., to spawned data loader workers).
+
+PyAV and FFmpeg licences
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+NCore doesn't ship PyAV or FFmpeg: the ``pyav`` extra installs PyAV from PyPI. The PyAV wheels on PyPI bundle FFmpeg
+built with GPL components (x264, x265): treat them as GPL-2.0-or-later. Deployments that can't use GPL software build
+PyAV against an LGPL FFmpeg (configured with ``--disable-gpl --disable-nonfree``, e.g., conda-forge's ``lgpl``
+variant), as a local build (e.g., version ``19.1.0+lgpl1``). The extra requires ``av>=12`` only, so such builds satisfy
+it; decoding needs FFmpeg's H.264 / HEVC decoders and libdav1d (AV1), none of which are GPL.
+
+Colour
+~~~~~~
+
+Video cameras store the colour description their stream states (:class:`VideoEncoding.Color`: matrix and sample
+range). :class:`YuvToRgb` (the ``conversion`` of the built-in decoders) converts:
+
+- with the stated matrix / range, unstated ones as BT.709 / limited range, or with the matrix / range / rounding given;
+- in fixed point (identical on CPUs and GPUs);
+- from NV12 (8-bit) or P016 (10 / 12-bit, samples in the high bits) to 8-bit RGB.
+
+Frame Cache
+~~~~~~~~~~~
+
+Reads decode each GOP of their frames once, and cache decoded images per camera and decoder in a
+:class:`VideoFrameCache`, configured by :class:`VideoFrameCache.Parameters`:
+
+- ``gops``: the capacity in GOPs (default 2, 0: no caching; about ``gops * gop_length * W * H * 3`` bytes per camera
+  and decoder);
+- ``mode``: which reads cache. :attr:`~VideoFrameCache.Parameters.Mode.AUTO` (the default): reads continuing the
+  previous read of their thread (the next frame, or a later frame of the same GOP) are *sequential*: they also decode
+  the rest of their GOP and cache, so that sequential readers decode each frame once. Other reads (backwards, jumps,
+  the first read of a thread) are *random*: they decode the requested frames only, without caching.
+  :attr:`~VideoFrameCache.Parameters.Mode.ALWAYS` also caches the images random reads decode.
+
+``SequenceLoaderV4(..., video_cache_parameters=...)`` applies parameters to all its video cameras, and
+``VideoCameraSensorComponent.Reader.set_video_cache_parameters(...)`` changes them on a reader (dropping the images
+cached so far).
+
+Consumers opening readers anew for each read keep the cache across reads by assigning one cache to the readers of a
+video (``VideoFrameCache(parameters)``, ``set_video_frame_cache``): the readers then share its cached images and
+decodes in flight. A cache is bound to the first video it is assigned to by its ``video_data_digest`` (see
+:ref:`data_formats`): readers of stores of the same video data (also other stores of it) share it, and assigning it to
+a reader of another video raises ValueError:
+
+.. code-block:: python
+
+   caches = {}  # by the consumer's sequence and camera ids
+
+   loader = SequenceLoaderV4(SequenceComponentGroupsReader(paths))  # opened anew for each read
+   reader = loader.get_video_camera_sensor(camera_id).video_camera_reader
+   reader.set_video_frame_cache(caches.setdefault((sequence_id, camera_id), VideoFrameCache()))
+
+Reads decode concurrently (also of the same GOP); reads of frames being decoded for the cache wait for that decode.
+Custom decoders get the same clips as the built-in ones. Reuse decoder instances across reads. Reads share the cached
+images: their ``to_numpy()`` arrays are read-only, and DLPack consumers (e.g., ``torch.from_dlpack(image)``) get a
+private copy, made once per :class:`DecodedImage`.
+
+Performance
+~~~~~~~~~~~
+
+Video is efficient for sequential and windowed reads: several times faster than JPEG images of a similar size, with
+far fewer bytes read. A random single-frame read decodes from the start of the frame's GOP (open GOPs: from the
+previous GOP) up to the frame, so its cost grows with the GOP length and with open GOPs.
+
+When re-encoding for random-access training:
+
+- closed GOPs of about 0.5 s (e.g., 15 frames at 30 fps) keep random reads close to JPEG images of about the same
+  size (e.g., encoded with x265 at the source's quality);
+- hardware encoders (NVENC) encode faster, at a lower quality for the same size;
+- shorter GOPs cost size for small gains.
+
+On remote storage, a random frame of an image camera is one request of about the image's size; of a video camera, its
+GOP from the start (open GOPs: also the previous GOP). Random-access loaders on remote storage therefore:
+
+- read concurrently (threads, or the asynchronous API); the built-in decoders decode concurrently;
+- fetch exact byte ranges: ``itar_remote_range_reads=True`` of :meth:`~ncore.data.v4.SequenceLoaderV4.open`
+  (synchronous reads; the asynchronous API always does, also for video cameras: their GOPs are fetched asynchronously
+  and decoded on worker threads, see :ref:`async_reads`).
 
 API Reference
 -------------

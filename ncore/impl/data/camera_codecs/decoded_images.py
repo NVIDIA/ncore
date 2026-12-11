@@ -33,7 +33,8 @@ if TYPE_CHECKING:
 class DecodedImage:
     """A decoded camera image: the array [H, W, C] returned by its decoder, in the decoder's device memory.
 
-    Decoded images are DLPack arrays: consume them without copies, e.g., via ``torch.from_dlpack(image)``.
+    Decoded images are DLPack arrays: consume them, e.g., via ``torch.from_dlpack(image)``, without copies (images
+    shared with other reads, i.e., of video cameras, export a private copy, made once per image).
     """
 
     #: The DLPack device type of the CPU
@@ -43,8 +44,21 @@ class DecodedImage:
 
     def __init__(self, array: DLPackArray) -> None:
         self._array = array
-        # A writable copy of a read-only numpy array, for DLPack consumers with numpy < 2
-        self._writable: Optional[np.ndarray] = None
+        # Shared with other reads (e.g., cached video images): DLPack consumers get a private copy, as they may write
+        self._shared = False
+        # The copy exported via DLPack: of shared arrays, or of read-only numpy arrays numpy < 2 can't export
+        self._writable: Optional[DLPackArray] = None
+
+    @classmethod
+    def shared(cls, array: DLPackArray) -> DecodedImage:
+        """An image of an array shared with other reads (e.g., images cached by readers of video cameras).
+
+        DLPack consumers get a private copy (made once), ``to_numpy()`` returns a read-only view. Readers returning
+        arrays they keep return images of this kind.
+        """
+        image = cls(array)
+        image._shared = True
+        return image
 
     def __repr__(self) -> str:
         return f"DecodedImage(shape={self.shape})"
@@ -55,13 +69,14 @@ class DecodedImage:
         return tuple(int(size) for size in self._array.shape)
 
     def __dlpack__(self, **kwargs: Any) -> CapsuleType:
-        """Exports the image as a DLPack capsule (read-only numpy arrays as a writable copy, made once, where numpy
-        can't export them: numpy < 2, or consumers of DLPack < 1.0)"""
+        """Exports the image as a DLPack capsule: a copy, made once, of images shared with other reads, and of read-only
+        numpy arrays where numpy can't export them (numpy < 2, or consumers of DLPack < 1.0)"""
         # The keywords of the consumer's DLPack version, passed on as given (the protocol states DLPack 0.x's only)
         array: Any = self._array
-        if isinstance(array, np.ndarray) and not array.flags.writeable and not self._exports_read_only(kwargs):
+        is_read_only_numpy = isinstance(array, np.ndarray) and not array.flags.writeable
+        if self._shared or (is_read_only_numpy and not self._exports_read_only(kwargs)):
             if self._writable is None:
-                self._writable = array.copy()
+                self._writable = DecodedImage._copy(array)
             array = self._writable
         return array.__dlpack__(**kwargs)
 
@@ -70,6 +85,15 @@ class DecodedImage:
         """Whether numpy exports read-only arrays to a consumer passing these keywords"""
         max_version = kwargs.get("max_version")
         return DecodedImage._NUMPY_EXPORTS_READ_ONLY and max_version is not None and max_version[0] >= 1
+
+    @staticmethod
+    def _copy(array: Any) -> DLPackArray:
+        """Returns a copy of an array on its device: numpy arrays via ``copy()``, others via ``clone()`` (torch) /
+        ``copy()``"""
+        copy = getattr(array, "clone", None) or getattr(array, "copy", None)
+        if copy is None:
+            raise TypeError(f"Can't copy decoded images of type {type(array).__name__}")
+        return copy()
 
     def __dlpack_device__(self) -> Tuple[int, int]:
         """Returns the DLPack device of the image"""
@@ -86,7 +110,10 @@ class DecodedImage:
         device = self.__dlpack_device__()
         if device[0] != DecodedImage._DLPACK_CPU:
             raise TypeError(f"Only images in CPU memory convert to numpy, got DLPack device {device}")
-        return np.from_dlpack(self._array)
+        array = np.from_dlpack(self._array)
+        if self._shared:
+            array.flags.writeable = False  # a view of the shared array
+        return array
 
     def as_rgb(self) -> DecodedImage:
         """Returns the camera image as RGB [H, W, 3] uint8: RGB images as they are (the usual case), grayscale repeated
@@ -99,8 +126,12 @@ class DecodedImage:
             raise ValueError(f"Only uint8 camera images [H, W, 1 | 3 | 4] convert to RGB, got {array.dtype} {self!r}")
         if shape[-1] == 3:
             return self
-        # Grayscale to a new array, RGBA to a view
-        return DecodedImage(array[..., [0, 0, 0]] if shape[-1] == 1 else array[..., :3])
+        # Grayscale to a new array, RGBA to a view, shared like the image
+        if shape[-1] == 1:
+            return DecodedImage(array[..., [0, 0, 0]])
+        rgb = DecodedImage(array[..., :3])
+        rgb._shared = self._shared
+        return rgb
 
     def to_pil_image(self) -> PILImage.Image:
         """Returns the image as PIL image (C = 1 as single-band image, e.g., mode "L" for uint8). Raises TypeError for

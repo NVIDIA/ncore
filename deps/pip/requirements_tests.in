@@ -19,3 +19,6 @@ parameterized
 
 # Secondary test dependency for reference implementations
 opencv_python_headless
+
+# The PyAV video decoder (the pyav extra), tested with the newest PyAV of each python version
+av>=12

@@ -14,12 +14,26 @@
 # limitations under the License.
 
 import json
+import os
 import re
 import threading
 
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, Generic, Hashable, Iterable, List, Literal, Optional, TypeVar, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Generic,
+    Hashable,
+    Iterable,
+    List,
+    Literal,
+    Optional,
+    TypeVar,
+    Union,
+    cast,
+)
 
 import dataclasses_json
 import numpy as np
@@ -232,6 +246,21 @@ def dtype_field(default: Optional[np.dtype] = None) -> Any:
             decoder=lambda s: np.dtype(s),
         ),
     )
+
+
+def local_file_path(path: Union[str, os.PathLike, UPath]) -> str:
+    """Returns the local file system path of a path, for libraries opening files by name.
+
+    Args:
+        path: A str, ``pathlib`` or local ``UPath`` path
+
+    Raises ValueError for paths of remote file systems (e.g., ``s3://``: copy the file to a local one first).
+    """
+    if isinstance(path, UPath):
+        if path.protocol not in ("", "file", "local"):
+            raise ValueError(f"{path} is not a local file (copy it to a local file first)")
+        return path.path
+    return os.fspath(path)
 
 
 def evaluate_file_pattern(pattern: str, skip_suffixes: Iterable[str] = ()) -> List[str]:

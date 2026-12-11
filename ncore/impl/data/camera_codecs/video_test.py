@@ -1,0 +1,116 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import dataclasses
+import json
+
+import pytest
+
+from python.runfiles import Runfiles
+
+from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoEncoding
+from ncore.impl.data.json_types import JsonDocument
+
+
+Color = VideoEncoding.Color
+
+
+def _color_configs() -> dict:
+    runfiles = Runfiles.Create()
+    assert runfiles is not None
+    with open(runfiles.Rlocation("test-data-video/color_configs.json") or "") as f:
+        return json.load(f)
+
+
+#: The reference encodings (ffmpeg's trace_headers / ffprobe) of the codec configurations of the test data: width,
+#: height, chroma format, bit depth, matrix, range (H.264 / HEVC of 100x60 frames: cropped; AV1 codes the range always,
+#: and sRGB as 4:4:4 full range)
+_EXPECTED = {
+    "av1_10bit": (100, 60, "yuv420", 10, "unspecified", "limited"),
+    "av1_12bit_yuv422": (100, 60, "yuv422", 12, "unspecified", "limited"),
+    "av1_bt709_full": (192, 144, "yuv420", 8, "bt709", "full"),
+    "av1_mono": (100, 60, "mono", 8, "unspecified", "full"),
+    "av1_none": (192, 144, "yuv420", 8, "unspecified", "limited"),
+    "av1_srgb": (100, 60, "yuv444", 8, "unspecified", "full"),
+    "av1_timing_decoder_model": (100, 60, "yuv420", 8, "unspecified", "limited"),
+    "av1_timing_equal_interval": (100, 60, "yuv420", 8, "unspecified", "limited"),
+    "av1_two_operating_points": (100, 60, "yuv420", 8, "unspecified", "limited"),
+    "av1_yuv444": (100, 60, "yuv444", 8, "unspecified", "limited"),
+    "h264_bt601_full": (192, 144, "yuv420", 8, "bt601", "full"),
+    "h264_full_range": (100, 60, "yuv420", 8, "unspecified", "full"),
+    "h264_high10_crop": (100, 60, "yuv420", 10, "unspecified", "unspecified"),
+    "h264_interlaced": (100, 60, "yuv420", 8, "unspecified", "unspecified"),
+    "h264_mono": (100, 60, "mono", 8, "unspecified", "full"),
+    "h264_none": (192, 144, "yuv420", 8, "unspecified", "unspecified"),
+    "h264_yuv444": (100, 60, "yuv444", 8, "unspecified", "unspecified"),
+    "hevc_bt2020_limited": (192, 144, "yuv420", 8, "unspecified", "limited"),  # BT.2020: not supported
+    "hevc_bt601_full": (100, 60, "yuv420", 8, "bt601", "full"),
+    "hevc_bt709_limited": (192, 144, "yuv420", 8, "bt709", "limited"),
+    "hevc_main10_crop": (100, 60, "yuv420", 10, "unspecified", "limited"),
+    "hevc_range_only": (192, 144, "yuv420", 8, "unspecified", "limited"),
+    "hevc_yuv422": (100, 60, "yuv422", 8, "unspecified", "limited"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_EXPECTED))
+def test_parse(name: str) -> None:
+    config = _color_configs()[name]
+    codec = VideoEncoding.Codec(config["codec"])
+    width, height, chroma_format, bit_depth, matrix, range_ = _EXPECTED[name]
+    color = Color(Color.Matrix(matrix), Color.Range(range_))
+    expected = VideoEncoding(codec, width, height, VideoEncoding.ChromaFormat(chroma_format), bit_depth, color)
+    assert VideoEncoding.parse(codec, bytes.fromhex(config["codec_config"])) == expected
+
+
+def test_parse_errors() -> None:
+    assert sorted(_color_configs()) == sorted(_EXPECTED)
+    with pytest.raises(ValueError, match="no SPS"):
+        VideoEncoding.parse(VideoEncoding.Codec.H264, b"\x00\x00\x00\x01\x68\x01")
+    with pytest.raises(ValueError, match="sequence header"):
+        VideoEncoding.parse(VideoEncoding.Codec.AV1, b"\x12\x00")
+
+
+def test_encoding_attrs() -> None:
+    """The stored layout of encodings (as written by NCore 20.2 since the first video cameras)"""
+    encoding = VideoEncoding(VideoEncoding.Codec.HEVC, 64, 32, color=Color(Color.Matrix.BT601, Color.Range.FULL))
+    attrs: JsonDocument = {
+        "codec": "hevc",
+        "width": 64,
+        "height": 32,
+        "chroma_format": "yuv420",
+        "bit_depth": 8,
+        "color": {"matrix": "bt601", "range": "full"},
+    }
+    assert encoding.to_attrs() == attrs
+    assert VideoEncoding.from_attrs(attrs) == encoding
+    encoding.check_supported()
+    dataclasses.replace(encoding, bit_depth=10).check_supported()
+    for invalid in (
+        dataclasses.replace(encoding, width=63),
+        dataclasses.replace(encoding, chroma_format=VideoEncoding.ChromaFormat.YUV422),
+        dataclasses.replace(encoding, bit_depth=9),
+    ):
+        with pytest.raises(ValueError):
+            invalid.check_supported()
+
+
+def test_clip_wanted_frames() -> None:
+    encoding = VideoEncoding(VideoEncoding.Codec.H264, 4, 2)
+    Packet = EncodedVideoClip.Packet
+    packets = (Packet(-1, 0, b"a"), Packet(7, 1, b"b"), Packet(9, 3, b"c"), Packet(8, 2, b"d"))
+    assert EncodedVideoClip(encoding, b"", packets, (7, 9)).wanted_frame_indices == (7, 9)
+    for wanted in ((9, 7), (7, 7), (10,), (-1,)):
+        with pytest.raises(ValueError, match="Wanted frames"):
+            EncodedVideoClip(encoding, b"", packets, wanted)

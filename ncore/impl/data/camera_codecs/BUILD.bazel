@@ -23,16 +23,30 @@ py_library(
     name = "pylib",
     srcs = [
         "__init__.py",
+        "bitstream.py",
+        "codec_configs.py",
+        "cuda.py",
         "decoded_images.py",
         "decoders.py",
         "image.py",
+        "nvdec.py",
         "pil.py",
+        "pyav.py",
+        "video.py",
+        "video_frames.py",
+        "yuv.py",
     ],
     deps = [
+        "//ncore/impl/common:pylib_async_util",
+        "//ncore/impl/data:pylib_json_types",
         "//ncore/impl/data:pylib_types",
+        "//ncore/impl/data:pylib_util",
         requirement("numpy"),
         requirement("pillow"),
+        # Imported on use only, by YUV to RGB conversions
+        requirement("torch"),
         requirement("typing_extensions"),
+        requirement("universal_pathlib"),
     ],
 )
 
@@ -47,5 +61,115 @@ pytest_test(
         requirement("numpy"),
         requirement("pillow"),
         requirement("torch"),
+    ],
+)
+
+py_library(
+    name = "pylib_testing",
+    testonly = True,
+    srcs = ["testing.py"],
+    deps = [
+        ":pylib",
+        "//ncore/impl/common:pylib_transformations",
+        "//ncore/impl/data:pylib_types",
+        "//ncore/impl/data/v4:pylib_components",
+        requirement("numpy"),
+        requirement("pillow"),
+        requirement("torch"),
+        requirement("universal_pathlib"),
+    ],
+)
+
+py_library(
+    name = "pylib_testing_fixtures",
+    testonly = True,
+    srcs = ["testing_fixtures.py"],
+    data = ["@test-data-video//:fixtures"],
+    deps = [
+        ":pylib",
+        "//ncore/impl/common:pylib_transformations",
+        "//ncore/impl/data:pylib_types",
+        "//ncore/impl/data/v4:pylib_components",
+        requirement("numpy"),
+        requirement("torch"),
+        requirement("universal_pathlib"),
+        "@rules_python//python/runfiles",
+    ],
+)
+
+pytest_test(
+    name = "pytest_pyav",
+    srcs = ["pyav_test.py"],
+    deps = [
+        ":pylib",
+        ":pylib_testing_fixtures",
+        # The optional dependency of the PyAV video decoder, the "pyav" extra
+        requirement("av"),
+        requirement("numpy"),
+        requirement("torch"),
+    ],
+)
+
+pytest_test(
+    name = "pytest_video",
+    srcs = [
+        "video_frames_test.py",
+        "video_test.py",
+        "yuv_test.py",
+    ],
+    data = ["@test-data-video//:fixtures"],
+    deps = [
+        ":pylib",
+        ":pylib_testing",
+        "//ncore/data/camera_codecs:pylib",
+        requirement("numpy"),
+        requirement("opencv_python_headless"),
+        requirement("pillow"),
+        requirement("torch"),
+        "@rules_python//python/runfiles",
+    ],
+)
+
+pytest_test(
+    name = "pytest_demux",
+    srcs = ["demux_test.py"],
+    data = [
+        "@test-data-video//:containers",
+        "@test-data-video//:fixtures",
+    ],
+    # PyNvVideoCodec is locked for python 3.11 only; its demuxer needs no GPU
+    python_versions = ["3.11"],
+    deps = [
+        ":pylib",
+        "//ncore/data/camera_codecs:pylib",
+        requirement("numpy"),
+        # The optional dependency of the NVDEC decoder and demuxer, the "nvdec" extra
+        requirement("PyNvVideoCodec"),
+        requirement("universal_pathlib"),
+        "@rules_python//python/runfiles",
+    ],
+)
+
+pytest_test(
+    name = "pytest_nvdec",
+    srcs = ["nvdec_test.py"],
+    data = [
+        "@test-data-video//:containers",
+        "@test-data-video//:fixtures",
+    ],
+    # PyNvVideoCodec is locked for python 3.11 only
+    python_versions = ["3.11"],
+    deps = [
+        ":pylib",
+        ":pylib_testing",
+        ":pylib_testing_fixtures",
+        "//ncore/impl/common:pylib_transformations",
+        "//ncore/impl/data/v4:pylib_components",
+        requirement("numpy"),
+        # The optional dependency of the built-in video decoder, the "nvdec" extra
+        requirement("PyNvVideoCodec"),
+        requirement("torch"),
+        requirement("universal_pathlib"),
+        "@rules_python//python/runfiles",
     ],
 )
