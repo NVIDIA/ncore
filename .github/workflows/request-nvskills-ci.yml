@@ -37,7 +37,8 @@ on:
   push:
 
 jobs:
-  request:
+  # Only the job id differs from the upstream template, so the checks read as `nvskills / ...`
+  nvskills:
     if: >
       github.event_name == 'pull_request' ||
       (github.event_name == 'issue_comment' &&
