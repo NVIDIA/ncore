@@ -6,8 +6,8 @@
 Upgrading from NCore 19.x
 =========================
 
-NCore 20.2: camera images
--------------------------
+NCore 20.2: camera images and video cameras
+-------------------------------------------
 
 Camera images are read via :mod:`ncore.data.camera_codecs` (see :ref:`reading_camera_images`). The previous image
 APIs keep working as in 20.1, but are deprecated (removal in the next major version) and warn with
@@ -53,6 +53,16 @@ Breaking changes:
 * Images stored in formats outside ``ImageEncoding.Codec`` don't decode via the new reads (the deprecated reads keep
   decoding them). ``store_frame`` rejects such formats and stores aliases normalized (e.g., ``"jpg"`` as ``"jpeg"``).
 * The wheel requires ``typing_extensions>=4.7``.
+
+Video cameras (new in 20.2) store the video bitstream of their recording (H.264 / HEVC / AV1, without re-encoding,
+see :ref:`video_cameras`; reading them needs NCore 20.2, 19.x / 20.1 skip them):
+:class:`~ncore.data.v4.VideoCameraSensorComponent`, read via ``video_camera_ids`` /
+``get_video_camera_sensor`` (:class:`~ncore.data.VideoCameraSensorProtocol`). ``camera_ids`` / ``get_camera_sensor``
+keep returning image cameras only; ``any_camera_ids`` / ``get_any_camera_sensor`` return cameras of either kind
+(:class:`~ncore.data.AnyCameraSensorProtocol`, the new base of ``CameraSensorProtocol`` holding the decoded reads,
+masks and ``set_decoders``). Implementations of ``SequenceLoaderProtocol`` add ``video_camera_ids`` and
+``get_video_camera_sensor`` (``any_camera_ids`` / ``get_any_camera_sensor`` have defaults built on them). The
+built-in video decoder is installed with the ``video`` extra (see :ref:`installation`).
 
 To find uses of deprecated APIs, turn the warnings into errors by their category, e.g., ``pytest -W
 error::ncore.data.NCoreDeprecationWarning`` or ``filterwarnings = error::ncore.data.NCoreDeprecationWarning`` in the

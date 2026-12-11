@@ -19,6 +19,7 @@
 # For the full list of built-in configuration values, see the documentation:
 # https://www.sphinx-doc.org/en/master/usage/configuration.html
 
+import builtins
 import os
 
 from packaging.version import Version
@@ -146,3 +147,18 @@ html_css_files = ["custom.css"]
 
 copybutton_prompt_text = r">>> |\.\.\. |\$ "
 copybutton_prompt_is_regexp = True
+
+
+def _resolve_builtin_types_exactly(app, doctree) -> None:
+    """Builtin types in annotations (e.g., ``range``) link to Python's types: Sphinx resolves annotation references by
+    name suffix otherwise (e.g., to ``YuvToRgb.range``)"""
+    from sphinx.addnodes import pending_xref
+
+    for node in doctree.findall(pending_xref):
+        target = node.get("reftarget", "")
+        if node.get("reftype") == "class" and isinstance(getattr(builtins, target, None), type):
+            node.attributes.pop("refspecific", None)
+
+
+def setup(app) -> None:
+    app.connect("doctree-read", _resolve_builtin_types_exactly)

@@ -13,17 +13,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Codecs of camera images: encodings, encoded images, decoders and decoded images (guide: :ref:`camera_codecs`).
+"""Codecs of camera images: encodings, encoded images and videos, decoders and decoded images (guide:
+:ref:`camera_codecs`).
 
-Cameras store encoded images (:class:`EncodedImage` of an :class:`ImageEncoding`). Decoded reads (images, masks,
-image-encoded labels) decode them with the decoder of a :class:`CameraDecoders` dict (per read, per sensor, else the
-built-in :class:`PILImageDecoder`) to their stored values [H, W, C], returned as :class:`DecodedImage` (DLPack,
-``to_numpy()``, ``to_pil_image()``, ``as_rgb()``).
+Image cameras store encoded images (:class:`EncodedImage` of an :class:`ImageEncoding`), video cameras the video
+bitstream of their recording (:class:`VideoEncoding`, read as :class:`EncodedVideoClip` s). Decoded reads (images,
+masks, image-encoded labels) decode with the decoder of the camera's kind of a :class:`CameraDecoders` dict (per read,
+per sensor, else the built-in :class:`PILImageDecoder` / :class:`PyNvVideoCodecDecoder`), returned as
+:class:`DecodedImage` (DLPack, ``to_numpy()``, ``to_pil_image()``, ``as_rgb()``).
 """
 
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
 from ncore.impl.data.camera_codecs.decoders import CameraDecoders
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageDecoder, ImageEncoding, PILImageDecoder
+from ncore.impl.data.camera_codecs.nvc import PyNvVideoCodecDecoder
+from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoDecoder, VideoEncoding, VideoPacket
+from ncore.impl.data.camera_codecs.yuv import YuvToRgb
 
 
 __all__ = [
@@ -31,6 +36,12 @@ __all__ = [
     "EncodedImage",
     "ImageDecoder",
     "PILImageDecoder",
+    "VideoEncoding",
+    "VideoPacket",
+    "EncodedVideoClip",
+    "VideoDecoder",
+    "PyNvVideoCodecDecoder",
+    "YuvToRgb",
     "CameraDecoders",
     "DecodedImage",
 ]
