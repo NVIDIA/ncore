@@ -38,12 +38,13 @@ For your chosen converter:
 - The matching page under `docs/conversions/`, plus
   `tools/data_converter/<name>/README.md`.
 
-Only KITTI, nuScenes and Argoverse 2 ship converter tests, and those are
+KITTI, nuScenes and Argoverse 2 ship converter tests that are
 dataset-gated: they carry the `manual` Bazel tag and skip without their
-dataset environment variable, so CI never runs them. Argoverse 2 additionally
-ships a data-free unit test for its lidar-model derivation which does run in
-CI, and which is the closest thing to an executable example of the geometry
-code.
+dataset environment variable, so CI never runs them. The data-free tests do
+run in CI: COLMAP's converter test covers its synthetic timestamps, KITTI's
+utils test its helpers, and Argoverse 2's utils test its lidar-model
+derivation, which is the closest thing to an executable example of the
+geometry code. PAI and Waymo ship no tests.
 
 ## 3. Keep the structure, change the edges
 
