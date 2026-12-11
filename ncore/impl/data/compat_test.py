@@ -18,11 +18,13 @@ the synchronous data reads, and narrows accessors returning other protocol types
 
 from __future__ import annotations
 
+import ast
 import inspect
 import re
+import textwrap
 import unittest
 
-from typing import Any, Dict, List, Set, Tuple, Type
+from typing import Any, Callable, Dict, Iterator, List, Set, Tuple, Type
 
 from ncore.impl.data import compat
 
@@ -146,6 +148,46 @@ class TestAsyncCompatProtocols(unittest.TestCase):
                         referenced & sync_protocol_names,
                         "returns a synchronous protocol type, narrow it to the asynchronous protocol",
                     )
+
+
+def _all_protocols(scope: Any = compat) -> Iterator[Type[Any]]:
+    """The protocols defined in `scope` (the compat module or a protocol), including nested ones"""
+    for value in vars(scope).values():
+        if isinstance(value, type) and getattr(value, "_is_protocol", False) and value.__module__ == compat.__name__:
+            yield value
+            yield from _all_protocols(value)
+
+
+def _is_declaration_only(function: Callable[..., Any]) -> bool:
+    """True if a function's body (besides its docstring) is empty or ``...``, so it would return None"""
+    definition = ast.parse(textwrap.dedent(inspect.getsource(function))).body[0]
+    assert isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef))
+    # (constant expressions: the docstring and ``...``)
+    return all(isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) for s in definition.body)
+
+
+class TestProtocolDeclarations(unittest.TestCase):
+    def test_members_without_implementation_raise(self) -> None:
+        """Protocol members without an implementation raise NotImplementedError instead of returning None"""
+        for protocol in set(_all_protocols()):
+            for name, value in vars(protocol).items():
+                function = value.fget if isinstance(value, property) else value
+                if not name.startswith("_") and inspect.isfunction(function):
+                    with self.subTest(f"{protocol.__qualname__}.{name}"):
+                        self.assertFalse(_is_declaration_only(function), "raise NotImplementedError instead")
+
+    def test_explicit_subclass_missing_a_member_raises(self) -> None:
+        class Labels(compat.CameraLabelsProtocol):
+            @property
+            def labels_count(self) -> int:
+                return 0
+
+        labels = Labels()  # ty: ignore[abstract-class-instantiation]  (missing members on purpose)
+        self.assertEqual(labels.labels_count, 0)
+        with self.assertRaises(NotImplementedError):
+            labels.label_timestamps_us
+        with self.assertRaises(NotImplementedError):
+            labels.get_label(0)
 
 
 if __name__ == "__main__":
