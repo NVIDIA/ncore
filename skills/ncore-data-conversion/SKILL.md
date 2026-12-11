@@ -4,14 +4,16 @@ description: >-
   Use when getting sensor data into an NCore V4 store: running a built-in
   converter (PAI, Waymo, COLMAP/ScanNet++, KITTI, nuScenes, Argoverse 2),
   adapting the nearest built-in converter for a dataset NCore does not ship
-  one for, or checking a converted store before something downstream reads
-  it. Covers V4 conventions for poses, camera and lidar models, cuboids and
-  timestamps. Do NOT use to train reconstructions or to extract per-object
-  3D assets.
+  one for (including running the repository's format check and converter
+  tests), or checking a converted store before something downstream reads
+  it by dumping its metadata, viewing it in the local ncore_vis viewer and
+  projecting lidar onto camera images. Covers V4 conventions for poses,
+  camera and lidar models, cuboids and timestamps. Do NOT use to train
+  reconstructions or to extract per-object 3D assets.
 license: Apache-2.0
 metadata:
   author: NVIDIA NCore
-  version: "0.3.0"
+  version: "0.3.1"
   tags: ncore, data-conversion, sensors, v4, zarr, itar
   upstream: https://github.com/NVIDIA/ncore
 ---
@@ -41,8 +43,8 @@ the rendered site, since they match your checkout.
   Bazel targets. The `nvidia-ncore` wheel packages only the `ncore` library and
   declares no console entry points, so `ncore_vis` and friends are reachable
   only from a checkout. See `CONTRIBUTING.md`.
-- **A GitHub PAT with `read:packages` in `~/.netrc`**, per `CONTRIBUTING.md`.
-  External test-data and docs archives are fetched from
+- **A GitHub PAT with `read:packages`**, registered as described in
+  `CONTRIBUTING.md`. External test-data and docs archives are fetched from
   `maven.pkg.github.com`; without it the first `bazel build` fails in a way
   that looks unrelated to what you were doing.
 - **An NVIDIA GPU for the PAI converter.** Its camera path decodes H.264 on the
@@ -91,6 +93,11 @@ Behavior worth knowing before you pick or adapt one:
   `lidar_top_360fov`, and so on) and needs the GPU noted above.
 
 ## Run a converter
+
+Write to a fresh output path. Re-running the *same* sequence to an existing
+`itar` store truncates it before producing anything, so an interrupted re-run
+can leave neither the old store nor a new one; back up first if you must reuse
+a path. The `directory` store type does not have this behavior.
 
 Each `convert` binary takes shared base flags (`--root-dir`, `--output-dir`,
 `--verbose`, `--zarr-format {2,3}`, and `--no-cameras` / `--camera-id` /
@@ -160,9 +167,7 @@ bazel run //tools/data_converter/pai:convert -- \
 ```
 
 Different sequences coexist safely, since converters write under
-`<output-dir>/<sequence_id>/`. Re-running the *same* sequence to an existing
-`itar` store truncates it before producing anything, so write to a fresh path
-or back up first. The `directory` store type does not have this behavior.
+`<output-dir>/<sequence_id>/`.
 
 ## Check the result
 
@@ -253,9 +258,11 @@ no geometric effect, so any misalignment that survives is calibration.
 - Unaligned at standstill: extrinsics or intrinsics.
 - Aligned at standstill, unaligned once moving: timing.
 
-`--pose {start,end,mean,rolling-shutter}` is the second lever. If switching
-between `start` and `end` visibly changes the projection, the frame interval is
-doing real work and its endpoints are worth checking.
+`--pose {start,end,mean,rolling-shutter}` is the second lever. It defaults to
+`rolling-shutter`, which solves for a per-pixel pose between the frame start
+and end poses. If switching between `start` and `end` visibly changes the
+projection, the frame interval is doing real work and its endpoints are worth
+checking.
 
 ### Unaligned at standstill
 
