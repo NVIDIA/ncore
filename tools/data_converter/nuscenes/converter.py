@@ -39,10 +39,11 @@ from ncore.data import (
     RowOffsetStructuredSpinningLidarModelParameters,
     ShutterType,
 )
+from ncore.data.camera_codecs import EncodedImage
 from ncore.data.v4 import (
-    CameraSensorComponent,
     ComponentGroupAssignments,
     CuboidsComponent,
+    ImageCameraSensorComponent,
     IntrinsicsComponent,
     LidarSensorComponent,
     MasksComponent,
@@ -714,7 +715,7 @@ class NuScenesConverter4(FileBasedDataConverter):
 
             # Register camera component writer
             camera_writer = store_writer.register_component_writer(
-                CameraSensorComponent.Writer,
+                ImageCameraSensorComponent.Writer,
                 component_instance_name=ncore_cam_id,
                 group_name=component_groups.camera_component_groups.get(ncore_cam_id),
                 generic_meta_data={},
@@ -730,9 +731,8 @@ class NuScenesConverter4(FileBasedDataConverter):
                 # Global shutter: frame start == frame end timestamp
                 frame_ts = int(sd["timestamp"])
 
-                camera_writer.store_frame(
-                    image_binary_data=image_binary,
-                    image_format="jpeg",
+                camera_writer.store_image(
+                    image=EncodedImage(image_binary, "jpeg"),
                     frame_timestamps_us=np.array([frame_ts, frame_ts], dtype=np.uint64),
                     generic_data={},
                     generic_meta_data={},

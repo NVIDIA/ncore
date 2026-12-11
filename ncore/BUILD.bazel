@@ -23,6 +23,7 @@ py_library(
     visibility = ["//visibility:public"],
     deps = [
         "@ncore_repo//ncore/data:pylib",
+        "@ncore_repo//ncore/data/camera_codecs:pylib",
         "@ncore_repo//ncore/data/stores:pylib",
         "@ncore_repo//ncore/data/v4:pylib",
         "@ncore_repo//ncore/data_converter:pylib",
@@ -70,7 +71,7 @@ py_wheel(
         "cbor2",
         "scipy",
         "torch",
-        "typing_extensions",
+        "typing_extensions>=4.7",
         "universal_pathlib",
     ],
     summary = "A unified data format and library for AV / robotics",

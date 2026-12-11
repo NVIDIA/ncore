@@ -221,7 +221,7 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
     source: PointCloudsSourceProtocol = loader.get_point_clouds_source(
         source_id, return_index=params.lidar_return_index
     )
-    cam_sensor = loader.get_camera_sensor(params.camera_id)
+    cam_sensor = loader.get_image_camera_sensor(params.camera_id)
 
     # Validate sensor-space request
     if params.point_cloud_space == "sensor" and not is_sensor_source:
@@ -283,7 +283,7 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
             cam_frame_index = cam_sensor.get_closest_frame_index(pc_timestamp_us)
 
             # Load the camera image
-            img_frame = cam_sensor.get_frame_image_array(cam_frame_index)
+            img_frame = cam_sensor.get_image(cam_frame_index).as_rgb().to_numpy()
 
             T_world_sensor_start, T_world_sensor_end = cam_sensor.get_frames_T_source_sensor(
                 "world", cam_frame_index, frame_timepoint=None

@@ -28,9 +28,9 @@ import pandas as pd
 
 from ncore.data import (
     CameraLabelsProtocol,
-    CameraSensorProtocol,
     CuboidTrackObservation,
     FrameTimepoint,
+    ImageCameraSensorProtocol,
     LabelCategory,
     LabelSource,
     LabelType,
@@ -85,9 +85,9 @@ class DataLoader:
     # ------------------------------------------------------------------
 
     @property
-    def camera_ids(self) -> List[str]:
+    def image_camera_ids(self) -> List[str]:
         """All camera sensor IDs in the sequence."""
-        return self._loader.camera_ids
+        return self._loader.image_camera_ids
 
     @property
     def lidar_ids(self) -> List[str]:
@@ -173,9 +173,9 @@ class DataLoader:
         return points
 
     @functools.lru_cache(maxsize=None)
-    def get_camera_sensor(self, camera_id: str) -> CameraSensorProtocol:
+    def get_image_camera_sensor(self, camera_id: str) -> ImageCameraSensorProtocol:
         """Return a camera sensor by ID (cached)."""
-        return self._loader.get_camera_sensor(camera_id)
+        return self._loader.get_image_camera_sensor(camera_id)
 
     @functools.lru_cache(maxsize=None)
     def get_lidar_sensor(self, lidar_id: str) -> LidarSensorProtocol:
@@ -231,8 +231,8 @@ class DataLoader:
 
     def _get_sensor(self, sensor_id: str) -> SensorProtocol:
         """Return a sensor by ID, looking up cameras first, then lidars, then radars."""
-        if sensor_id in self.camera_ids:
-            return self.get_camera_sensor(sensor_id)
+        if sensor_id in self.image_camera_ids:
+            return self.get_image_camera_sensor(sensor_id)
         if sensor_id in self.lidar_ids:
             return self.get_lidar_sensor(sensor_id)
         return self.get_radar_sensor(sensor_id)

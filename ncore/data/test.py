@@ -17,7 +17,7 @@ import inspect
 
 import ncore.data as public
 
-from ncore.impl.data import compat, json_types, types, util
+from ncore.impl.data import compat, deprecation, json_types, types, util
 
 
 def test_import_package():
@@ -52,8 +52,8 @@ def test_public_names():
         "ParaxialPinholeGeometry": types.ParaxialPinholeGeometry,
         "SpinningLidarModelParameters": types.SpinningLidarModelParameters,
         "StructuredSpinningLidarModelParameters": types.StructuredSpinningLidarModelParameters,
-        "EncodedImageData": types.EncodedImageData,
-        "EncodedImageHandle": compat.CameraSensorProtocol.EncodedImageDataHandleProtocol,
+        "EncodedImageData": types.EncodedImageData,  # ty: ignore[deprecated]
+        "EncodedImageHandle": compat.ImageCameraSensorProtocol.EncodedImageDataHandleProtocol,  # ty: ignore[deprecated]
         "CameraModelParameters": types.CameraModelParameters,
         "ConcreteCameraModelParametersUnion": types.ConcreteCameraModelParametersUnion,
         "ConcreteExternalDistortionParametersUnion": types.ConcreteExternalDistortionParametersUnion,
@@ -71,13 +71,15 @@ def test_public_names():
         "LabelSchema": types.LabelSchema,
         "CameraLabelDescriptor": types.CameraLabelDescriptor,
         "FOV": util.FOV,
+        "DLPackArray": types.DLPackArray,
+        "NCoreDeprecationWarning": deprecation.NCoreDeprecationWarning,
         "Json": json_types.Json,
         "JsonDocument": json_types.JsonDocument,
         "JsonLike": json_types.JsonLike,
         "JsonDocumentLike": json_types.JsonDocumentLike,
         "SequenceLoaderProtocol": compat.SequenceLoaderProtocol,
         "SensorProtocol": compat.SensorProtocol,
-        "CameraSensorProtocol": compat.CameraSensorProtocol,
+        "ImageCameraSensorProtocol": compat.ImageCameraSensorProtocol,
         "LidarSensorProtocol": compat.LidarSensorProtocol,
         "RadarSensorProtocol": compat.RadarSensorProtocol,
         "RayBundleSensorProtocol": compat.RayBundleSensorProtocol,
@@ -86,7 +88,7 @@ def test_public_names():
         "CameraLabelsProtocol": compat.CameraLabelsProtocol,
         "AsyncSequenceLoaderProtocol": compat.AsyncSequenceLoaderProtocol,
         "AsyncSensorProtocol": compat.AsyncSensorProtocol,
-        "AsyncCameraSensorProtocol": compat.AsyncCameraSensorProtocol,
+        "AsyncImageCameraSensorProtocol": compat.AsyncImageCameraSensorProtocol,
         "AsyncRayBundleSensorProtocol": compat.AsyncRayBundleSensorProtocol,
         "AsyncLidarSensorProtocol": compat.AsyncLidarSensorProtocol,
         "AsyncRadarSensorProtocol": compat.AsyncRadarSensorProtocol,

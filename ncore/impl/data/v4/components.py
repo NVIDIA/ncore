@@ -35,6 +35,7 @@ from typing import (
     Generator,
     List,
     Literal,
+    Mapping,
     Optional,
     Sequence,
     Tuple,
@@ -46,15 +47,18 @@ from typing import (
 
 import dataclasses_json
 import numpy as np
-import PIL.Image as PILImage
 
-from typing_extensions import Concatenate, ParamSpec, TypedDict
+from typing_extensions import Concatenate, ParamSpec, TypedDict, deprecated
 from upath import UPath
 
 from ncore.impl.common.async_util import run_in_thread
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.common.util import MD5Hasher, unpack_optional
 from ncore.impl.data import nodes, stores, types, util
+from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
+from ncore.impl.data.camera_codecs.decoders import CameraDecoders
+from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
+from ncore.impl.data.deprecation import NCoreDeprecationWarning, deprecated_alias
 from ncore.impl.data.itar import DEFAULT_INDEX_TAIL_READ_SIZE, IndexTailRetention, check_index_tail_retention
 from ncore.impl.data.json_types import JsonDocument, JsonDocumentLike, to_json_document
 from ncore.impl.data.types import PointCloud
@@ -62,6 +66,7 @@ from ncore.impl.data.types import PointCloud
 
 if TYPE_CHECKING:
     import numpy.typing as npt
+    import PIL.Image as PILImage
 
 if sys.version_info >= (3, 11):
     # Older python versions have issues with type-hints for nested types in
@@ -1242,23 +1247,25 @@ class MasksComponent:
         def store_camera_masks(
             self,
             camera_id: str,
-            # named camera sensor masks
-            mask_images: Dict[str, PILImage.Image],
+            # named camera sensor masks: PIL images (stored as PNG) or encoded images (stored as they are)
+            mask_images: Mapping[str, Union[PILImage.Image, EncodedImage]],
         ) -> "Self":
-            """Store camera-associated masks"""
+            """Store camera-associated masks (encoded images of codecs outside ImageEncoding.Codec raise ValueError)"""
 
             # Store mask names
             camera_grp = self._cameras_group.create_group(
                 camera_id, attributes={"mask_names": list(mask_images.keys())}
             )
 
-            # Store mask images
+            # Store mask images (uncompressed, as already encoded)
             for mask_name, mask_image in mask_images.items():
-                with io.BytesIO() as buffer:
-                    FORMAT = "png"
-                    mask_image.save(buffer, format=FORMAT, optimize=True)  # encodes as png
-                    # store mask data (uncompressed, as already encoded)
-                    camera_grp.create_bytes_array(mask_name, buffer.getvalue(), attributes={"format": FORMAT})
+                if not isinstance(mask_image, EncodedImage):
+                    with io.BytesIO() as buffer:
+                        mask_image.save(buffer, format="png", optimize=True)
+                        mask_image = EncodedImage(buffer.getvalue(), ImageEncoding(ImageEncoding.Codec.PNG))
+                camera_grp.create_bytes_array(
+                    mask_name, mask_image.data, attributes={"format": mask_image.encoding.codec.value}
+                )
 
             return self
 
@@ -1280,27 +1287,102 @@ class MasksComponent:
 
             return list(cast(List[str], self._group.group(f"cameras/{camera_id}").attrs.get("mask_names", [])))
 
-        def get_camera_mask_image(self, camera_id: str, mask_name: str) -> PILImage.Image:
-            """Returns constant named camera mask image"""
+        def _mask_array(self, camera_id: str, mask_name: str) -> nodes.Array:
+            return self._group.array(f"cameras/{camera_id}/{mask_name}")
 
-            mask_array = self._group.array(f"cameras/{camera_id}/{mask_name}")
+        def get_camera_encoded_mask(self, camera_id: str, mask_name: str) -> EncodedImage:
+            """Returns a constant named camera mask as stored (e.g., to copy it to another sequence)"""
+            mask_array = self._mask_array(camera_id, mask_name)
+            return EncodedImage(mask_array.read_bytes(), mask_array.attr_str("format"))
+
+        async def get_camera_encoded_mask_async(self, camera_id: str, mask_name: str) -> EncodedImage:
+            """Asynchronous :meth:`get_camera_encoded_mask`"""
+            mask_array = self._mask_array(camera_id, mask_name)
+            return EncodedImage(await mask_array.read_bytes_async(), mask_array.attr_str("format"))
+
+        def get_camera_encoded_masks(self, camera_id: str) -> Dict[str, EncodedImage]:
+            """Returns all constant named camera masks as stored (see :meth:`get_camera_encoded_mask`)"""
+            return {
+                name: self.get_camera_encoded_mask(camera_id, name) for name in self.get_camera_mask_names(camera_id)
+            }
+
+        async def get_camera_encoded_masks_async(self, camera_id: str) -> Dict[str, EncodedImage]:
+            """Asynchronous :meth:`get_camera_encoded_masks` (read concurrently)"""
+            names = self.get_camera_mask_names(camera_id)
+            masks = await asyncio.gather(*(self.get_camera_encoded_mask_async(camera_id, name) for name in names))
+            return dict(zip(names, masks))
+
+        def get_camera_mask(
+            self, camera_id: str, mask_name: str, *, decoders: Optional[CameraDecoders] = None
+        ) -> DecodedImage:
+            """Returns a constant named camera mask, its stored values decoded (see :mod:`ncore.data.camera_codecs`)"""
+            return self.get_camera_encoded_mask(camera_id, mask_name).decode(decoders)
+
+        async def get_camera_mask_async(
+            self, camera_id: str, mask_name: str, *, decoders: Optional[CameraDecoders] = None
+        ) -> DecodedImage:
+            """Asynchronous :meth:`get_camera_mask` (decoded on a worker thread)"""
+            image = await self.get_camera_encoded_mask_async(camera_id, mask_name)
+            return await run_in_thread(image.decode, decoders)
+
+        def get_camera_masks(
+            self, camera_id: str, *, decoders: Optional[CameraDecoders] = None
+        ) -> Dict[str, DecodedImage]:
+            """Returns all constant named camera masks (see :meth:`get_camera_mask`)"""
+            return {
+                name: self.get_camera_mask(camera_id, name, decoders=decoders)
+                for name in self.get_camera_mask_names(camera_id)
+            }
+
+        async def get_camera_masks_async(
+            self, camera_id: str, *, decoders: Optional[CameraDecoders] = None
+        ) -> Dict[str, DecodedImage]:
+            """Asynchronous :meth:`get_camera_masks` (read concurrently)"""
+            names = self.get_camera_mask_names(camera_id)
+            masks = await asyncio.gather(
+                *(self.get_camera_mask_async(camera_id, name, decoders=decoders) for name in names)
+            )
+            return dict(zip(names, masks))
+
+        # The deprecated reads of mask images, as NCore 20.1
+
+        def _mask_image(self, camera_id: str, mask_name: str) -> PILImage.Image:
+            mask_array = self._mask_array(camera_id, mask_name)
+            import PIL.Image as PILImage  # Pillow is imported on use
 
             return PILImage.open(io.BytesIO(mask_array.read_bytes()), formats=[mask_array.attr_str("format")])
 
+        async def _mask_image_async(self, camera_id: str, mask_name: str) -> PILImage.Image:
+            mask_array = self._mask_array(camera_id, mask_name)
+            data = await mask_array.read_bytes_async()
+            import PIL.Image as PILImage  # Pillow is imported on use
+
+            return PILImage.open(io.BytesIO(data), formats=[mask_array.attr_str("format")])
+
+        @deprecated(
+            "get_camera_mask_image() is deprecated, use get_camera_mask(...).to_pil_image() instead",
+            category=NCoreDeprecationWarning,
+        )
+        def get_camera_mask_image(self, camera_id: str, mask_name: str) -> PILImage.Image:
+            """Returns constant named camera mask image (deprecated: use :meth:`get_camera_mask`)"""
+            return self._mask_image(camera_id, mask_name)
+
+        @deprecated(
+            "get_camera_mask_image_async() is deprecated, use get_camera_mask_async(...).to_pil_image() instead",
+            category=NCoreDeprecationWarning,
+        )
         async def get_camera_mask_image_async(self, camera_id: str, mask_name: str) -> PILImage.Image:
-            """Asynchronous :meth:`get_camera_mask_image`"""
+            """Asynchronous :meth:`get_camera_mask_image` (deprecated: use :meth:`get_camera_mask_async`)"""
+            return await self._mask_image_async(camera_id, mask_name)
 
-            mask_array = self._group.array(f"cameras/{camera_id}/{mask_name}")
-
-            return PILImage.open(
-                io.BytesIO(await mask_array.read_bytes_async()), formats=[mask_array.attr_str("format")]
-            )
-
+        @deprecated(
+            "get_camera_mask_images() is deprecated, use get_camera_masks(...) (each .to_pil_image()) instead",
+            category=NCoreDeprecationWarning,
+        )
         def get_camera_mask_images(self, camera_id: str) -> Generator[Tuple[str, PILImage.Image]]:
-            """Returns all constant named camera mask images"""
-
+            """Returns all constant named camera mask images (deprecated: use :meth:`get_camera_masks`)"""
             for mask_name in self.get_camera_mask_names(camera_id):
-                yield mask_name, self.get_camera_mask_image(camera_id, mask_name)
+                yield mask_name, self._mask_image(camera_id, mask_name)
 
 
 class BaseSensorComponentWriter(ComponentWriter):
@@ -1665,22 +1747,22 @@ class BaseRayBundleSensorComponentReader(BaseSensorComponentReader):
         return await return_array.read_async((return_index, Ellipsis))
 
 
-class CameraSensorComponent:
-    """Camera sensor data component"""
+class ImageCameraSensorComponent:
+    """Image camera sensor data component: cameras storing each frame as an encoded image"""
 
     COMPONENT_NAME: str = "cameras"
 
     class Writer(BaseSensorComponentWriter):
-        """Camera sensor data component writer"""
+        """Image camera sensor data component writer"""
 
         @staticmethod
         def get_component_name() -> str:
-            """Returns the base name of the current camera sensor component"""
-            return CameraSensorComponent.COMPONENT_NAME
+            """Returns the base name of the current image camera sensor component"""
+            return ImageCameraSensorComponent.COMPONENT_NAME
 
         @staticmethod
         def get_component_version() -> str:
-            """Returns the version of the current camera sensor component"""
+            """Returns the version of the current image camera sensor component"""
             return "v1"
 
         def __init__(self, component_group: nodes.Group, sequence_timestamp_interval_us: HalfClosedInterval) -> None:
@@ -1695,17 +1777,21 @@ class CameraSensorComponent:
             if self._image_format is not None:
                 self._frames_group.update_attrs({"image_format": self._image_format})
 
-        def store_frame(
+        def store_image(
             self,
-            # image data
-            image_binary_data: bytes,
-            image_format: str,
+            image: EncodedImage,
             # start-of-frame / end-of-frame timestamps
             frame_timestamps_us: npt.NDArray[np.uint64],
             # generic per-frame data (key-value pairs, *not* dimension / dtype validated) and meta-data
             generic_data: Dict[str, npt.NDArray[Any]],
             generic_meta_data: JsonDocumentLike,
         ) -> "Self":
+            """Stores a frame with its encoded image (all frames of a camera share their image encoding)"""
+            # Catches calls migrated from store_frame() that still pass the image's bytes (and format)
+            if not isinstance(image, EncodedImage):
+                raise TypeError(f"store_image() takes an EncodedImage, got {type(image).__name__}")
+            image_format = image.encoding.codec.value
+
             # All frames of a camera share their image format
             if self._image_format is None:
                 self._image_format = image_format
@@ -1719,61 +1805,172 @@ class CameraSensorComponent:
             frame_group = self._store_base_frame(frame_timestamps_us, generic_data, generic_meta_data)
 
             # Store image data (uncompressed, as already encoded)
-            frame_group.create_bytes_array("image", image_binary_data, attributes={"format": image_format})
+            frame_group.create_bytes_array("image", image.data, attributes={"format": image_format})
 
             return self
 
+        @deprecated(
+            "store_frame() is deprecated, use store_image(EncodedImage(image_binary_data, image_format), ...) instead",
+            category=NCoreDeprecationWarning,
+        )
+        def store_frame(
+            self,
+            image_binary_data: bytes,
+            image_format: str,
+            frame_timestamps_us: npt.NDArray[np.uint64],
+            generic_data: Dict[str, npt.NDArray[Any]],
+            generic_meta_data: JsonDocumentLike,
+        ) -> "Self":
+            """Stores a frame with its encoded image data of a codec name (deprecated: use :meth:`store_image`)"""
+            image = EncodedImage(image_binary_data, image_format)
+            return self.store_image(image, frame_timestamps_us, generic_data, generic_meta_data)
+
     class Reader(BaseSensorComponentReader):
-        """Camera sensor data component reader"""
+        """Image camera sensor data component reader (frames by their end-of-frame timestamps)"""
 
         @staticmethod
         def get_component_name() -> str:
             """Returns the base name of the current component"""
-            return CameraSensorComponent.COMPONENT_NAME
+            return ImageCameraSensorComponent.COMPONENT_NAME
 
         @staticmethod
         def supports_component_version(version: str) -> bool:
             """Returns true if the component version is supported by the reader"""
             return version == "v1"
 
-        @property
-        def image_format(self) -> Optional[str]:
-            """The image format shared by all frames of the camera (None for components written by ncore <= 20.0,
-            which only store the format per frame, and for cameras without frames)"""
+        def _stored_image_format(self) -> Optional[str]:
             frames_attrs = self._group.group("frames").attrs
             return cast(str, frames_attrs["image_format"]) if "image_format" in frames_attrs else None
 
+        @functools.cached_property
+        def image_encoding(self) -> ImageEncoding:
+            """The encoding of the camera's images. Raises ValueError for cameras without frames and unsupported
+            codecs."""
+            image_format = self._stored_image_format()
+            if image_format is None:
+                # ncore <= 20.0 stores the format per frame only
+                if not self.frames_count:
+                    raise ValueError(f"The camera {self.instance_name!r} has no frames and no image encoding")
+                image_format = self._image_array(int(self._frames_timestamps_us[0, 1])).attr_str("format")
+            return ImageEncoding.parse(image_format)
+
+        def _image_array(self, timestamp_us: int) -> nodes.Array:
+            return self._group.array(self._frame_path(timestamp_us, "image"))
+
+        def get_encoded_image(self, timestamp_us: int) -> EncodedImage:
+            """Returns the frame's encoded image"""
+            return EncodedImage(self._image_array(timestamp_us).read_bytes(), self.image_encoding)
+
+        async def get_encoded_image_async(self, timestamp_us: int) -> EncodedImage:
+            """Asynchronous :meth:`get_encoded_image`"""
+            return EncodedImage(await self._image_array(timestamp_us).read_bytes_async(), self.image_encoding)
+
+        def get_images(
+            self, timestamps_us: Sequence[int], *, decoders: Optional[CameraDecoders] = None
+        ) -> List[DecodedImage]:
+            """Returns the decoded images of frames, in their order (see :mod:`ncore.data.camera_codecs`)"""
+            return EncodedImage.decode_all(
+                [self.get_encoded_image(timestamp_us) for timestamp_us in timestamps_us], decoders
+            )
+
+        async def get_images_async(
+            self, timestamps_us: Sequence[int], *, decoders: Optional[CameraDecoders] = None
+        ) -> List[DecodedImage]:
+            """Asynchronous :meth:`get_images` (read concurrently, decoded on a worker thread)"""
+            images = await asyncio.gather(
+                *(self.get_encoded_image_async(timestamp_us) for timestamp_us in timestamps_us)
+            )
+            return await run_in_thread(EncodedImage.decode_all, list(images), decoders)
+
+        def get_image(self, timestamp_us: int, *, decoders: Optional[CameraDecoders] = None) -> DecodedImage:
+            """Returns the decoded image of a frame (see :meth:`get_images`)"""
+            return self.get_images([timestamp_us], decoders=decoders)[0]
+
+        async def get_image_async(
+            self, timestamp_us: int, *, decoders: Optional[CameraDecoders] = None
+        ) -> DecodedImage:
+            """Asynchronous :meth:`get_image`"""
+            return (await self.get_images_async([timestamp_us], decoders=decoders))[0]
+
+        # Deprecated APIs (as ncore 20.1)
+
+        @property
+        @deprecated("image_format is deprecated, use image_encoding instead", category=NCoreDeprecationWarning)
+        def image_format(self) -> Optional[str]:
+            """The stored image format of the camera (deprecated: use :attr:`image_encoding`)"""
+            return self._stored_image_format()
+
+        @deprecated(
+            "EncodedImageDataHandle is deprecated, use get_encoded_image() instead", category=NCoreDeprecationWarning
+        )
         class EncodedImageDataHandle:
-            """References encoded image data without loading it"""
+            """References encoded image data without loading it (deprecated: use
+            :meth:`ImageCameraSensorComponent.Reader.get_encoded_image`)"""
 
             def __init__(self, image_array: nodes.Array) -> None:
                 self._image_array = image_array
 
-            def get_data(self) -> types.EncodedImageData:
+            @deprecated("get_data() is deprecated, use get_encoded_image() instead", category=NCoreDeprecationWarning)
+            def get_data(self) -> types.EncodedImageData:  # ty: ignore[deprecated]
                 """Loads the referenced encoded image data to memory"""
-                return types.EncodedImageData(self._image_array.read_bytes(), self._image_array.attr_str("format"))
+                data = self._image_array.read_bytes()
+                return types.EncodedImageData._create(data, self._image_array.attr_str("format"))  # ty: ignore[deprecated]
 
-            async def get_data_async(self) -> types.EncodedImageData:
+            @deprecated(
+                "get_data_async() is deprecated, use get_encoded_image_async() instead",
+                category=NCoreDeprecationWarning,
+            )
+            async def get_data_async(self) -> types.EncodedImageData:  # ty: ignore[deprecated]
                 """Asynchronous :meth:`get_data`"""
-                return types.EncodedImageData(
-                    await self._image_array.read_bytes_async(), self._image_array.attr_str("format")
-                )
+                data = await self._image_array.read_bytes_async()
+                return types.EncodedImageData._create(data, self._image_array.attr_str("format"))  # ty: ignore[deprecated]
 
-        def get_frame_handle(self, timestamp_us: int) -> EncodedImageDataHandle:
-            """Returns the frame's encoded image data"""
-            return self.EncodedImageDataHandle(self._group.array(self._frame_path(timestamp_us, "image")))
+        @deprecated(
+            "get_frame_handle() is deprecated, use get_encoded_image() instead", category=NCoreDeprecationWarning
+        )
+        def get_frame_handle(self, timestamp_us: int) -> EncodedImageDataHandle:  # ty: ignore[deprecated]
+            """Returns a handle of the frame's encoded image data (deprecated: use :meth:`get_encoded_image`)"""
+            return self._frame_handle(timestamp_us)
 
-        def get_frame_data(self, timestamp_us: int) -> types.EncodedImageData:
-            """Returns the frame's encoded image data"""
-            return self.get_frame_handle(timestamp_us).get_data()
+        @deprecated("get_frame_data() is deprecated, use get_encoded_image() instead", category=NCoreDeprecationWarning)
+        def get_frame_data(self, timestamp_us: int) -> types.EncodedImageData:  # ty: ignore[deprecated]
+            """Returns the frame's encoded image data (deprecated: use :meth:`get_encoded_image`)"""
+            return self._frame_data(timestamp_us)
 
-        async def get_frame_data_async(self, timestamp_us: int) -> types.EncodedImageData:
-            """Asynchronous :meth:`get_frame_data`"""
-            return await self.get_frame_handle(timestamp_us).get_data_async()
+        @deprecated(
+            "get_frame_data_async() is deprecated, use get_encoded_image_async() instead",
+            category=NCoreDeprecationWarning,
+        )
+        async def get_frame_data_async(self, timestamp_us: int) -> types.EncodedImageData:  # ty: ignore[deprecated]
+            """Asynchronous :meth:`get_frame_data` (deprecated: use :meth:`get_encoded_image_async`)"""
+            return await self._frame_data_async(timestamp_us)
 
+        @deprecated(
+            "get_frame_image() is deprecated, use get_image().to_pil_image() instead", category=NCoreDeprecationWarning
+        )
         def get_frame_image(self, timestamp_us: int) -> PILImage.Image:
-            """Returns the frame's decoded image data"""
-            return self.get_frame_data(timestamp_us).get_decoded_image()
+            """Returns the frame's decoded image data (deprecated: use :meth:`get_image`)"""
+            return self._frame_data(timestamp_us).get_decoded_image()
+
+        # The deprecated reads of encoded image data, as NCore 20.1: of the stored format, without warnings. Private,
+        # but also called by the deprecated sensor APIs of SequenceLoaderV4 (which warn themselves): public methods
+        # would add API only to deprecate it.
+
+        def _frame_handle(self, timestamp_us: int) -> EncodedImageDataHandle:  # ty: ignore[deprecated]
+            # Constructed without the deprecated class's constructor, which warns
+            handle = object.__new__(self.EncodedImageDataHandle)
+            handle.__init__(self._image_array(timestamp_us))
+            return handle
+
+        def _frame_data(self, timestamp_us: int) -> types.EncodedImageData:  # ty: ignore[deprecated]
+            image_array = self._image_array(timestamp_us)
+            data = image_array.read_bytes()
+            return types.EncodedImageData._create(data, image_array.attr_str("format"))  # ty: ignore[deprecated]
+
+        async def _frame_data_async(self, timestamp_us: int) -> types.EncodedImageData:  # ty: ignore[deprecated]
+            image_array = self._image_array(timestamp_us)
+            data = await image_array.read_bytes_async()
+            return types.EncodedImageData._create(data, image_array.attr_str("format"))  # ty: ignore[deprecated]
 
 
 class LidarSensorComponent:
@@ -2606,27 +2803,28 @@ class CameraLabelsComponent:
             def generic_meta_data(self) -> JsonDocument:
                 return self._generic_meta_data
 
-            def get_data(self) -> npt.NDArray[Any]:
+            def get_data(self, *, decoders: Optional[CameraDecoders] = None) -> npt.NDArray[Any]:
                 """Load and return the label data as a numpy array.
 
                 For RAW encoding, applies de-quantization if specified in the schema.
-                For IMAGE_ENCODED encoding, decodes the image bytes via PIL.
+                For IMAGE_ENCODED encoding, decodes the stored values of the image with the image decoder of
+                ``decoders`` (see :mod:`ncore.data.camera_codecs`), single-band images as [H, W].
                 """
                 data = self._label_group.array("data")
                 if self._descriptor.label_schema.encoding == types.LabelEncoding.RAW:
                     return self._decode_raw(data.read())
                 elif self._descriptor.label_schema.encoding == types.LabelEncoding.IMAGE_ENCODED:
-                    return self._decode_image(data.read_bytes())
+                    return self._decode_image(data.read_bytes(), decoders)
                 else:
                     raise ValueError(f"Unsupported label encoding: {self._descriptor.label_schema.encoding}")
 
-            async def get_data_async(self) -> npt.NDArray[Any]:
-                """Asynchronous :meth:`get_data`"""
+            async def get_data_async(self, *, decoders: Optional[CameraDecoders] = None) -> npt.NDArray[Any]:
+                """Asynchronous :meth:`get_data` (image-encoded labels decoded on a worker thread)"""
                 data = self._label_group.array("data")
                 if self._descriptor.label_schema.encoding == types.LabelEncoding.RAW:
                     return self._decode_raw(await data.read_async())
                 elif self._descriptor.label_schema.encoding == types.LabelEncoding.IMAGE_ENCODED:
-                    return self._decode_image(await data.read_bytes_async())
+                    return await run_in_thread(self._decode_image, await data.read_bytes_async(), decoders)
                 else:
                     raise ValueError(f"Unsupported label encoding: {self._descriptor.label_schema.encoding}")
 
@@ -2638,8 +2836,11 @@ class CameraLabelsComponent:
                     )
                 return arr
 
-            def _decode_image(self, raw_bytes: bytes) -> npt.NDArray[Any]:
-                return np.asarray(PILImage.open(io.BytesIO(raw_bytes)), dtype=self._descriptor.label_schema.dtype)
+            def _decode_image(self, raw_bytes: bytes, decoders: Optional[CameraDecoders]) -> npt.NDArray[Any]:
+                schema = self._descriptor.label_schema
+                image = EncodedImage(raw_bytes, ImageEncoding.parse(unpack_optional(schema.encoded_format)))
+                array = image.decode(decoders).to_numpy()
+                return np.asarray(array[..., 0] if array.shape[-1] == 1 else array, dtype=schema.dtype)
 
             def get_encoded_data(self) -> Optional[bytes]:
                 """Return the raw encoded bytes for IMAGE_ENCODED labels, or None for RAW."""
@@ -2659,3 +2860,19 @@ class CameraLabelsComponent:
             return self.CameraLabelHandle(
                 label_group, self._descriptor, timestamp_us, label_group.attr_dict("generic_meta_data")
             )
+
+
+if TYPE_CHECKING:
+
+    @deprecated("CameraSensorComponent is deprecated, use ImageCameraSensorComponent instead")
+    class CameraSensorComponent(ImageCameraSensorComponent):
+        """Deprecated: use :class:`ImageCameraSensorComponent`"""
+
+
+#: The deprecated names of renamed components (removed in the next major version)
+_DEPRECATED_ALIASES = {"CameraSensorComponent": (ImageCameraSensorComponent, "ImageCameraSensorComponent")}
+
+
+def __getattr__(name: str) -> Any:
+    # The deprecated names are the components themselves (isinstance checks keep working), warning on use
+    return deprecated_alias(__name__, _DEPRECATED_ALIASES, name)
