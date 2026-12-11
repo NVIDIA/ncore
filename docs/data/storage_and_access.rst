@@ -231,13 +231,33 @@ step:
 
    loader = SequenceLoaderV4.open([Path("sequence.json")])  # or SequenceLoaderV4.open_async(...)
 
+.. _reading_camera_images:
+
+Reading Camera Images
+~~~~~~~~~~~~~~~~~~~~~
+
+Cameras return the images of frames encoded (``get_encoded_image``) or decoded (``get_image`` / ``get_images``, as
+:class:`~ncore.data.camera_codecs.DecodedImage`), and their masks decoded (``get_masks``); all have ``*_async``
+variants. Decoded images hold the stored values; see :ref:`camera_codecs` for decoders and conversions:
+
+.. code-block:: python
+
+   import torch
+
+   camera = loader.get_camera_sensor("camera_front")
+   encoded = camera.get_encoded_image(0)  # EncodedImage: data and encoding
+   image = camera.get_image(0)  # DecodedImage of shape [H, W, C]
+   array = image.to_numpy()  # read-only numpy array (CPU images)
+   tensor = torch.from_dlpack(image)  # without copies
+   rgb = image.as_rgb()  # [H, W, 3] uint8 (grayscale / RGB / RGBA camera images)
+
 .. _async_reads:
 
 Asynchronous Reads
 ~~~~~~~~~~~~~~~~~~
 
 All component reader methods reading array data have asynchronous variants
-(``*_async``, e.g. ``get_frame_data_async``, ``get_frame_ray_bundle_data_async``,
+(``*_async``, e.g. ``get_encoded_image_async``, ``get_frame_ray_bundle_data_async``,
 ``get_generic_data_async``), returning the same data. Awaiting multiple reads
 concurrently overlaps their I/O and decompression (e.g., range requests to remote
 storage), and the running event loop isn't blocked (blocking work, such as
@@ -307,7 +327,7 @@ synchronously. Custom components can implement asynchronous accessors via
    On remote storage (e.g., ``s3://`` archives), the synchronous and the asynchronous
    (``*_async``) reader APIs fetch data differently:
 
-   * **Synchronous APIs** (e.g. ``get_frame_data``, ``get_frame_ray_bundle_data``) read
+   * **Synchronous APIs** (e.g. ``get_encoded_image``, ``get_frame_ray_bundle_data``) read
      through a buffered file object, one request at a time: each request fetches a block
      of ``default_block_size`` bytes, cached per ``default_cache_type`` (see
      :ref:`cloud_storage_access`). Reads of nearby data are served from cached blocks.
@@ -347,7 +367,7 @@ point-clouds and camera-label protocols) have asynchronous counterparts in
 ``AsyncPointCloudsSourceProtocol`` and ``AsyncCameraLabelsProtocol``. Each extends its
 synchronous protocol: it provides the complete synchronous API (metadata, poses,
 timestamps, synchronous reads) plus ``*_async`` variants of the methods reading data
-from storage (e.g. ``get_frame_data_async``, ``get_frame_point_cloud_async``,
+from storage (e.g. ``get_images_async``, ``get_frame_point_cloud_async``,
 ``get_pc_async``). Accessors return the asynchronous protocols (e.g.
 ``AsyncSequenceLoaderProtocol.get_camera_sensor`` returns an
 ``AsyncCameraSensorProtocol``), so a single loader reference serves synchronous and
@@ -355,13 +375,11 @@ asynchronous code:
 
 .. code-block:: python
 
-   import asyncio
-
    from ncore.data import AsyncSequenceLoaderProtocol
 
    async def load_frames(loader: AsyncSequenceLoaderProtocol, camera_id: str, frame_indices):
        camera = loader.get_camera_sensor(camera_id)
-       return await asyncio.gather(*(camera.get_frame_data_async(i) for i in frame_indices))
+       return await camera.get_images_async(frame_indices)
 
 ``SequenceLoaderV4`` implements the asynchronous protocols: its asynchronous reads use the
 component readers' asynchronous reads (see :ref:`async_reads`), e.g.
@@ -369,10 +387,9 @@ component readers' asynchronous reads (see :ref:`async_reads`), e.g.
 concurrently, and lidar / radar point-clouds sources adapted via
 ``get_point_clouds_source`` read their point clouds asynchronously (``get_pc_async``).
 
-Image decoding is not part of the asynchronous APIs: it's CPU work, which callers run
-where it suits them (e.g., in a thread or process pool) on the encoded data returned by
-``get_frame_data_async``. Loaders without asynchronous reads only implement the
-synchronous protocols; use ``isinstance(loader, AsyncSequenceLoaderProtocol)`` to check.
+Asynchronous decoded reads (e.g., ``get_images_async``) decode on a worker thread.
+Loaders without asynchronous reads only implement the synchronous protocols; use
+``isinstance(loader, AsyncSequenceLoaderProtocol)`` to check.
 
 .. _async_opening:
 

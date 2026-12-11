@@ -27,7 +27,7 @@ from ncore.impl.data.compat import (
     AsyncSequenceLoaderProtocol,
     CameraLabelsProtocol,
     CameraSensorProtocol,
-    EncodedImageHandle,
+    EncodedImageHandle,  # ty: ignore[deprecated]
     LidarSensorProtocol,
     PointCloudsSourceProtocol,
     RadarSensorProtocol,
@@ -36,6 +36,7 @@ from ncore.impl.data.compat import (
     SensorProtocol,
     SequenceLoaderProtocol,
 )
+from ncore.impl.data.deprecation import NCoreDeprecationWarning
 from ncore.impl.data.json_types import Json, JsonDocument, JsonDocumentLike, JsonLike
 from ncore.impl.data.types import (
     BBox3,
@@ -46,7 +47,8 @@ from ncore.impl.data.types import (
     ConcreteExternalDistortionParametersUnion,
     ConcreteLidarModelParametersUnion,
     CuboidTrackObservation,
-    EncodedImageData,
+    DLPackArray,
+    EncodedImageData,  # ty: ignore[deprecated]
     ExternalDistortionParameters,
     FrameTimepoint,
     FThetaCameraModelParameters,
@@ -112,6 +114,8 @@ __all__ = [
     "LabelSchema",
     "CameraLabelDescriptor",
     "FOV",
+    "DLPackArray",
+    "NCoreDeprecationWarning",
     # JSON values of attributes / meta data (as read, and accepted for writing)
     "Json",
     "JsonDocument",

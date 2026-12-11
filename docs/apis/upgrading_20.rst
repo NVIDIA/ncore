@@ -6,6 +6,59 @@
 Upgrading from NCore 19.x
 =========================
 
+NCore 20.2: camera images
+-------------------------
+
+Camera images are read via :mod:`ncore.data.camera_codecs` (see :ref:`reading_camera_images`). The previous image
+APIs keep working as in 20.1, but are deprecated (removal in the next major version) and warn with
+:class:`~ncore.data.NCoreDeprecationWarning`:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Deprecated
+     - Replacement
+   * - ``get_frame_image(i)``
+     - ``get_image(i).to_pil_image()`` (stored values); RGB via ``.as_rgb()``
+   * - ``get_frame_image_array(i)``
+     - ``get_image(i).to_numpy()`` (stored values); RGB via ``.as_rgb()``
+   * - ``get_frame_data(i)`` / ``get_frame_data_async(i)``
+     - ``get_encoded_image(i)`` / ``get_encoded_image_async(i)``
+   * - ``get_frame_handle(i)``, ``EncodedImageHandle``
+     - ``get_encoded_image(i)``
+   * - ``EncodedImageData``
+     - ``EncodedImage``
+   * - ``CameraSensorComponent.Reader.image_format``
+     - ``image_encoding``
+   * - ``get_mask_images()`` / ``get_mask_images_async()``
+     - ``get_masks()`` / ``get_masks_async()`` (each ``.to_pil_image()``)
+   * - ``get_camera_mask_image(...)`` (``_async``)
+     - ``get_camera_mask(...)`` (``_async``), then ``.to_pil_image()``
+   * - ``get_camera_mask_images(...)``
+     - ``get_camera_masks(...)`` (each ``.to_pil_image()``)
+
+The new reads return stored values (e.g., grayscale images as ``[H, W, 1]``, palette masks as indices); use
+``as_rgb()`` for RGB camera images.
+
+``store_frame(image_binary_data, image_format, ...)`` is not deprecated; ``store_frame(image=EncodedImage(...), ...)``
+is equivalent. Both reject codecs outside ``ImageEncoding.Codec`` and store the normalized codec name (e.g.,
+``"jpg"`` as ``"jpeg"``).
+
+Breaking changes:
+
+* Implementations of the compatibility protocols add the new members (``image_encoding``, ``set_decoders``,
+  ``get_encoded_image``, ``get_images``, ``get_masks`` and their ``*_async`` variants, ``decoders=`` of
+  ``get_camera_sensor`` and of label ``get_data``).
+* Images stored in formats outside ``ImageEncoding.Codec`` don't decode via the new reads (the deprecated reads keep
+  decoding them). ``store_frame`` rejects such formats and stores aliases normalized (e.g., ``"jpg"`` as ``"jpeg"``).
+* The wheel requires ``typing_extensions>=4.7``.
+
+To find uses of deprecated APIs, turn the warnings into errors by their category, e.g., ``pytest -W
+error::ncore.data.NCoreDeprecationWarning`` or ``filterwarnings = error::ncore.data.NCoreDeprecationWarning`` in the
+pytest configuration (only in test runs importing NCore: pytest fails on categories it can't import). Type checkers
+and IDEs flag the deprecated APIs as well (PEP 702).
+
 NCore 20 keeps the data format: data written by NCore 19.x is read by NCore 20, and data written by NCore 20 in zarr
 format v2 (the default) is read by NCore 19.x. This page lists the API changes of NCore 20 relative to the latest
 NCore 19.x release (19.9), by area; changes that already shipped in an earlier 19.x release are marked with that

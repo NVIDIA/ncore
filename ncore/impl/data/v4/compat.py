@@ -37,11 +37,14 @@ from typing import (
 import numpy as np
 import PIL.Image as PILImage
 
-from typing_extensions import override
+from typing_extensions import deprecated, override
 from upath import UPath
 
 from ncore.impl.common.transformations import HalfClosedInterval, MotionCompensator, PoseGraphInterpolator
 from ncore.impl.common.util import unpack_optional
+from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
+from ncore.impl.data.camera_codecs.decoders import CameraDecoders, _merge_decoders
+from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
 from ncore.impl.data.compat import (
     AsyncCameraLabelsProtocol,
     AsyncCameraSensorProtocol,
@@ -54,12 +57,14 @@ from ncore.impl.data.compat import (
     AsyncSequenceLoaderProtocol,
     RayBundleSensorProtocol,
 )
+from ncore.impl.data.deprecation import NCoreDeprecationWarning
 from ncore.impl.data.itar import DEFAULT_INDEX_TAIL_READ_SIZE, IndexTailRetention
 from ncore.impl.data.json_types import JsonDocument
 from ncore.impl.data.types import (
     CameraLabelDescriptor,
     CameraModelParameters,
     CuboidTrackObservation,
+    EncodedImageData,  # ty: ignore[deprecated]
     FrameTimepoint,
     LabelCategory,
     LabelType,
@@ -433,11 +438,13 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
             pose_graph: PoseGraphInterpolator,
             model_parameters: CameraModelParameters,
             mask_reader: Optional[MasksComponent.Reader] = None,
+            decoders: Optional[CameraDecoders] = None,
         ):
             super().__init__(reader, pose_graph=pose_graph)
 
             self._mask_reader: Optional[MasksComponent.Reader] = mask_reader
             self._model_parameters: CameraModelParameters = model_parameters
+            self._decoders: Optional[CameraDecoders] = decoders
 
         @property
         def camera_reader(self) -> CameraSensorComponent.Reader:
@@ -449,35 +456,125 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
             """Returns parameters specific to the camera's intrinsic model"""
             return self._model_parameters
 
+        @property
         @override
-        def get_mask_images(self) -> Dict[str, PILImage.Image]:
-            """Returns all available named camera mask images"""
+        def image_encoding(self) -> ImageEncoding:
+            return self.camera_reader.image_encoding
 
-            # No mask reader available, return empty dict
+        @override
+        def set_decoders(self, decoders: Optional[CameraDecoders]) -> None:
+            self._decoders = decoders
+
+        def _timestamp_us(self, frame_index: int) -> int:
+            return int(self.frames_timestamps_us[frame_index, FrameTimepoint.END.value])
+
+        @override
+        def get_encoded_image(self, frame_index: int) -> EncodedImage:
+            return self.camera_reader.get_encoded_image(self._timestamp_us(frame_index))
+
+        @override
+        async def get_encoded_image_async(self, frame_index: int) -> EncodedImage:
+            return await self.camera_reader.get_encoded_image_async(self._timestamp_us(frame_index))
+
+        @override
+        def get_images(
+            self, frame_indices: Sequence[int], *, decoders: Optional[CameraDecoders] = None
+        ) -> List[DecodedImage]:
+            return self.camera_reader.get_images(
+                [self._timestamp_us(i) for i in frame_indices], decoders=_merge_decoders(decoders, self._decoders)
+            )
+
+        @override
+        async def get_images_async(
+            self, frame_indices: Sequence[int], *, decoders: Optional[CameraDecoders] = None
+        ) -> List[DecodedImage]:
+            return await self.camera_reader.get_images_async(
+                [self._timestamp_us(i) for i in frame_indices], decoders=_merge_decoders(decoders, self._decoders)
+            )
+
+        @override
+        def get_masks(self, *, decoders: Optional[CameraDecoders] = None) -> Dict[str, DecodedImage]:
             if self._mask_reader is None:
                 return {}
-
-            return dict(self._mask_reader.get_camera_mask_images(self.sensor_id))
+            return self._mask_reader.get_camera_masks(
+                self.sensor_id, decoders=_merge_decoders(decoders, self._decoders)
+            )
 
         @override
-        async def get_mask_images_async(self) -> Dict[str, PILImage.Image]:
-            """Returns all available named camera mask images, read asynchronously (concurrently)"""
+        async def get_masks_async(self, *, decoders: Optional[CameraDecoders] = None) -> Dict[str, DecodedImage]:
+            if self._mask_reader is None:
+                return {}
+            return await self._mask_reader.get_camera_masks_async(
+                self.sensor_id, decoders=_merge_decoders(decoders, self._decoders)
+            )
 
+        # Deprecated APIs (as ncore 20.1)
+
+        @override
+        @deprecated(
+            "get_mask_images() is deprecated, use get_masks() (each .to_pil_image()) instead",
+            category=NCoreDeprecationWarning,
+        )
+        def get_mask_images(self) -> Dict[str, PILImage.Image]:
+            """Returns all available named camera mask images, as stored (deprecated: use :meth:`get_masks`)"""
+            if self._mask_reader is None:
+                return {}
+            names = self._mask_reader.get_camera_mask_names(self.sensor_id)
+            return {name: self._mask_reader._mask_image(self.sensor_id, name) for name in names}
+
+        @override
+        @deprecated(
+            "get_mask_images_async() is deprecated, use get_masks_async() (each .to_pil_image()) instead",
+            category=NCoreDeprecationWarning,
+        )
+        async def get_mask_images_async(self) -> Dict[str, PILImage.Image]:
+            """Asynchronous :meth:`get_mask_images` (deprecated: use :meth:`get_masks_async`)"""
             if (mask_reader := self._mask_reader) is None:
                 return {}
-
-            mask_names = mask_reader.get_camera_mask_names(self.sensor_id)
-            images = await asyncio.gather(
-                *(mask_reader.get_camera_mask_image_async(self.sensor_id, mask_name) for mask_name in mask_names)
-            )
-            return dict(zip(mask_names, images))
+            names = mask_reader.get_camera_mask_names(self.sensor_id)
+            images = await asyncio.gather(*(mask_reader._mask_image_async(self.sensor_id, name) for name in names))
+            return dict(zip(names, images))
 
         @override
-        def get_frame_handle(self, frame_index: int) -> AsyncCameraSensorProtocol.EncodedImageDataHandleProtocol:
-            """Returns the frame's encoded image data"""
-            return self.camera_reader.get_frame_handle(
-                self.frames_timestamps_us[frame_index, FrameTimepoint.END.value].item()
-            )
+        @deprecated(
+            "get_frame_handle() is deprecated, use get_encoded_image() instead", category=NCoreDeprecationWarning
+        )
+        def get_frame_handle(
+            self,
+            frame_index: int,
+        ) -> AsyncCameraSensorProtocol.EncodedImageDataHandleProtocol:  # ty: ignore[deprecated]
+            """Returns the frame's encoded image data (deprecated: use :meth:`get_encoded_image`)"""
+            return self.camera_reader._frame_handle(self._timestamp_us(frame_index))
+
+        # (the stored format, as ncore 20.1: also of codecs unsupported by the new reads)
+
+        @override
+        @deprecated("get_frame_data() is deprecated, use get_encoded_image() instead", category=NCoreDeprecationWarning)
+        def get_frame_data(self, frame_index: int) -> EncodedImageData:  # ty: ignore[deprecated]
+            return self.camera_reader._frame_data(self._timestamp_us(frame_index))
+
+        @override
+        @deprecated(
+            "get_frame_data_async() is deprecated, use get_encoded_image_async() instead",
+            category=NCoreDeprecationWarning,
+        )
+        async def get_frame_data_async(self, frame_index: int) -> EncodedImageData:  # ty: ignore[deprecated]
+            return await self.camera_reader._frame_data_async(self._timestamp_us(frame_index))
+
+        @override
+        @deprecated(
+            "get_frame_image() is deprecated, use get_image().to_pil_image() instead", category=NCoreDeprecationWarning
+        )
+        def get_frame_image(self, frame_index: int) -> PILImage.Image:
+            return self.camera_reader._frame_data(self._timestamp_us(frame_index)).get_decoded_image()
+
+        @override
+        @deprecated(
+            "get_frame_image_array() is deprecated, use get_image().to_numpy() instead",
+            category=NCoreDeprecationWarning,
+        )
+        def get_frame_image_array(self, frame_index: int) -> npt.NDArray[np.uint8]:
+            return np.asarray(self.camera_reader._frame_data(self._timestamp_us(frame_index)).get_decoded_image())
 
     @staticmethod
     def _sensor_reader(readers: Mapping[str, CR], sensor_id: str, sensor_type: str) -> CR:
@@ -489,12 +586,15 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         return reader
 
     @override
-    def get_camera_sensor(self, sensor_id: str) -> AsyncCameraSensorProtocol:
+    def get_camera_sensor(
+        self, sensor_id: str, *, decoders: Optional[CameraDecoders] = None
+    ) -> AsyncCameraSensorProtocol:
         return self.CameraSensor(
             reader=self._sensor_reader(self._cameras_readers, sensor_id, "camera"),
             mask_reader=self._masks_reader,
             pose_graph=self._pose_graph,
             model_parameters=self._intrinsics_reader.get_camera_model_parameters(sensor_id),
+            decoders=decoders,
         )
 
     class RayBundleSensor(Sensor, AsyncRayBundleSensorProtocol):

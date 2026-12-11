@@ -1,0 +1,56 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The decoders of camera reads (documented in :mod:`ncore.data.camera_codecs`)"""
+
+from __future__ import annotations
+
+from typing import List, Optional, Sequence
+
+from typing_extensions import TypedDict
+
+from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
+from ncore.impl.data.camera_codecs.image import EncodedImage, ImageDecoder, PILImageDecoder
+
+
+class CameraDecoders(TypedDict, total=False):
+    """The decoders of camera reads, by camera kind (missing kinds: the built-in decoders)"""
+
+    #: The decoder of images (built-in: :class:`PILImageDecoder`)
+    image: ImageDecoder
+
+
+_BUILTIN_IMAGE_DECODER = PILImageDecoder()
+
+
+def _decode_images(images: Sequence[EncodedImage], decoders: Optional[CameraDecoders]) -> List[DecodedImage]:
+    """Decodes images (of one encoding) with the image decoder of ``decoders``, else the built-in one.
+
+    Raises LookupError if the decoder doesn't support the encoding of the images.
+    """
+    if not images:
+        return []
+    decoder = (decoders or {}).get("image") or _BUILTIN_IMAGE_DECODER
+    encoding = images[0].encoding
+    if not decoder.supports(encoding):
+        raise LookupError(f"The image decoder {decoder!r} doesn't support {encoding.codec.value} images")
+    return [DecodedImage(array) for array in decoder.decode_images(images)]
+
+
+def _merge_decoders(read: Optional[CameraDecoders], sensor: Optional[CameraDecoders]) -> Optional[CameraDecoders]:
+    """The decoders of a read of a sensor: per kind, the read's decoder takes precedence over the sensor's"""
+    if not sensor:
+        return read
+    return {**sensor, **(read or {})}

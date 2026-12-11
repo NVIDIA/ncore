@@ -48,7 +48,6 @@ from ncore.impl.data.compat import (
 )
 from ncore.impl.data.types import (
     CameraLabelDescriptor,
-    EncodedImageData,
     FrameTimepoint,
     LabelEncoding,
     LabelSchema,
@@ -166,37 +165,28 @@ class TestSequenceLoaderV4AsyncReads(_AsyncReadsTestCase):
             AsyncPointCloudsSourceProtocol,
         )
 
-    def test_camera_frame_data(self) -> None:
+    def test_camera_encoded_images(self) -> None:
         camera = self.loader.get_camera_sensor("camera_front_wide_120fov")
         for frame_index in (0, camera.frames_count - 1):
             with self.subTest(frame_index=frame_index):
-                expected = camera.get_frame_data(frame_index)
-                data = self.run_async(camera.get_frame_data_async(frame_index), expected_reads=1)
-                self.assertIsInstance(data, EncodedImageData)
-                self.assertEqual(data.get_encoded_image_data(), expected.get_encoded_image_data())
-                self.assertEqual(data.get_encoded_image_format(), expected.get_encoded_image_format())
-                handle_data = self.run_async(camera.get_frame_handle(frame_index).get_data_async(), expected_reads=1)
-                self.assertEqual(handle_data.get_encoded_image_data(), expected.get_encoded_image_data())
+                image = self.run_async(camera.get_encoded_image_async(frame_index), expected_reads=1)
+                self.assertEqual(image, camera.get_encoded_image(frame_index))
 
-    def test_camera_frames_concurrently(self) -> None:
+    def test_camera_images_concurrently(self) -> None:
         camera = self.loader.get_camera_sensor("camera_front_wide_120fov")
         frame_indices = list(range(camera.frames_count))
+        images = self.run_async(camera.get_images_async(frame_indices), expected_reads=len(frame_indices))
+        for frame_index, image in zip(frame_indices, images):
+            np.testing.assert_array_equal(image.to_numpy(), camera.get_image(frame_index).to_numpy())
 
-        async def read_all() -> Tuple[EncodedImageData, ...]:
-            return tuple(await asyncio.gather(*(camera.get_frame_data_async(i) for i in frame_indices)))
-
-        frames = self.run_async(read_all(), expected_reads=len(frame_indices))
-        for frame_index, data in zip(frame_indices, frames):
-            self.assertEqual(data.get_encoded_image_data(), camera.get_frame_data(frame_index).get_encoded_image_data())
-
-    def test_camera_mask_images(self) -> None:
+    def test_camera_masks(self) -> None:
         camera = self.loader.get_camera_sensor("camera_front_wide_120fov")
-        expected = camera.get_mask_images()
+        expected = camera.get_masks()
         self.assertTrue(expected)
-        masks = self.run_async(camera.get_mask_images_async(), expected_reads=len(expected))
+        masks = self.run_async(camera.get_masks_async(), expected_reads=len(expected))
         self.assertEqual(list(masks), list(expected))
-        for name, image in masks.items():
-            np.testing.assert_array_equal(np.asarray(image), np.asarray(expected[name]))
+        for name, mask in masks.items():
+            np.testing.assert_array_equal(mask.to_numpy(), expected[name].to_numpy())
 
     def test_sensor_generic_data(self) -> None:
         radar = self.loader.get_radar_sensor(self.loader.radar_ids[0])
@@ -452,7 +442,7 @@ class TestSequenceLoaderV4MotionCompensation(_AsyncReadsTestCase):
             pose_graph=loader.pose_graph,
             model_parameters=loader.get_camera_sensor(loader.camera_ids[0]).model_parameters,
         )
-        self.assertEqual(camera.get_mask_images(), {})
+        self.assertEqual(camera.get_masks(), {})
 
 
 class TestSequenceLoaderV4Open(unittest.TestCase):
@@ -466,8 +456,8 @@ class TestSequenceLoaderV4Open(unittest.TestCase):
         self.assertEqual(loader.camera_ids, expected.camera_ids)
         self.assertEqual(loader.lidar_ids, expected.lidar_ids)
         self.assertEqual(
-            loader.get_camera_sensor("camera_front_wide_120fov").get_frame_data(0).get_encoded_image_data(),
-            expected.get_camera_sensor("camera_front_wide_120fov").get_frame_data(0).get_encoded_image_data(),
+            loader.get_camera_sensor("camera_front_wide_120fov").get_encoded_image(0),
+            expected.get_camera_sensor("camera_front_wide_120fov").get_encoded_image(0),
         )
 
     def test_parameters_are_passed_through(self) -> None:
@@ -496,7 +486,7 @@ class TestSequenceLoaderV4Open(unittest.TestCase):
         lidar = loader.get_lidar_sensor(loader.lidar_ids[0])
         assert isinstance(lidar, SequenceLoaderV4.RayBundleSensor)
         self.assertIs(lidar.motion_compensator.parameters, parameters)
-        self.assertEqual(loader.get_camera_sensor(loader.camera_ids[0]).get_mask_images(), {})
+        self.assertEqual(loader.get_camera_sensor(loader.camera_ids[0]).get_masks(), {})
         self.assertEqual(list(loader.get_cuboid_track_observations()), [])
 
     def test_same_parameters_as_open_async(self) -> None:
@@ -560,8 +550,8 @@ class TestSequenceLoaderV4OpenAsync(unittest.TestCase):
             camera.frames_timestamps_us, expected.get_camera_sensor("camera_front_wide_120fov").frames_timestamps_us
         )
         self.assertEqual(
-            asyncio.run(camera.get_frame_data_async(0)).get_encoded_image_data(),
-            expected.get_camera_sensor("camera_front_wide_120fov").get_frame_data(0).get_encoded_image_data(),
+            asyncio.run(camera.get_encoded_image_async(0)),
+            expected.get_camera_sensor("camera_front_wide_120fov").get_encoded_image(0),
         )
 
     def test_open_many_concurrently(self) -> None:
