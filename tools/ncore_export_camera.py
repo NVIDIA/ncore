@@ -18,14 +18,21 @@ import logging
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Tuple, Union
+from typing import Literal, Optional, Tuple, Union, cast
 
 import click
 import cv2
 import numpy as np
 import tqdm
 
-from ncore.data import CameraModelParameters, IdealPinholeCameraModelParameters, SequenceLoaderProtocol
+from ncore.data import (
+    AnyCameraSensorProtocol,
+    CameraKind,
+    CameraModelParameters,
+    IdealPinholeCameraModelParameters,
+    ImageCameraSensorProtocol,
+    SequenceLoaderProtocol,
+)
 from ncore.data.v4 import SequenceComponentGroupsReader, SequenceLoaderV4
 from ncore.impl.data.types import encode_camera_model_parameters
 from ncore.impl.data.util import padded_index_string
@@ -64,6 +71,8 @@ class CLIBaseParams:
     stop_frame: Optional[int]
     step_frame: Optional[int]
     encode_images: bool
+    image_format: Literal["jpeg", "png"]
+    jpeg_quality: int
     timestamp_image_names: bool
     encode_video: bool
     encode_video_fps: int
@@ -76,7 +85,7 @@ class CLIBaseParams:
 @click.group()
 @click.option("--output-dir", type=str, help="Path to the output folder", required=True)
 @click.option(
-    "--camera-id", type=str, help="Camera sensor to export image frames for", default="camera_front_wide_120fov"
+    "--camera-id", type=str, help="Camera sensor (image or video camera) to export", default="camera_front_wide_120fov"
 )
 @click.option(
     "--start-frame", type=click.IntRange(min=0, max_open=True), help="Initial frame to be exported", default=None
@@ -90,7 +99,26 @@ class CLIBaseParams:
     help="Step used to downsample the number of frames",
     default=None,
 )
-@click.option("--encode-images/--no-encode-images", is_flag=True, default=True, help="Encode image files for frames")
+@click.option(
+    "--encode-images/--no-encode-images",
+    is_flag=True,
+    default=True,
+    help="Write image files of the frames: the stored images of image cameras as they are (not re-encoded), unless "
+    "rectified; frames of video cameras and rectified frames re-encoded as --image-format",
+)
+@click.option(
+    "--image-format",
+    type=click.Choice(["jpeg", "png"]),
+    default="jpeg",
+    help="Format of re-encoded images (frames of video cameras, rectified frames)",
+)
+@click.option(
+    "--jpeg-quality",
+    type=click.IntRange(min=1, max=100),
+    # The quality of the PAI converter's JPEG images (tools/data_converter/pai/converter.py)
+    default=93,
+    help="JPEG quality (1-100) of re-encoded JPEG images",
+)
 @click.option(
     "--timestamp-image-names/--no-timestamp-image-names",
     is_flag=True,
@@ -225,12 +253,43 @@ def _build_rectificator(
     return Rectificator(source_model, target_model), target_parameters
 
 
+class _FrameImage:
+    """The image of a frame to export: the stored image of image cameras (when not rectified: written as is), else the
+    decoded (and rectified) image, decoded once"""
+
+    def __init__(self, sensor: AnyCameraSensorProtocol, rectificator: Optional[Rectificator], frame_index: int) -> None:
+        self._sensor, self._rectificator, self._frame_index = sensor, rectificator, frame_index
+        self._rgb: Optional[np.ndarray] = None
+
+    def rgb(self) -> np.ndarray:
+        """Returns the decoded (and rectified) image [H, W, 3] uint8"""
+        if self._rgb is None:
+            rgb = self._sensor.get_image(self._frame_index).as_rgb().to_numpy()
+            if self._rectificator is not None:
+                rgb = self._rectificator.apply(rgb).cpu().numpy().astype(np.uint8)
+            self._rgb = rgb
+        return self._rgb
+
+    def write(self, path: Path, params: CLIBaseParams) -> None:
+        """Writes the image (``path`` without suffix): stored images of image cameras as they are (unless rectified),
+        others re-encoded as ``--image-format``"""
+        if self._sensor.kind is CameraKind.IMAGE and self._rectificator is None:
+            stored = cast(ImageCameraSensorProtocol, self._sensor).get_encoded_image(self._frame_index)
+            path.with_suffix(f".{stored.encoding.codec.value}").write_bytes(stored.data)
+            return
+        bgr = self.rgb()[..., ::-1]  # cv2 takes BGR
+        if params.image_format == "jpeg":
+            cv2.imwrite(str(path.with_suffix(".jpeg")), bgr, [cv2.IMWRITE_JPEG_QUALITY, params.jpeg_quality])
+        else:
+            cv2.imwrite(str(path.with_suffix(".png")), bgr)
+
+
 def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
     # Initialize the logger
     logging.basicConfig(level=logging.INFO)
     logger = logging.getLogger(__name__)
 
-    sensor = loader.get_image_camera_sensor(params.camera_id)
+    any_sensor = loader.get_any_camera_sensor(params.camera_id)
 
     # Create output path
     output_path = Path(params.output_dir)
@@ -240,7 +299,7 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
     rectificator: Optional[Rectificator] = None
     rectified_resolution: Optional[Tuple[int, int]] = None
     if params.rectify:
-        rectificator, target_parameters = _build_rectificator(params, sensor.model_parameters)
+        rectificator, target_parameters = _build_rectificator(params, any_sensor.model_parameters)
         rectified_resolution = (int(target_parameters.resolution[0]), int(target_parameters.resolution[1]))
 
         # Persist the rectified (ideal pinhole) intrinsics alongside the images
@@ -254,7 +313,7 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
             f"Rectified intrinsics written to '{intrinsics_path}'"
         )
 
-    indices = sensor.get_frame_index_range(params.start_frame, params.stop_frame, params.step_frame)
+    indices = any_sensor.get_frame_index_range(params.start_frame, params.stop_frame, params.step_frame)
     logger.info(
         f"Starting frame export for '{params.camera_id}' into '{output_path}'. {len(indices)} frames will be exported"
     )
@@ -265,7 +324,7 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
         if rectified_resolution is not None:
             w, h = rectified_resolution
         else:
-            w, h = sensor.model_parameters.resolution[:]
+            w, h = any_sensor.model_parameters.resolution[:]
         video_writer = cv2.VideoWriter(
             str(video_path := (output_path / params.camera_id).with_suffix(".mp4")),
             cv2.VideoWriter_fourcc(*"mp4v"),  # type: ignore
@@ -274,41 +333,16 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
         )
 
     for frame_index in tqdm.tqdm(indices):
-        # Load the encoded image
-        encoded_image = sensor.get_encoded_image(frame_index)
-
-        # Decode the image up front when rectifying (the pixels change, so the encoded
-        # source bytes can no longer be passed through verbatim)
-        rectified_rgb: Optional[np.ndarray] = None
-        if rectificator is not None:
-            source_rgb = sensor.get_image(frame_index).to_numpy()
-            rectified_rgb = rectificator.apply(source_rgb).cpu().numpy().astype(np.uint8)
-
-        # Store frame data to image files
+        frame = _FrameImage(any_sensor, rectificator, frame_index)
         if params.encode_images:
-            fname = (
+            name = (
                 padded_index_string(frame_index)
                 if not params.timestamp_image_names
-                else str(sensor.get_frame_timestamp_us(frame_index))
+                else str(any_sensor.get_frame_timestamp_us(frame_index))
             )
-
-            if rectified_rgb is not None:
-                # Re-encode the rectified image (cv2 expects BGR)
-                out_file = output_path / Path(fname).with_suffix(".png")
-                cv2.imwrite(str(out_file), rectified_rgb[..., ::-1])
-            else:
-                with open(
-                    output_path / Path(fname).with_suffix(f".{encoded_image.encoding.codec.value}"),
-                    "wb",
-                ) as f:
-                    f.write(encoded_image.data)
-
-        # Encode frame to video
+            frame.write(output_path / name, params)
         if video_writer:
-            image_rgb = rectified_rgb if rectified_rgb is not None else sensor.get_image(frame_index).to_numpy()
-            image_bgr = image_rgb[..., ::-1]  # invert last dimension from RGB -> BGR (reverse RGB)
-
-            video_writer.write(image_bgr)
+            video_writer.write(frame.rgb()[..., ::-1])  # cv2 takes BGR
 
     logger.info(f"Exported {len(indices)} images to {output_path}")
 
