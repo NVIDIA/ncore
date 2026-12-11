@@ -47,7 +47,9 @@ _PNG = _PNG_BUFFER.getvalue()
 ASYNC_PROTOCOLS: Dict[Type[Any], Type[Any]] = {
     compat.AsyncSequenceLoaderProtocol: compat.SequenceLoaderProtocol,
     compat.AsyncSensorProtocol: compat.SensorProtocol,
+    compat.AsyncAnyCameraSensorProtocol: compat.AnyCameraSensorProtocol,
     compat.AsyncImageCameraSensorProtocol: compat.ImageCameraSensorProtocol,
+    compat.AsyncVideoCameraSensorProtocol: compat.VideoCameraSensorProtocol,
     # The deprecated handle protocols share a base: subclasses of deprecated classes warn when defined
     compat.AsyncImageCameraSensorProtocol.EncodedImageDataHandleProtocol: (  # ty: ignore[deprecated]
         compat._EncodedImageDataHandleProtocol
@@ -63,15 +65,9 @@ ASYNC_PROTOCOLS: Dict[Type[Any], Type[Any]] = {
 # Synchronous methods reading data from storage, which have asynchronous ``*_async`` variants
 SYNC_READS: Dict[Type[Any], List[str]] = {
     compat.SensorProtocol: ["get_frame_generic_data"],
-    compat.ImageCameraSensorProtocol: [
-        "get_encoded_image",
-        "get_images",
-        "get_image",
-        "get_masks",
-        "get_encoded_masks",
-        "get_frame_data",
-        "get_mask_images",
-    ],
+    compat.AnyCameraSensorProtocol: ["get_images", "get_image", "get_masks", "get_encoded_masks"],
+    compat.ImageCameraSensorProtocol: ["get_encoded_image", "get_frame_data", "get_mask_images"],
+    compat.VideoCameraSensorProtocol: ["get_encoded_video_clips"],
     compat._EncodedImageDataHandleProtocol: ["get_data"],
     compat.RayBundleSensorProtocol: [
         "get_frame_ray_bundle_direction",
@@ -91,6 +87,8 @@ SYNC_READS: Dict[Type[Any], List[str]] = {
 # Accessors of synchronous protocols returning other protocol types: (async protocol, method) -> narrowed return type
 NARROWED_ACCESSORS: Dict[Tuple[Type[Any], str], str] = {
     (compat.AsyncSequenceLoaderProtocol, "get_image_camera_sensor"): "AsyncImageCameraSensorProtocol",
+    (compat.AsyncSequenceLoaderProtocol, "get_video_camera_sensor"): "AsyncVideoCameraSensorProtocol",
+    (compat.AsyncSequenceLoaderProtocol, "get_any_camera_sensor"): "AsyncAnyCameraSensorProtocol",
     (compat.AsyncSequenceLoaderProtocol, "get_lidar_sensor"): "AsyncLidarSensorProtocol",
     (compat.AsyncSequenceLoaderProtocol, "get_radar_sensor"): "AsyncRadarSensorProtocol",
     (compat.AsyncSequenceLoaderProtocol, "get_point_clouds_source"): "AsyncPointCloudsSourceProtocol",
@@ -244,6 +242,10 @@ class _NewNamesLoader(compat.SequenceLoaderProtocol):
     """A loader implementing the image camera APIs by their current names"""
 
     @property
+    def video_camera_ids(self) -> List[str]:
+        return []
+
+    @property
     def image_camera_ids(self) -> List[str]:
         return ["camera"]
 
@@ -255,6 +257,10 @@ class _NewNamesLoader(compat.SequenceLoaderProtocol):
 
 class _OldNamesLoader(compat.SequenceLoaderProtocol):
     """A loader implementing the image camera APIs by their names of NCore 20.1"""
+
+    @property
+    def video_camera_ids(self) -> List[str]:
+        return []
 
     @property
     def camera_ids(self) -> List[str]:
@@ -275,6 +281,8 @@ class TestRenamedLoaderProtocolMembers(unittest.TestCase):
             with self.subTest(loader_type.__name__):
                 self.assertEqual(loader.image_camera_ids, ["camera"])
                 self.assertIsInstance(loader.get_image_camera_sensor("camera"), _Camera)
+                self.assertEqual(loader.any_camera_ids, ["camera"])
+                self.assertIsInstance(loader.get_any_camera_sensor("camera"), _Camera)
                 # The old names: the protocol's deprecated defaults (warning), or the old loader's own members
                 with warnings.catch_warnings(record=True) as caught:
                     warnings.simplefilter("always")

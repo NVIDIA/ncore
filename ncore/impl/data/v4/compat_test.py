@@ -116,7 +116,7 @@ _DEPRECATED_APIS: List[Any] = [
     compat.SequenceLoaderProtocol.get_camera_sensor,  # ty: ignore[deprecated]
     compat.AsyncSequenceLoaderProtocol.get_camera_sensor,  # ty: ignore[deprecated]
     SequenceLoaderV4.ImageCameraSensor.camera_reader.fget,  # ty: ignore[deprecated]
-    # (SequenceLoaderV4.CameraSensor: marked for type checkers only, see test_renamed_image_camera_apis)
+    # (SequenceLoaderV4.ImageCameraSensor: marked for type checkers only, see test_renamed_image_camera_apis)
 ]
 
 _RUNFILES = Runfiles.Create()
@@ -282,8 +282,8 @@ class TestCompatV4(unittest.TestCase):
                 )
 
     def test_renamed_image_camera_apis(self) -> None:
-        """The previous names of the image camera APIs work as the new ones, warning (except the nested
-        SequenceLoaderV4.CameraSensor, a plain alias)"""
+        """The previous names of the image camera APIs work as the new ones, warning (except the alias nested in the
+        loader, which type checkers flag only)"""
         loader, camera_id = self.loader, self.loader.image_camera_ids[0]
         with self.assertWarnsRegex(NCoreDeprecationWarning, "camera_ids is deprecated, use image_camera_ids"):
             self.assertEqual(loader.camera_ids, loader.image_camera_ids)  # ty: ignore[deprecated]
@@ -293,13 +293,13 @@ class TestCompatV4(unittest.TestCase):
         with self.assertWarnsRegex(NCoreDeprecationWarning, "camera_reader is deprecated, use image_camera_reader"):
             self.assertIs(camera.camera_reader, camera.image_camera_reader)  # ty: ignore[deprecated]
         self.assertIs(SequenceLoaderV4.CameraSensor, SequenceLoaderV4.ImageCameraSensor)  # ty: ignore[deprecated]
-        for module, name, new in (
-            (ncore_data, "CameraSensorProtocol", ncore_data.ImageCameraSensorProtocol),
-            (ncore_data, "AsyncCameraSensorProtocol", ncore_data.AsyncImageCameraSensorProtocol),
-            (compat, "CameraSensorProtocol", compat.ImageCameraSensorProtocol),
-            (compat, "AsyncCameraSensorProtocol", compat.AsyncImageCameraSensorProtocol),
-            (ncore_data_v4, "CameraSensorComponent", ncore_data_v4.ImageCameraSensorComponent),
-            (components, "CameraSensorComponent", components.ImageCameraSensorComponent),
+        for module, name, new in (  # old-name
+            (ncore_data, "CameraSensorProtocol", ncore_data.ImageCameraSensorProtocol),  # old-name
+            (ncore_data, "AsyncCameraSensorProtocol", ncore_data.AsyncImageCameraSensorProtocol),  # old-name
+            (compat, "CameraSensorProtocol", compat.ImageCameraSensorProtocol),  # old-name
+            (compat, "AsyncCameraSensorProtocol", compat.AsyncImageCameraSensorProtocol),  # old-name
+            (ncore_data_v4, "CameraSensorComponent", ncore_data_v4.ImageCameraSensorComponent),  # old-name
+            (components, "CameraSensorComponent", components.ImageCameraSensorComponent),  # old-name
         ):
             with self.subTest(f"{module.__name__}.{name}"):
                 with self.assertWarnsRegex(NCoreDeprecationWarning, f"{name} is deprecated, use {new.__name__}"):

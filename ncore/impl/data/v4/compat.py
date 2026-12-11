@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
+    Collection,
     Dict,
     Generator,
     List,
@@ -42,9 +43,12 @@ from upath import UPath
 from ncore.impl.common.transformations import HalfClosedInterval, MotionCompensator, PoseGraphInterpolator
 from ncore.impl.common.util import unpack_optional
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
-from ncore.impl.data.camera_codecs.decoders import CameraDecoders, merge_decoders
+from ncore.impl.data.camera_codecs.decoders import CameraDecoders, merge_decoders, undecodable_reason
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
+from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoEncoding
+from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
 from ncore.impl.data.compat import (
+    AsyncAnyCameraSensorProtocol,
     AsyncCameraLabelsProtocol,
     AsyncImageCameraSensorProtocol,
     AsyncLidarSensorProtocol,
@@ -54,6 +58,8 @@ from ncore.impl.data.compat import (
     AsyncRayBundleSensorProtocol,
     AsyncSensorProtocol,
     AsyncSequenceLoaderProtocol,
+    AsyncVideoCameraSensorProtocol,
+    CameraKind,
     RayBundleSensorProtocol,
 )
 from ncore.impl.data.deprecation import NCoreDeprecationWarning
@@ -83,6 +89,7 @@ from ncore.impl.data.v4.components import (
     PosesComponent,
     RadarSensorComponent,
     SequenceComponentGroupsReader,
+    VideoCameraSensorComponent,
 )
 
 
@@ -109,8 +116,17 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         masks_component_group_name: Name of the masks component group to load
         cuboids_component_group_name: Name of the cuboids component group to load
         motion_compensator_parameters: Parameters of the motion compensation of the ray bundle sensors' point
-            clouds (defaults to the exact method)
+            clouds (the exact method by default)
+        video_cache_parameters: Parameters of the caches of decoded images of the video cameras (see
+            :ref:`video_cameras`)
+        camera_kinds: The kinds of cameras to open (non-empty). A camera stored both as image camera and as video
+            camera can be opened as one of the kinds only.
+
+    ``None`` for a ``*_parameters`` argument means its default parameters.
     """
+
+    #: The kinds of cameras (an alias of :class:`~ncore.data.CameraKind`)
+    CameraKind = CameraKind
 
     def __init__(
         self,
@@ -122,6 +138,8 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         masks_component_group_name: Optional[str] = "default",
         cuboids_component_group_name: Optional[str] = "default",
         motion_compensator_parameters: Optional[MotionCompensator.Parameters] = None,
+        video_cache_parameters: Optional[VideoFrameCache.Parameters] = None,
+        camera_kinds: Collection[SequenceLoaderV4.CameraKind] = (CameraKind.IMAGE, CameraKind.VIDEO),
     ):
         self._reader: SequenceComponentGroupsReader = reader
 
@@ -146,9 +164,28 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         )
         self._cuboid_observations_cache: Optional[List[CuboidTrackObservation]] = None
 
-        self._cameras_readers: Dict[str, ImageCameraSensorComponent.Reader] = self._reader.open_component_readers(
-            ImageCameraSensorComponent.Reader
+        selected_kinds = {SequenceLoaderV4.CameraKind(kind) for kind in camera_kinds}
+        if not selected_kinds:
+            raise ValueError("camera_kinds selects no cameras: select image and / or video cameras")
+        self._image_cameras_readers: Dict[str, ImageCameraSensorComponent.Reader] = (
+            self._reader.open_component_readers(ImageCameraSensorComponent.Reader)
+            if SequenceLoaderV4.CameraKind.IMAGE in selected_kinds
+            else {}
         )
+        self._video_cameras_readers: Dict[str, VideoCameraSensorComponent.Reader] = (
+            self._reader.open_component_readers(VideoCameraSensorComponent.Reader)
+            if SequenceLoaderV4.CameraKind.VIDEO in selected_kinds
+            else {}
+        )
+        # Camera ids are unique across the opened camera kinds: intrinsics, masks and poses are keyed by them
+        if duplicates := sorted(self._image_cameras_readers.keys() & self._video_cameras_readers.keys()):
+            raise ValueError(
+                f"Cameras {duplicates} are stored both as image cameras and as video cameras: open one of the kinds "
+                "(camera_kinds)"
+            )
+        for video_camera_reader in self._video_cameras_readers.values():
+            video_camera_reader.set_video_cache_parameters(video_cache_parameters)
+
         self._lidars_readers: Dict[str, LidarSensorComponent.Reader] = self._reader.open_component_readers(
             LidarSensorComponent.Reader
         )
@@ -212,6 +249,8 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         max_concurrent_requests: Optional[int] = None,
         node_cache_size: Optional[int] = None,
         motion_compensator_parameters: Optional[MotionCompensator.Parameters] = None,
+        video_cache_parameters: Optional[VideoFrameCache.Parameters] = None,
+        camera_kinds: Collection[SequenceLoaderV4.CameraKind] = (CameraKind.IMAGE, CameraKind.VIDEO),
     ) -> SequenceLoaderV4:
         """Opens a sequence synchronously (blocking, see :meth:`SequenceComponentGroupsReader.__init__` and
         :meth:`__init__` for the parameters), see :meth:`open_async` for opening it asynchronously.
@@ -239,6 +278,8 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
             masks_component_group_name=masks_component_group_name,
             cuboids_component_group_name=cuboids_component_group_name,
             motion_compensator_parameters=motion_compensator_parameters,
+            video_cache_parameters=video_cache_parameters,
+            camera_kinds=camera_kinds,
         )
 
     @classmethod
@@ -257,6 +298,8 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         max_concurrent_requests: Union[int, asyncio.Semaphore, None] = None,
         node_cache_size: Optional[int] = None,
         motion_compensator_parameters: Optional[MotionCompensator.Parameters] = None,
+        video_cache_parameters: Optional[VideoFrameCache.Parameters] = None,
+        camera_kinds: Collection[SequenceLoaderV4.CameraKind] = (CameraKind.IMAGE, CameraKind.VIDEO),
     ) -> SequenceLoaderV4:
         """Opens a sequence asynchronously, without blocking the running event loop (see
         :meth:`SequenceComponentGroupsReader.open_async` and :meth:`__init__` for the parameters), see :meth:`open`
@@ -289,6 +332,8 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
             masks_component_group_name=masks_component_group_name,
             cuboids_component_group_name=cuboids_component_group_name,
             motion_compensator_parameters=motion_compensator_parameters,
+            video_cache_parameters=video_cache_parameters,
+            camera_kinds=camera_kinds,
         )
 
     @property
@@ -325,7 +370,12 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
     @property
     @override
     def image_camera_ids(self) -> List[str]:
-        return list(self._cameras_readers.keys())
+        return list(self._image_cameras_readers.keys())
+
+    @property
+    @override
+    def video_camera_ids(self) -> List[str]:
+        return list(self._video_cameras_readers.keys())
 
     @property
     @override
@@ -352,14 +402,22 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
 
         def __init__(
             self,
-            reader: Union[ImageCameraSensorComponent.Reader, LidarSensorComponent.Reader, RadarSensorComponent.Reader],
+            reader: Union[
+                ImageCameraSensorComponent.Reader,
+                VideoCameraSensorComponent.Reader,
+                LidarSensorComponent.Reader,
+                RadarSensorComponent.Reader,
+            ],
             *,
             pose_graph: PoseGraphInterpolator,
         ):
             self._pose_graph = pose_graph
 
             self._reader: Union[
-                ImageCameraSensorComponent.Reader, LidarSensorComponent.Reader, RadarSensorComponent.Reader
+                ImageCameraSensorComponent.Reader,
+                VideoCameraSensorComponent.Reader,
+                LidarSensorComponent.Reader,
+                RadarSensorComponent.Reader,
             ] = reader
 
             # frame timestamps (loaded by the reader when opened)
@@ -421,19 +479,12 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
                 self.frames_timestamps_us[frame_index, FrameTimepoint.END.value].item()
             )
 
-    class ImageCameraSensor(Sensor, AsyncImageCameraSensorProtocol):
-        """Image camera sensor implementation for V4 data.
-
-        Args:
-            reader: Camera component reader
-            pose_graph: Pose graph interpolator for coordinate transformations
-            model_parameters: Camera intrinsic model parameters
-            mask_reader: Masks component reader for camera masks (None: the camera has no masks)
-        """
+    class _AnyCameraSensor(Sensor, AsyncAnyCameraSensorProtocol):
+        """The parts of camera sensors common to all camera kinds"""
 
         def __init__(
             self,
-            reader: ImageCameraSensorComponent.Reader,
+            reader: Union[ImageCameraSensorComponent.Reader, VideoCameraSensorComponent.Reader],
             *,
             pose_graph: PoseGraphInterpolator,
             model_parameters: CameraModelParameters,
@@ -447,26 +498,14 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
             self._decoders: Optional[CameraDecoders] = decoders
 
         @property
-        def image_camera_reader(self) -> ImageCameraSensorComponent.Reader:
-            """Returns the image camera component reader of the sensor"""
-            return cast(ImageCameraSensorComponent.Reader, self._reader)
-
-        @property
-        @deprecated("camera_reader is deprecated, use image_camera_reader instead", category=NCoreDeprecationWarning)
-        def camera_reader(self) -> ImageCameraSensorComponent.Reader:
-            """Returns the image camera component reader of the sensor (deprecated: use :attr:`image_camera_reader`)"""
-            return self.image_camera_reader
-
-        @property
         @override
         def model_parameters(self) -> CameraModelParameters:
             """Returns parameters specific to the camera's intrinsic model"""
             return self._model_parameters
 
         @property
-        @override
-        def image_encoding(self) -> ImageEncoding:
-            return self.image_camera_reader.image_encoding
+        def _any_camera_reader(self) -> Union[ImageCameraSensorComponent.Reader, VideoCameraSensorComponent.Reader]:
+            return cast(Union[ImageCameraSensorComponent.Reader, VideoCameraSensorComponent.Reader], self._reader)
 
         @override
         def set_decoders(self, decoders: Optional[CameraDecoders]) -> None:
@@ -476,27 +515,21 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
             return int(self.frames_timestamps_us[frame_index, FrameTimepoint.END.value])
 
         @override
-        def get_encoded_image(self, frame_index: int) -> EncodedImage:
-            return self.image_camera_reader.get_encoded_image(self._timestamp_us(frame_index))
-
-        @override
-        async def get_encoded_image_async(self, frame_index: int) -> EncodedImage:
-            return await self.image_camera_reader.get_encoded_image_async(self._timestamp_us(frame_index))
-
-        @override
         def get_images(
             self, frame_indices: Sequence[int], *, decoders: Optional[CameraDecoders] = None
         ) -> List[DecodedImage]:
-            return self.image_camera_reader.get_images(
-                [self._timestamp_us(i) for i in frame_indices], decoders=merge_decoders(decoders, self._decoders)
+            return self._any_camera_reader.get_images(
+                [self._timestamp_us(frame_index) for frame_index in frame_indices],
+                decoders=merge_decoders(decoders, self._decoders),
             )
 
         @override
         async def get_images_async(
             self, frame_indices: Sequence[int], *, decoders: Optional[CameraDecoders] = None
         ) -> List[DecodedImage]:
-            return await self.image_camera_reader.get_images_async(
-                [self._timestamp_us(i) for i in frame_indices], decoders=merge_decoders(decoders, self._decoders)
+            return await self._any_camera_reader.get_images_async(
+                [self._timestamp_us(frame_index) for frame_index in frame_indices],
+                decoders=merge_decoders(decoders, self._decoders),
             )
 
         @override
@@ -524,6 +557,41 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
             return await self._mask_reader.get_camera_masks_async(
                 self.sensor_id, decoders=merge_decoders(decoders, self._decoders)
             )
+
+    class ImageCameraSensor(_AnyCameraSensor, AsyncImageCameraSensorProtocol):
+        """Image camera sensor implementation for V4 data.
+
+        Args:
+            reader: Camera component reader
+            pose_graph: Pose graph interpolator for coordinate transformations
+            model_parameters: Camera intrinsic model parameters
+            mask_reader: Masks component reader for camera masks (None: the camera has no masks)
+            decoders: The decoders of the sensor's decoded reads
+        """
+
+        @property
+        def image_camera_reader(self) -> ImageCameraSensorComponent.Reader:
+            """Returns the image camera component reader of the sensor"""
+            return cast(ImageCameraSensorComponent.Reader, self._reader)
+
+        @property
+        @deprecated("camera_reader is deprecated, use image_camera_reader instead", category=NCoreDeprecationWarning)
+        def camera_reader(self) -> ImageCameraSensorComponent.Reader:
+            """Returns the image camera component reader of the sensor (deprecated: use :attr:`image_camera_reader`)"""
+            return self.image_camera_reader
+
+        @property
+        @override
+        def image_encoding(self) -> ImageEncoding:
+            return self.image_camera_reader.image_encoding
+
+        @override
+        def get_encoded_image(self, frame_index: int) -> EncodedImage:
+            return self.image_camera_reader.get_encoded_image(self._timestamp_us(frame_index))
+
+        @override
+        async def get_encoded_image_async(self, frame_index: int) -> EncodedImage:
+            return await self.image_camera_reader.get_encoded_image_async(self._timestamp_us(frame_index))
 
         # Deprecated APIs (as ncore 20.1)
 
@@ -581,8 +649,48 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
     def get_image_camera_sensor(
         self, sensor_id: str, *, decoders: Optional[CameraDecoders] = None
     ) -> AsyncImageCameraSensorProtocol:
+        if sensor_id in self._video_cameras_readers:
+            raise KeyError(f"Camera sensor '{sensor_id}' is a video camera: use get_video_camera_sensor()")
         return self.ImageCameraSensor(
-            reader=self._sensor_reader(self._cameras_readers, sensor_id, "camera"),
+            reader=self._sensor_reader(self._image_cameras_readers, sensor_id, "camera"),
+            mask_reader=self._masks_reader,
+            pose_graph=self._pose_graph,
+            model_parameters=self._intrinsics_reader.get_camera_model_parameters(sensor_id),
+            decoders=decoders,
+        )
+
+    class VideoCameraSensor(_AnyCameraSensor, AsyncVideoCameraSensorProtocol):
+        """Video camera sensor implementation for V4 data (arguments as :class:`SequenceLoaderV4.ImageCameraSensor`)"""
+
+        @property
+        def video_camera_reader(self) -> VideoCameraSensorComponent.Reader:
+            return cast(VideoCameraSensorComponent.Reader, self._reader)
+
+        @property
+        @override
+        def video_encoding(self) -> VideoEncoding:
+            return self.video_camera_reader.video_encoding
+
+        @override
+        def undecodable_reason(self, *, decoders: Optional[CameraDecoders] = None) -> Optional[str]:
+            return undecodable_reason(self.video_encoding, merge_decoders(decoders, self._decoders))
+
+        @override
+        def get_encoded_video_clips(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
+            return self.video_camera_reader.get_encoded_video_clips(frame_indices)
+
+        @override
+        async def get_encoded_video_clips_async(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
+            return await self.video_camera_reader.get_encoded_video_clips_async(frame_indices)
+
+    @override
+    def get_video_camera_sensor(
+        self, sensor_id: str, *, decoders: Optional[CameraDecoders] = None
+    ) -> AsyncVideoCameraSensorProtocol:
+        if sensor_id in self._image_cameras_readers:
+            raise KeyError(f"Camera sensor '{sensor_id}' is an image camera: use get_image_camera_sensor()")
+        return self.VideoCameraSensor(
+            reader=self._sensor_reader(self._video_cameras_readers, sensor_id, "video camera"),
             mask_reader=self._masks_reader,
             pose_graph=self._pose_graph,
             model_parameters=self._intrinsics_reader.get_camera_model_parameters(sensor_id),

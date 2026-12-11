@@ -127,6 +127,7 @@ pytest_test(
         ":pylib_util",
         requirement("numpy"),
         requirement("torch"),
+        requirement("universal_pathlib"),
     ],
 )
 
