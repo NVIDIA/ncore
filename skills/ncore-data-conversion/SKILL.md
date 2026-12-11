@@ -13,7 +13,7 @@ description: >-
 license: Apache-2.0
 metadata:
   author: NVIDIA NCore
-  version: "0.3.1"
+  version: "0.3.2"
   tags: ncore, data-conversion, sensors, v4, zarr, itar
   upstream: https://github.com/NVIDIA/ncore
 ---
