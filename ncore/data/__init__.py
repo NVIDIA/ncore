@@ -15,9 +15,12 @@
 
 """Package exposing methods related to NCore's basic data types and abstract APIs"""
 
+from typing import TYPE_CHECKING, Any
+
+from ncore.impl.data import compat
 from ncore.impl.data.compat import (
     AsyncCameraLabelsProtocol,
-    AsyncCameraSensorProtocol,
+    AsyncImageCameraSensorProtocol,
     AsyncLidarSensorProtocol,
     AsyncPointCloudsSourceProtocol,
     AsyncRadarSensorProtocol,
@@ -26,8 +29,8 @@ from ncore.impl.data.compat import (
     AsyncSensorProtocol,
     AsyncSequenceLoaderProtocol,
     CameraLabelsProtocol,
-    CameraSensorProtocol,
-    EncodedImageHandle,
+    EncodedImageHandle,  # ty: ignore[deprecated]
+    ImageCameraSensorProtocol,
     LidarSensorProtocol,
     PointCloudsSourceProtocol,
     RadarSensorProtocol,
@@ -36,6 +39,7 @@ from ncore.impl.data.compat import (
     SensorProtocol,
     SequenceLoaderProtocol,
 )
+from ncore.impl.data.deprecation import NCoreDeprecationWarning, deprecated_alias
 from ncore.impl.data.json_types import Json, JsonDocument, JsonDocumentLike, JsonLike
 from ncore.impl.data.types import (
     BBox3,
@@ -46,7 +50,8 @@ from ncore.impl.data.types import (
     ConcreteExternalDistortionParametersUnion,
     ConcreteLidarModelParametersUnion,
     CuboidTrackObservation,
-    EncodedImageData,
+    DLPackArray,
+    EncodedImageData,  # ty: ignore[deprecated]
     ExternalDistortionParameters,
     FrameTimepoint,
     FThetaCameraModelParameters,
@@ -112,6 +117,8 @@ __all__ = [
     "LabelSchema",
     "CameraLabelDescriptor",
     "FOV",
+    "DLPackArray",
+    "NCoreDeprecationWarning",
     # JSON values of attributes / meta data (as read, and accepted for writing)
     "Json",
     "JsonDocument",
@@ -120,7 +127,7 @@ __all__ = [
     # compat protocols
     "SequenceLoaderProtocol",
     "SensorProtocol",
-    "CameraSensorProtocol",
+    "ImageCameraSensorProtocol",
     "LidarSensorProtocol",
     "RadarSensorProtocol",
     "RayBundleSensorProtocol",
@@ -130,7 +137,7 @@ __all__ = [
     # asynchronous compat protocols
     "AsyncSequenceLoaderProtocol",
     "AsyncSensorProtocol",
-    "AsyncCameraSensorProtocol",
+    "AsyncImageCameraSensorProtocol",
     "AsyncRayBundleSensorProtocol",
     "AsyncLidarSensorProtocol",
     "AsyncRadarSensorProtocol",
@@ -138,3 +145,12 @@ __all__ = [
     "AsyncRayBundleSensorPointCloudsSourceAdapter",
     "AsyncCameraLabelsProtocol",
 ]
+
+
+if TYPE_CHECKING:
+    from ncore.impl.data.compat import AsyncCameraSensorProtocol, CameraSensorProtocol  # ty: ignore[deprecated]
+
+
+def __getattr__(name: str) -> Any:
+    # Deprecated names of renamed protocols (the protocols themselves, warning on use)
+    return deprecated_alias(__name__, compat._DEPRECATED_ALIASES, name)

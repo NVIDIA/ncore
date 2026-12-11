@@ -37,10 +37,11 @@ from ncore.data import (
     PointCloud,
     ShutterType,
 )
+from ncore.data.camera_codecs import EncodedImage
 from ncore.data.v4 import (
-    CameraSensorComponent,
     ComponentGroupAssignments,
     CuboidsComponent,
+    ImageCameraSensorComponent,
     IntrinsicsComponent,
     MasksComponent,
     PointCloudsComponent,
@@ -477,7 +478,7 @@ class ColmapDataConverter(FileBasedDataConverter):
 
             # Create camera sensor writer
             camera_writer = self.store_writer.register_component_writer(
-                CameraSensorComponent.Writer,
+                ImageCameraSensorComponent.Writer,
                 component_instance_name=camera_ncore_id,
                 group_name=self.component_groups.camera_component_groups.get(camera_ncore_id),
             )
@@ -523,9 +524,8 @@ class ColmapDataConverter(FileBasedDataConverter):
                     generic_data["mask"] = mask_array
                     masks_found += 1
 
-                camera_writer.store_frame(
-                    image_binary_data=image_bytes,
-                    image_format=file_extension,
+                camera_writer.store_image(
+                    image=EncodedImage(image_bytes, file_extension),
                     frame_timestamps_us=frame_timestamps_us,
                     generic_data=generic_data,
                     generic_meta_data=generic_meta_data,

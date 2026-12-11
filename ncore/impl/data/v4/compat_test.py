@@ -13,23 +13,35 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
+import io
 import tempfile
 import unittest
 
-from typing import Any, Dict, List, Literal, Tuple, cast
+from typing import Any, Dict, List, Literal, Sequence, Tuple, cast
 
 import numpy as np
+import PIL.Image as PILImage
 
 from parameterized import parameterized_class
 from python.runfiles import Runfiles
 from scipy.spatial.transform import Rotation as R
 from upath import UPath
 
+import ncore.data as ncore_data
+import ncore.data.v4 as ncore_data_v4
+
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.common.util import unpack_optional
+from ncore.impl.data import compat
+from ncore.impl.data.camera_codecs.decoders import CameraDecoders
+from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
 from ncore.impl.data.compat import RayBundleSensorPointCloudsSourceAdapter, SensorProtocol
+from ncore.impl.data.deprecation import NCoreDeprecationWarning
 from ncore.impl.data.types import (
     CameraLabelDescriptor,
+    DLPackArray,
+    EncodedImageData,  # ty: ignore[deprecated]
     LabelCategory,
     LabelEncoding,
     LabelSchema,
@@ -38,11 +50,14 @@ from ncore.impl.data.types import (
     PointCloud,
     RowOffsetStructuredSpinningLidarModelParameters,
 )
+from ncore.impl.data.v4 import components
 from ncore.impl.data.v4.compat import SequenceLoaderV4
 from ncore.impl.data.v4.components import (
     CameraLabelsComponent,
+    ImageCameraSensorComponent,
     IntrinsicsComponent,
     LidarSensorComponent,
+    MasksComponent,
     PointCloudsComponent,
     PosesComponent,
     SequenceComponentGroupsReader,
@@ -50,6 +65,59 @@ from ncore.impl.data.v4.components import (
     SequenceMeta,
 )
 
+
+class _ValueDecoder:
+    """An image decoder of one codec, decoding to arrays of one value"""
+
+    def __init__(self, codec: ImageEncoding.Codec, value: int) -> None:
+        self.codec, self.value = codec, value
+
+    def supports(self, encoding: ImageEncoding) -> bool:
+        return encoding.codec == self.codec
+
+    def decode_images(self, images: Sequence[EncodedImage]) -> List[DLPackArray]:
+        return [np.full((2, 3, 1), self.value, dtype=np.uint8) for _ in images]
+
+
+#: The deprecated APIs (removed in the next major version)
+_DEPRECATED_APIS: List[Any] = [
+    EncodedImageData,  # ty: ignore[deprecated]
+    compat.ImageCameraSensorProtocol.EncodedImageDataHandleProtocol,  # ty: ignore[deprecated]
+    compat.AsyncImageCameraSensorProtocol.EncodedImageDataHandleProtocol,  # ty: ignore[deprecated]
+    compat._EncodedImageDataHandleProtocol.get_data,  # ty: ignore[deprecated]
+    compat.AsyncImageCameraSensorProtocol.EncodedImageDataHandleProtocol.get_data_async,  # ty: ignore[deprecated]
+    compat.ImageCameraSensorProtocol.get_mask_images,  # ty: ignore[deprecated]
+    compat.ImageCameraSensorProtocol.get_frame_handle,  # ty: ignore[deprecated]
+    compat.ImageCameraSensorProtocol.get_frame_data,  # ty: ignore[deprecated]
+    compat.ImageCameraSensorProtocol.get_frame_image,  # ty: ignore[deprecated]
+    compat.ImageCameraSensorProtocol.get_frame_image_array,  # ty: ignore[deprecated]
+    compat.AsyncImageCameraSensorProtocol.get_frame_handle,  # ty: ignore[deprecated]
+    compat.AsyncImageCameraSensorProtocol.get_frame_data_async,  # ty: ignore[deprecated]
+    compat.AsyncImageCameraSensorProtocol.get_mask_images_async,  # ty: ignore[deprecated]
+    SequenceLoaderV4.ImageCameraSensor.get_frame_handle,  # ty: ignore[deprecated]
+    SequenceLoaderV4.ImageCameraSensor.get_frame_data,  # ty: ignore[deprecated]
+    SequenceLoaderV4.ImageCameraSensor.get_frame_data_async,  # ty: ignore[deprecated]
+    SequenceLoaderV4.ImageCameraSensor.get_frame_image,  # ty: ignore[deprecated]
+    SequenceLoaderV4.ImageCameraSensor.get_frame_image_array,  # ty: ignore[deprecated]
+    MasksComponent.Reader.get_camera_mask_image,  # ty: ignore[deprecated]
+    MasksComponent.Reader.get_camera_mask_image_async,  # ty: ignore[deprecated]
+    MasksComponent.Reader.get_camera_mask_images,  # ty: ignore[deprecated]
+    ImageCameraSensorComponent.Reader.image_format.fget,  # ty: ignore[deprecated]
+    ImageCameraSensorComponent.Reader.EncodedImageDataHandle,  # ty: ignore[deprecated]
+    ImageCameraSensorComponent.Reader.EncodedImageDataHandle.get_data,  # ty: ignore[deprecated]
+    ImageCameraSensorComponent.Reader.EncodedImageDataHandle.get_data_async,  # ty: ignore[deprecated]
+    ImageCameraSensorComponent.Reader.get_frame_handle,  # ty: ignore[deprecated]
+    ImageCameraSensorComponent.Reader.get_frame_data,  # ty: ignore[deprecated]
+    ImageCameraSensorComponent.Reader.get_frame_data_async,  # ty: ignore[deprecated]
+    ImageCameraSensorComponent.Reader.get_frame_image,  # ty: ignore[deprecated]
+    ImageCameraSensorComponent.Writer.store_frame,  # ty: ignore[deprecated]
+    # Renamed for image cameras (the image_ names)
+    compat.SequenceLoaderProtocol.camera_ids.fget,  # ty: ignore[deprecated]
+    compat.SequenceLoaderProtocol.get_camera_sensor,  # ty: ignore[deprecated]
+    compat.AsyncSequenceLoaderProtocol.get_camera_sensor,  # ty: ignore[deprecated]
+    SequenceLoaderV4.ImageCameraSensor.camera_reader.fget,  # ty: ignore[deprecated]
+    # (SequenceLoaderV4.CameraSensor: marked for type checkers only, see test_renamed_image_camera_apis)
+]
 
 _RUNFILES = Runfiles.Create()
 assert _RUNFILES is not None
@@ -93,7 +161,7 @@ class TestCompatV4(unittest.TestCase):
     def test_sensor_enumeration(self) -> None:
         """Test sensor ID enumeration in V4"""
         # Test camera_ids
-        camera_ids = self.loader.camera_ids
+        camera_ids = self.loader.image_camera_ids
         self.assertEqual(len(camera_ids), 12)
         self.assertIn("camera_front_wide_120fov", camera_ids)
 
@@ -108,14 +176,14 @@ class TestCompatV4(unittest.TestCase):
 
     def test_unknown_sensor_ids_raise_key_error(self) -> None:
         """Unknown sensor ids raise KeyError, as the other getters of unknown ids"""
-        for get in (self.loader.get_camera_sensor, self.loader.get_lidar_sensor, self.loader.get_radar_sensor):
+        for get in (self.loader.get_image_camera_sensor, self.loader.get_lidar_sensor, self.loader.get_radar_sensor):
             with self.subTest(get=get.__name__):
                 with self.assertRaises(KeyError) as raised:
                     get("unknown_sensor")
                 self.assertIn("'unknown_sensor' not available", str(raised.exception))
         # (sensors of other types are unknown as well)
         with self.assertRaises(KeyError):
-            self.loader.get_lidar_sensor(self.loader.camera_ids[0])
+            self.loader.get_lidar_sensor(self.loader.image_camera_ids[0])
 
     def test_pose_graph(self) -> None:
         """Test pose graph access in V4"""
@@ -125,7 +193,7 @@ class TestCompatV4(unittest.TestCase):
     def test_camera_sensor_basic(self) -> None:
         """Test basic camera sensor properties in V4"""
         camera_id = "camera_front_wide_120fov"
-        camera = self.loader.get_camera_sensor(camera_id)
+        camera = self.loader.get_image_camera_sensor(camera_id)
 
         # Test sensor_id
         self.assertEqual(camera.sensor_id, camera_id)
@@ -139,24 +207,113 @@ class TestCompatV4(unittest.TestCase):
         self.assertEqual(timestamps.shape[0], frames_count)
         self.assertEqual(timestamps.shape[1], 2)
 
-    def test_camera_sensor_frames(self) -> None:
-        """Test camera frame data access in V4"""
-        camera = self.loader.get_camera_sensor("camera_front_wide_120fov")
+    def test_camera_sensor_images(self) -> None:
+        """Encoded and decoded images, with the decoders of the read > of the sensor > the built-in one"""
+        camera = self.loader.get_image_camera_sensor("camera_front_wide_120fov")
+        encoded = camera.get_encoded_image(1)
+        self.assertEqual(encoded.encoding, camera.image_encoding)
+        expected = np.asarray(PILImage.open(io.BytesIO(encoded.data)))
+        np.testing.assert_array_equal(camera.get_image(1).to_numpy(), expected)
+        np.testing.assert_array_equal(asyncio.run(camera.get_image_async(1)).to_numpy(), expected)
+        self.assertEqual([image.shape for image in camera.get_images([0, 1])], [expected.shape] * 2)
 
-        # Test first frame
-        frame_idx = 0
+        codec = camera.image_encoding.codec
+        sensor = self.loader.get_image_camera_sensor(
+            "camera_front_wide_120fov", decoders={"image": _ValueDecoder(codec, 1)}
+        )
+        self.assertEqual(sensor.get_image(0).to_numpy()[0, 0, 0], 1)
+        self.assertEqual(asyncio.run(sensor.get_images_async([0]))[0].to_numpy()[0, 0, 0], 1)
+        read: CameraDecoders = {"image": _ValueDecoder(codec, 2)}
+        self.assertEqual(sensor.get_image(0, decoders=read).to_numpy()[0, 0, 0], 2)
+        self.assertEqual(asyncio.run(sensor.get_images_async([0], decoders=read))[0].to_numpy()[0, 0, 0], 2)
+        sensor.set_decoders(None)
+        np.testing.assert_array_equal(sensor.get_image(1).to_numpy(), expected)
 
-        # Test get_frame_handle
-        handle = camera.get_frame_handle(frame_idx)
-        self.assertIsNotNone(handle)
+    def test_camera_sensor_masks(self) -> None:
+        """Masks decode with the decoders of the read > of the sensor > the built-in one, also asynchronously"""
+        camera = self.loader.get_image_camera_sensor("camera_front_wide_120fov")
+        expected = {name: mask.to_numpy() for name, mask in camera.get_masks().items()}
+        self.assertTrue(expected)
+        camera.set_decoders({"image": _ValueDecoder(ImageEncoding.Codec.PNG, 3)})
+        read: CameraDecoders = {"image": _ValueDecoder(ImageEncoding.Codec.PNG, 4)}
+        for masks, value in (
+            (camera.get_masks(), 3),
+            (asyncio.run(camera.get_masks_async()), 3),
+            (asyncio.run(camera.get_masks_async(decoders=read)), 4),
+        ):
+            self.assertEqual(list(masks), list(expected))
+            self.assertEqual({int(mask.to_numpy()[0, 0, 0]) for mask in masks.values()}, {value})
+        camera.set_decoders(None)
+        masks = asyncio.run(camera.get_masks_async())
+        for name, mask in masks.items():
+            np.testing.assert_array_equal(mask.to_numpy(), expected[name])
+        # Encoded masks: as stored
+        encoded = camera.get_encoded_masks()
+        self.assertEqual(asyncio.run(camera.get_encoded_masks_async()), encoded)
+        self.assertEqual(list(encoded), list(expected))
+        self.assertEqual({mask.encoding.codec for mask in encoded.values()}, {ImageEncoding.Codec.PNG})
 
-        # Test get_frame_image
-        image = camera.get_frame_image(frame_idx)
-        self.assertIsNotNone(image)
+    def test_camera_sensor_deprecated_reads(self) -> None:
+        """The deprecated reads warn and return as ncore 20.1 (masks as stored)"""
+        camera = self.loader.get_image_camera_sensor("camera_front_wide_120fov")
+        encoded = camera.get_encoded_image(0)
+        with self.assertWarnsRegex(NCoreDeprecationWarning, "use get_encoded_image"):
+            handle = camera.get_frame_handle(0)  # ty: ignore[deprecated]
+        with self.assertWarns(NCoreDeprecationWarning):
+            self.assertEqual(handle.get_data().get_encoded_image_data(), encoded.data)  # ty: ignore[deprecated]
+        with self.assertWarnsRegex(NCoreDeprecationWarning, "use get_encoded_image"):
+            self.assertEqual(camera.get_frame_data(0).get_encoded_image_data(), encoded.data)  # ty: ignore[deprecated]
+        with self.assertWarnsRegex(NCoreDeprecationWarning, "use get_encoded_image_async"):
+            data = asyncio.run(camera.get_frame_data_async(0))  # ty: ignore[deprecated]
+            self.assertEqual(data.get_encoded_image_data(), encoded.data)
+        with self.assertWarnsRegex(NCoreDeprecationWarning, "to_pil_image"):
+            image = camera.get_frame_image(0)  # ty: ignore[deprecated]
+        with self.assertWarnsRegex(NCoreDeprecationWarning, "to_numpy"):
+            np.testing.assert_array_equal(camera.get_frame_image_array(0), np.asarray(image))  # ty: ignore[deprecated]
+        masks = camera.get_masks()
+        read_async = camera.get_mask_images_async  # ty: ignore[deprecated]
+        for read in (camera.get_mask_images, lambda: asyncio.run(read_async())):  # ty: ignore[deprecated]
+            with self.assertWarnsRegex(NCoreDeprecationWarning, "get_masks"):
+                images = read()  # ty: ignore[deprecated]
+            self.assertEqual(list(images), list(masks))
+            for name, mask_image in images.items():
+                np.testing.assert_array_equal(
+                    np.asarray(mask_image), masks[name].to_numpy().reshape(mask_image.size[::-1])
+                )
 
-        # Test get_frame_image_array
-        image_array = camera.get_frame_image_array(frame_idx)
-        self.assertIsInstance(image_array, np.ndarray)
+    def test_renamed_image_camera_apis(self) -> None:
+        """The previous names of the image camera APIs work as the new ones, warning (except the nested
+        SequenceLoaderV4.CameraSensor, a plain alias)"""
+        loader, camera_id = self.loader, self.loader.image_camera_ids[0]
+        with self.assertWarnsRegex(NCoreDeprecationWarning, "camera_ids is deprecated, use image_camera_ids"):
+            self.assertEqual(loader.camera_ids, loader.image_camera_ids)  # ty: ignore[deprecated]
+        with self.assertWarnsRegex(NCoreDeprecationWarning, "use get_image_camera_sensor"):
+            camera = loader.get_camera_sensor(camera_id)  # ty: ignore[deprecated]
+        assert isinstance(camera, SequenceLoaderV4.ImageCameraSensor)
+        with self.assertWarnsRegex(NCoreDeprecationWarning, "camera_reader is deprecated, use image_camera_reader"):
+            self.assertIs(camera.camera_reader, camera.image_camera_reader)  # ty: ignore[deprecated]
+        self.assertIs(SequenceLoaderV4.CameraSensor, SequenceLoaderV4.ImageCameraSensor)  # ty: ignore[deprecated]
+        for module, name, new in (
+            (ncore_data, "CameraSensorProtocol", ncore_data.ImageCameraSensorProtocol),
+            (ncore_data, "AsyncCameraSensorProtocol", ncore_data.AsyncImageCameraSensorProtocol),
+            (compat, "CameraSensorProtocol", compat.ImageCameraSensorProtocol),
+            (compat, "AsyncCameraSensorProtocol", compat.AsyncImageCameraSensorProtocol),
+            (ncore_data_v4, "CameraSensorComponent", ncore_data_v4.ImageCameraSensorComponent),
+            (components, "CameraSensorComponent", components.ImageCameraSensorComponent),
+        ):
+            with self.subTest(f"{module.__name__}.{name}"):
+                with self.assertWarnsRegex(NCoreDeprecationWarning, f"{name} is deprecated, use {new.__name__}"):
+                    self.assertIs(getattr(module, name), new)
+        with self.assertWarns(NCoreDeprecationWarning):
+            self.assertIsInstance(camera, ncore_data.AsyncCameraSensorProtocol)  # ty: ignore[deprecated]
+
+    def test_deprecated_apis_are_marked(self) -> None:
+        """All deprecated APIs are marked for type checkers (PEP 702), naming their replacement"""
+        for api in _DEPRECATED_APIS:
+            with self.subTest(api.__qualname__):
+                message = getattr(api, "__deprecated__", None)
+                self.assertIsNotNone(message)
+                self.assertRegex(str(message), "is deprecated, use .+ instead")
 
     def test_sequence_paths(self) -> None:
         """Test sequence_paths property"""
@@ -174,12 +331,12 @@ class TestCompatV4(unittest.TestCase):
         self.loader.reload_resources()
 
         # Should still be able to access data after reload
-        camera = self.loader.get_camera_sensor("camera_front_wide_120fov")
+        camera = self.loader.get_image_camera_sensor("camera_front_wide_120fov")
         self.assertGreater(camera.frames_count, 0)
 
     def test_get_closest_frame_index_relative_frame_time_v4(self) -> None:
         """Test get_closest_frame_index with various relative_frame_time values for V4 data"""
-        camera = self.loader.get_camera_sensor("camera_front_wide_120fov")
+        camera = self.loader.get_image_camera_sensor("camera_front_wide_120fov")
 
         # Get frame timestamps
         timestamps = camera.frames_timestamps_us
@@ -300,7 +457,8 @@ class TestCompatV4(unittest.TestCase):
         T_lidar_camera = unpack_optional(lidar.get_T_sensor_rig(camera_id))
         np.testing.assert_allclose(
             T_lidar_camera,
-            np.linalg.inv(unpack_optional(self.loader.get_camera_sensor(camera_id).get_T_sensor_rig())) @ T_sensor_rig,
+            np.linalg.inv(unpack_optional(self.loader.get_image_camera_sensor(camera_id).get_T_sensor_rig()))
+            @ T_sensor_rig,
             rtol=0,
             atol=1e-5,
         )
@@ -322,7 +480,7 @@ class TestCompatV4(unittest.TestCase):
                     SequenceLoaderV4(reader, **cast(Any, kwargs))
 
     def test_relative_frame_time_out_of_range(self) -> None:
-        camera = self.loader.get_camera_sensor("camera_front_wide_120fov")
+        camera = self.loader.get_image_camera_sensor("camera_front_wide_120fov")
         for relative_frame_time in (-0.5, 1.5):
             with self.assertRaisesRegex(ValueError, "relative_frame_time"):
                 camera.get_closest_frame_index(int(camera.frames_timestamps_us[0, 1]), relative_frame_time)
@@ -416,7 +574,7 @@ class TestCompatV4ReferenceValues(unittest.TestCase):
 
     def test_sensor_extrinsics_reference_values(self) -> None:
         """Test get_T_sensor_rig matches known reference values for camera_front_wide_120fov"""
-        sensor = self.loader.get_camera_sensor("camera_front_wide_120fov")
+        sensor = self.loader.get_image_camera_sensor("camera_front_wide_120fov")
 
         # Reference T_sensor_rig values
         reference_T_sensor_rig = np.array(
@@ -433,12 +591,12 @@ class TestCompatV4ReferenceValues(unittest.TestCase):
 
     def test_sensor_frame_count_reference_values(self) -> None:
         """Test frames_count matches expected value"""
-        sensor = self.loader.get_camera_sensor("camera_front_wide_120fov")
+        sensor = self.loader.get_image_camera_sensor("camera_front_wide_120fov")
         self.assertEqual(sensor.frames_count, 26)
 
     def test_sensor_timestamps_reference_values(self) -> None:
         """Test that frame timestamps match expected values"""
-        sensor = self.loader.get_camera_sensor("camera_front_wide_120fov")
+        sensor = self.loader.get_image_camera_sensor("camera_front_wide_120fov")
 
         # Reference timestamps: (frame_idx, start_timestamp_us, end_timestamp_us)
         reference_frame_timestamps = [
@@ -555,7 +713,7 @@ class TestCompatV4ReferenceValues(unittest.TestCase):
 
     def test_closest_frame_index_reference_values(self) -> None:
         """Test get_closest_frame_index returns expected frame indices"""
-        sensor = self.loader.get_camera_sensor("camera_front_wide_120fov")
+        sensor = self.loader.get_image_camera_sensor("camera_front_wide_120fov")
 
         # Reference: (query_timestamp, expected_frame_idx)
         reference_queries = [
@@ -573,8 +731,8 @@ class TestCompatV4ReferenceValues(unittest.TestCase):
         """Test that rig-world poses can be evaluated for all frame start/end times for all sensors"""
         # Collect all sensors: cameras, lidars, radars
         sensors: List[Tuple[str, str, SensorProtocol]] = []
-        for camera_id in self.loader.camera_ids:
-            sensors.append(("camera", camera_id, self.loader.get_camera_sensor(camera_id)))
+        for camera_id in self.loader.image_camera_ids:
+            sensors.append(("camera", camera_id, self.loader.get_image_camera_sensor(camera_id)))
         for lidar_id in self.loader.lidar_ids:
             sensors.append(("lidar", lidar_id, self.loader.get_lidar_sensor(lidar_id)))
         for radar_id in self.loader.radar_ids:

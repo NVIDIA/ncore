@@ -22,7 +22,7 @@ the data (e.g., V4 component stores, see :class:`ncore.data.v4.SequenceLoaderV4`
 Key Components:
     - SequenceLoaderProtocol: Unified interface for sequence-level data access
     - SensorProtocol: Common interface for sensor data (cameras, lidars, radars)
-    - CameraSensorProtocol: Camera-specific extensions
+    - ImageCameraSensorProtocol: Camera-specific extensions
     - RayBundleSensorProtocol: Ray bundle sensor interface (lidar/radar)
     - LidarSensorProtocol: Lidar-specific extensions
     - Async*Protocol (e.g. AsyncSequenceLoaderProtocol): the synchronous protocols plus asynchronous reads of sensor
@@ -40,30 +40,38 @@ Example:
 
     loader = SequenceLoaderV4.open([Path("file.zarr.itar"), Path("some/folder.zarr")])
 
-    camera = loader.get_camera_sensor("camera_front")
-    image = camera.get_frame_image(0)
+    camera = loader.get_image_camera_sensor("camera_front")
+    image = camera.get_image(0).to_numpy()
 """
 
 from __future__ import annotations
 
 import asyncio
+import io
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Dict, Generator, List, Optional, Protocol, Sequence, Tuple, Union, cast
+from typing import TYPE_CHECKING, Any, Dict, Generator, List, Optional, Sequence, Tuple, Union, cast
 
 import numpy as np
-import PIL.Image as PILImage
 
-from typing_extensions import runtime_checkable
+from typing_extensions import (  # Its protocols' isinstance checks don't evaluate properties (before python 3.12)
+    Protocol,
+    deprecated,
+    runtime_checkable,
+)
 from upath import UPath
 
 from ncore.impl.common.transformations import HalfClosedInterval, PoseGraphInterpolator
+from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
+from ncore.impl.data.camera_codecs.decoders import CameraDecoders
+from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
+from ncore.impl.data.deprecation import NCoreDeprecationWarning, deprecated_alias
 from ncore.impl.data.json_types import JsonDocument
 from ncore.impl.data.types import (
     CameraLabelDescriptor,
     CameraModelParameters,
     CuboidTrackObservation,
-    EncodedImageData,
+    EncodedImageData,  # ty: ignore[deprecated]
     FrameTimepoint,
     LabelCategory,
     LabelType,
@@ -75,6 +83,19 @@ from ncore.impl.data.util import closest_index_sorted
 
 if TYPE_CHECKING:
     import numpy.typing as npt
+    import PIL.Image as PILImage
+
+
+def _overrides(instance: object, protocol: type, name: str) -> bool:
+    """Whether the class of an instance defines a member itself, not inherited from a protocol: loaders implementing a
+    deprecated name (e.g., written against NCore 20.1) instead of its replacement. The defaults of the replacement and
+    the deprecated name call each other only in this direction, so neither recurses."""
+    for cls in type(instance).__mro__:
+        if cls is protocol or (issubclass(protocol, cls) and cls is not object):
+            return False
+        if name in cls.__dict__:
+            return True
+    return False
 
 
 @runtime_checkable
@@ -111,9 +132,18 @@ class SequenceLoaderProtocol(Protocol):
         raise NotImplementedError
 
     @property
-    def camera_ids(self) -> List[str]:
-        """All camera sensor IDs in the sequence"""
+    def image_camera_ids(self) -> List[str]:
+        """All image camera sensor IDs in the sequence"""
+        # Loaders implementing the protocol of NCore 20.1 (camera_ids) keep working
+        if _overrides(self, SequenceLoaderProtocol, "camera_ids"):
+            return self.camera_ids  # ty: ignore[deprecated]
         raise NotImplementedError
+
+    @property
+    @deprecated("camera_ids is deprecated, use image_camera_ids instead", category=NCoreDeprecationWarning)
+    def camera_ids(self) -> List[str]:
+        """All image camera sensor IDs in the sequence (deprecated: use :attr:`image_camera_ids`)"""
+        return self.image_camera_ids
 
     @property
     def lidar_ids(self) -> List[str]:
@@ -130,9 +160,24 @@ class SequenceLoaderProtocol(Protocol):
         """The pose graph representing all static and dynamic transformations in the sequence"""
         raise NotImplementedError
 
-    def get_camera_sensor(self, sensor_id: str) -> CameraSensorProtocol:
-        """Returns a camera sensor instance for a given sensor id"""
+    def get_image_camera_sensor(
+        self, sensor_id: str, *, decoders: Optional[CameraDecoders] = None
+    ) -> ImageCameraSensorProtocol:
+        """Returns an image camera sensor instance for a given sensor id, decoding with ``decoders`` (see
+        :meth:`ImageCameraSensorProtocol.set_decoders`). Raises KeyError for unknown ids."""
+        # Loaders implementing the protocol of NCore 20.1 (get_camera_sensor) keep working
+        if _overrides(self, SequenceLoaderProtocol, "get_camera_sensor"):
+            return self.get_camera_sensor(sensor_id, decoders=decoders)  # ty: ignore[deprecated]
         raise NotImplementedError
+
+    @deprecated(
+        "get_camera_sensor() is deprecated, use get_image_camera_sensor() instead", category=NCoreDeprecationWarning
+    )
+    def get_camera_sensor(
+        self, sensor_id: str, *, decoders: Optional[CameraDecoders] = None
+    ) -> ImageCameraSensorProtocol:
+        """Returns an image camera sensor instance (deprecated: use :meth:`get_image_camera_sensor`)"""
+        return self.get_image_camera_sensor(sensor_id, decoders=decoders)
 
     def get_lidar_sensor(self, sensor_id: str) -> LidarSensorProtocol:
         """Returns a lidar sensor instance for a given sensor id"""
@@ -409,47 +454,116 @@ class SensorProtocol(Protocol):
 
 
 @runtime_checkable
-class CameraSensorProtocol(SensorProtocol, Protocol):
-    """CameraSensorProtocol provides unified access to a relevant subset of common NCore camera sensor APIs"""
+class _EncodedImageDataHandleProtocol(Protocol):
+    """The base of the deprecated handle protocols (subclasses of deprecated classes would warn when defined)"""
+
+    @deprecated("get_data() is deprecated, use get_encoded_image() instead", category=NCoreDeprecationWarning)
+    def get_data(self) -> EncodedImageData:  # ty: ignore[deprecated]
+        """Loads the referenced encoded image data to memory"""
+        raise NotImplementedError
+
+
+@runtime_checkable
+class ImageCameraSensorProtocol(SensorProtocol, Protocol):
+    """ImageCameraSensorProtocol provides unified access to a relevant subset of common NCore image camera sensor APIs"""
 
     @property
     def model_parameters(self) -> CameraModelParameters:
         """Returns parameters specific to the camera's intrinsic model"""
         raise NotImplementedError
 
+    @property
+    def image_encoding(self) -> ImageEncoding:
+        """Returns the encoding of the camera's images. Raises ValueError for cameras without frames."""
+        raise NotImplementedError
+
+    def set_decoders(self, decoders: Optional[CameraDecoders]) -> None:
+        """Sets the decoders of the sensor's decoded reads (see :mod:`ncore.data.camera_codecs`)"""
+        raise NotImplementedError
+
+    def get_encoded_image(self, frame_index: int) -> EncodedImage:
+        """Returns the frame's encoded image"""
+        raise NotImplementedError
+
+    def get_images(
+        self, frame_indices: Sequence[int], *, decoders: Optional[CameraDecoders] = None
+    ) -> List[DecodedImage]:
+        """Returns the decoded images of frames, in their order (see :mod:`ncore.data.camera_codecs`)"""
+        raise NotImplementedError
+
+    def get_image(self, frame_index: int, *, decoders: Optional[CameraDecoders] = None) -> DecodedImage:
+        """Returns the decoded image of a frame (see :meth:`get_images`)"""
+        return self.get_images([frame_index], decoders=decoders)[0]
+
+    def get_masks(self, *, decoders: Optional[CameraDecoders] = None) -> Dict[str, DecodedImage]:
+        """Returns all named camera masks, their stored values decoded (see :mod:`ncore.data.camera_codecs`)"""
+        raise NotImplementedError
+
+    def get_encoded_masks(self) -> Dict[str, EncodedImage]:
+        """Returns all named camera masks as stored"""
+        raise NotImplementedError
+
+    # Deprecated APIs
+
+    @deprecated(
+        "get_mask_images() is deprecated, use get_masks() (each .to_pil_image()) instead",
+        category=NCoreDeprecationWarning,
+    )
     def get_mask_images(self) -> Dict[str, PILImage.Image]:
-        """Returns all available named camera mask images"""
-        raise NotImplementedError
+        """Returns all available named camera mask images (deprecated: use :meth:`get_masks`), as stored (e.g.,
+        palette images keep their palette)"""
+        return {name: ImageCameraSensorProtocol._mask_image(mask) for name, mask in self.get_encoded_masks().items()}
 
-    # Image Frame Data
+    @staticmethod
+    def _mask_image(mask: EncodedImage) -> PILImage.Image:
+        # The PIL image of a stored mask, as NCore 20.1 returned it
+        import PIL.Image as PILImage  # Pillow is imported on use
+
+        return PILImage.open(io.BytesIO(mask.data), formats=[mask.encoding.codec.value.upper()])
+
     @runtime_checkable
-    class EncodedImageDataHandleProtocol(Protocol):
-        """References encoded image data without loading it"""
+    @deprecated(
+        "EncodedImageDataHandleProtocol is deprecated, use get_encoded_image() instead",
+        category=NCoreDeprecationWarning,
+    )
+    class EncodedImageDataHandleProtocol(_EncodedImageDataHandleProtocol, Protocol):
+        """References encoded image data without loading it (deprecated: use
+        :meth:`ImageCameraSensorProtocol.get_encoded_image`)"""
 
-        def get_data(self) -> EncodedImageData:
-            """Loads the referenced encoded image data to memory"""
-            raise NotImplementedError
-
-    def get_frame_handle(self, frame_index: int) -> EncodedImageDataHandleProtocol:
-        """Returns a handle of the frame's encoded image data"""
+    @deprecated("get_frame_handle() is deprecated, use get_encoded_image() instead", category=NCoreDeprecationWarning)
+    def get_frame_handle(self, frame_index: int) -> EncodedImageDataHandleProtocol:  # ty: ignore[deprecated]
+        """Returns a handle of the frame's encoded image data (deprecated: use :meth:`get_encoded_image`)"""
         raise NotImplementedError
 
-    def get_frame_data(self, frame_index: int) -> EncodedImageData:
-        """Returns the frame's encoded image data"""
-        return self.get_frame_handle(frame_index).get_data()
+    @staticmethod
+    def _encoded_image_data(image: EncodedImage) -> EncodedImageData:  # ty: ignore[deprecated]
+        # The deprecated type of the deprecated reads, built without its constructor's warning (the reads warn)
+        return EncodedImageData._create(image.data, image.encoding.codec.value)  # ty: ignore[deprecated]
 
+    @deprecated("get_frame_data() is deprecated, use get_encoded_image() instead", category=NCoreDeprecationWarning)
+    def get_frame_data(self, frame_index: int) -> EncodedImageData:  # ty: ignore[deprecated]
+        """Returns the frame's encoded image data (deprecated: use :meth:`get_encoded_image`)"""
+        return ImageCameraSensorProtocol._encoded_image_data(self.get_encoded_image(frame_index))
+
+    @deprecated(
+        "get_frame_image() is deprecated, use get_image().to_pil_image() instead", category=NCoreDeprecationWarning
+    )
     def get_frame_image(self, frame_index: int) -> PILImage.Image:
-        """Returns the frame's decoded image data"""
-        return self.get_frame_data(frame_index).get_decoded_image()
+        """Returns the frame's decoded image data (deprecated: use :meth:`get_image`)"""
+        return ImageCameraSensorProtocol._encoded_image_data(self.get_encoded_image(frame_index)).get_decoded_image()
 
+    @deprecated(
+        "get_frame_image_array() is deprecated, use get_image().to_numpy() instead", category=NCoreDeprecationWarning
+    )
     def get_frame_image_array(self, frame_index: int) -> npt.NDArray[np.uint8]:
-        """Returns decoded image data as array [W,H,C]"""
-        return np.asarray(self.get_frame_image(frame_index))
+        """Returns decoded image data as array [H, W, C] (deprecated: use :meth:`get_image`)"""
+        image = ImageCameraSensorProtocol._encoded_image_data(self.get_encoded_image(frame_index))
+        return np.asarray(image.get_decoded_image())
 
 
-#: References encoded image data without loading it (e.g., file-based, container-based, memory-based): an alias of
-#: :class:`CameraSensorProtocol.EncodedImageDataHandleProtocol`
-EncodedImageHandle = CameraSensorProtocol.EncodedImageDataHandleProtocol
+#: References encoded image data without loading it (deprecated): an alias of
+#: :class:`ImageCameraSensorProtocol.EncodedImageDataHandleProtocol`
+EncodedImageHandle = ImageCameraSensorProtocol.EncodedImageDataHandleProtocol  # ty: ignore[deprecated]
 
 
 @runtime_checkable
@@ -969,8 +1083,9 @@ class CameraLabelsProtocol(Protocol):
             """Per-label generic metadata."""
             raise NotImplementedError
 
-        def get_data(self) -> npt.NDArray[Any]:
-            """Load and return the label data as a numpy array."""
+        def get_data(self, *, decoders: Optional[CameraDecoders] = None) -> npt.NDArray[Any]:
+            """Load and return the label data as a numpy array (image-encoded labels: their stored values, decoded
+            with ``decoders``, see :mod:`ncore.data.camera_codecs`)."""
             raise NotImplementedError
 
         def get_encoded_data(self) -> Optional[bytes]:
@@ -990,8 +1105,7 @@ class CameraLabelsProtocol(Protocol):
 # ``AsyncSequenceLoaderProtocol`` reference gives access to all sensors' asynchronous reads. Loaders without
 # asynchronous reads only implement the synchronous protocols.
 #
-# Decoding (e.g., of images) is not part of the asynchronous APIs: it's CPU work, to be done where the caller sees
-# fit (e.g., a thread / process pool) on data read via the asynchronous APIs.
+# Asynchronous decoded reads decode on a worker thread.
 
 
 @runtime_checkable
@@ -1004,29 +1118,77 @@ class AsyncSensorProtocol(SensorProtocol, Protocol):
 
 
 @runtime_checkable
-class AsyncCameraSensorProtocol(AsyncSensorProtocol, CameraSensorProtocol, Protocol):
-    """A camera sensor with asynchronous reads of its data (see :class:`CameraSensorProtocol` for the synchronous API)"""
+class AsyncImageCameraSensorProtocol(AsyncSensorProtocol, ImageCameraSensorProtocol, Protocol):
+    """An image camera sensor with asynchronous reads of its data (see :class:`ImageCameraSensorProtocol` for the
+    synchronous API)"""
+
+    async def get_encoded_image_async(self, frame_index: int) -> EncodedImage:
+        """Asynchronous :meth:`get_encoded_image`"""
+        raise NotImplementedError
+
+    async def get_images_async(
+        self, frame_indices: Sequence[int], *, decoders: Optional[CameraDecoders] = None
+    ) -> List[DecodedImage]:
+        """Asynchronous :meth:`get_images`"""
+        raise NotImplementedError
+
+    async def get_image_async(self, frame_index: int, *, decoders: Optional[CameraDecoders] = None) -> DecodedImage:
+        """Asynchronous :meth:`get_image`"""
+        return (await self.get_images_async([frame_index], decoders=decoders))[0]
+
+    async def get_masks_async(self, *, decoders: Optional[CameraDecoders] = None) -> Dict[str, DecodedImage]:
+        """Asynchronous :meth:`get_masks`"""
+        raise NotImplementedError
+
+    async def get_encoded_masks_async(self) -> Dict[str, EncodedImage]:
+        """Asynchronous :meth:`get_encoded_masks`"""
+        raise NotImplementedError
+
+    # Deprecated APIs
 
     @runtime_checkable
-    class EncodedImageDataHandleProtocol(CameraSensorProtocol.EncodedImageDataHandleProtocol, Protocol):
-        """References encoded image data without loading it (synchronously or asynchronously)"""
+    @deprecated(
+        "EncodedImageDataHandleProtocol is deprecated, use get_encoded_image_async() instead",
+        category=NCoreDeprecationWarning,
+    )
+    class EncodedImageDataHandleProtocol(  # ty: ignore[incompatible-attribute-override]
+        _EncodedImageDataHandleProtocol, Protocol
+    ):
+        """References encoded image data without loading it, synchronously or asynchronously (deprecated: use
+        :meth:`AsyncImageCameraSensorProtocol.get_encoded_image_async`)"""
 
-        async def get_data_async(self) -> EncodedImageData:
+        @deprecated(
+            "get_data_async() is deprecated, use get_encoded_image_async() instead", category=NCoreDeprecationWarning
+        )
+        async def get_data_async(self) -> EncodedImageData:  # ty: ignore[deprecated]
             """Loads the referenced encoded image data to memory asynchronously"""
             raise NotImplementedError
 
-    def get_frame_handle(self, frame_index: int) -> AsyncCameraSensorProtocol.EncodedImageDataHandleProtocol:
-        """Returns a handle of the frame's encoded image data (loadable synchronously or asynchronously)"""
+    @deprecated("get_frame_handle() is deprecated, use get_encoded_image() instead", category=NCoreDeprecationWarning)
+    def get_frame_handle(
+        self,
+        frame_index: int,
+    ) -> AsyncImageCameraSensorProtocol.EncodedImageDataHandleProtocol:  # ty: ignore[deprecated]
+        """Returns a handle of the frame's encoded image data (deprecated: use :meth:`get_encoded_image_async`)"""
         raise NotImplementedError
 
-    async def get_frame_data_async(self, frame_index: int) -> EncodedImageData:
-        """Returns the frame's encoded image data, read asynchronously (decode it via
-        :meth:`EncodedImageData.get_decoded_image`, e.g., in a worker pool)"""
-        return await self.get_frame_handle(frame_index).get_data_async()
+    @deprecated(
+        "get_frame_data_async() is deprecated, use get_encoded_image_async() instead", category=NCoreDeprecationWarning
+    )
+    async def get_frame_data_async(self, frame_index: int) -> EncodedImageData:  # ty: ignore[deprecated]
+        """Returns the frame's encoded image data, read asynchronously (deprecated: use
+        :meth:`get_encoded_image_async`)"""
+        return ImageCameraSensorProtocol._encoded_image_data(await self.get_encoded_image_async(frame_index))
 
+    @deprecated(
+        "get_mask_images_async() is deprecated, use get_masks_async() (each .to_pil_image()) instead",
+        category=NCoreDeprecationWarning,
+    )
     async def get_mask_images_async(self) -> Dict[str, PILImage.Image]:
-        """Returns all available named camera mask images, read asynchronously"""
-        raise NotImplementedError
+        """Returns all available named camera mask images, read asynchronously (deprecated: use
+        :meth:`get_masks_async`), as stored"""
+        masks = await self.get_encoded_masks_async()
+        return {name: ImageCameraSensorProtocol._mask_image(mask) for name, mask in masks.items()}
 
 
 @runtime_checkable
@@ -1116,8 +1278,8 @@ class AsyncCameraLabelsProtocol(CameraLabelsProtocol, Protocol):
     class CameraLabelHandleProtocol(CameraLabelsProtocol.CameraLabelHandleProtocol, Protocol):
         """A single camera label at a specific timestamp, loadable synchronously or asynchronously"""
 
-        async def get_data_async(self) -> npt.NDArray[Any]:
-            """Loads and returns the label data as a numpy array, read asynchronously"""
+        async def get_data_async(self, *, decoders: Optional[CameraDecoders] = None) -> npt.NDArray[Any]:
+            """Loads and returns the label data as a numpy array, read asynchronously (see :meth:`get_data`)"""
             raise NotImplementedError
 
         async def get_encoded_data_async(self) -> Optional[bytes]:
@@ -1139,13 +1301,27 @@ class AsyncSequenceLoaderProtocol(SequenceLoaderProtocol, Protocol):
     .. code-block:: python
 
         async def load_frames(loader: AsyncSequenceLoaderProtocol, camera_id: str, frame_indices: List[int]):
-            camera = loader.get_camera_sensor(camera_id)
-            return await asyncio.gather(*(camera.get_frame_data_async(i) for i in frame_indices))
+            camera = loader.get_image_camera_sensor(camera_id)
+            return await camera.get_images_async(frame_indices)
     """
 
-    def get_camera_sensor(self, sensor_id: str) -> AsyncCameraSensorProtocol:
-        """Returns a camera sensor instance (with asynchronous reads) for a given sensor id"""
+    def get_image_camera_sensor(
+        self, sensor_id: str, *, decoders: Optional[CameraDecoders] = None
+    ) -> AsyncImageCameraSensorProtocol:
+        """Returns an image camera sensor instance (with asynchronous reads) for a given sensor id (see
+        :meth:`SequenceLoaderProtocol.get_image_camera_sensor`)"""
+        if _overrides(self, AsyncSequenceLoaderProtocol, "get_camera_sensor"):
+            return self.get_camera_sensor(sensor_id, decoders=decoders)  # ty: ignore[deprecated]
         raise NotImplementedError
+
+    @deprecated(
+        "get_camera_sensor() is deprecated, use get_image_camera_sensor() instead", category=NCoreDeprecationWarning
+    )
+    def get_camera_sensor(
+        self, sensor_id: str, *, decoders: Optional[CameraDecoders] = None
+    ) -> AsyncImageCameraSensorProtocol:
+        """Returns an image camera sensor instance (deprecated: use :meth:`get_image_camera_sensor`)"""
+        return self.get_image_camera_sensor(sensor_id, decoders=decoders)
 
     def get_lidar_sensor(self, sensor_id: str) -> AsyncLidarSensorProtocol:
         """Returns a lidar sensor instance (with asynchronous reads) for a given sensor id"""
@@ -1173,3 +1349,26 @@ class AsyncSequenceLoaderProtocol(SequenceLoaderProtocol, Protocol):
         """Query camera label instances (with asynchronous reads) matching filters (see
         :meth:`SequenceLoaderProtocol.query_camera_labels`)"""
         raise NotImplementedError
+
+
+if TYPE_CHECKING:
+
+    @deprecated("CameraSensorProtocol is deprecated, use ImageCameraSensorProtocol instead")
+    class CameraSensorProtocol(ImageCameraSensorProtocol, Protocol):
+        """Deprecated: use :class:`ImageCameraSensorProtocol`"""
+
+    @deprecated("AsyncCameraSensorProtocol is deprecated, use AsyncImageCameraSensorProtocol instead")
+    class AsyncCameraSensorProtocol(AsyncImageCameraSensorProtocol, Protocol):
+        """Deprecated: use :class:`AsyncImageCameraSensorProtocol`"""
+
+
+#: The deprecated names of renamed protocols (removed in the next major version)
+_DEPRECATED_ALIASES = {
+    "CameraSensorProtocol": (ImageCameraSensorProtocol, "ImageCameraSensorProtocol"),
+    "AsyncCameraSensorProtocol": (AsyncImageCameraSensorProtocol, "AsyncImageCameraSensorProtocol"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    # The deprecated names are the protocols themselves (isinstance checks and subclasses keep working), warning on use
+    return deprecated_alias(__name__, _DEPRECATED_ALIASES, name)

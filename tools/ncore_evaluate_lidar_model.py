@@ -377,7 +377,7 @@ def _render_frame_comparison(
     lidar_center_us = lidar_start_us + (lidar_end_us - lidar_start_us) // 2
 
     cam_frame_index = cam_sensor.get_closest_frame_index(lidar_center_us, relative_frame_time=0.5)
-    cam_image = cam_sensor.get_frame_image_array(cam_frame_index)
+    cam_image = cam_sensor.get_image(cam_frame_index).as_rgb().to_numpy()
 
     # Get camera transforms
     T_world_cam_start = se3_inverse(
@@ -763,7 +763,7 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
     focal_length_px = None
 
     if camera_id is not None:
-        cam_sensor = loader.get_camera_sensor(camera_id)
+        cam_sensor = loader.get_image_camera_sensor(camera_id)
         cam_model_params = cam_sensor.model_parameters
         cam_model = camera_model_from_parameters(cam_model_params, device=device)
         fl = getattr(cam_model_params, "focal_length", None)

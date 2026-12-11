@@ -36,8 +36,8 @@ from upath import UPath
 from ncore.data import IdealPinholeCameraModelParameters, RowOffsetStructuredSpinningLidarModelParameters
 from ncore.data.stores import ZarrFormat
 from ncore.data.v4 import (
-    CameraSensorComponent,
     CuboidsComponent,
+    ImageCameraSensorComponent,
     IntrinsicsComponent,
     LidarSensorComponent,
     PosesComponent,
@@ -154,7 +154,7 @@ class TestNuScenesConverter(unittest.TestCase):
 
     def test_six_cameras_exist(self):
         """Verify all 6 camera readers exist with frames."""
-        camera_readers = self.reader.open_component_readers(CameraSensorComponent.Reader)
+        camera_readers = self.reader.open_component_readers(ImageCameraSensorComponent.Reader)
         expected_ids = {
             "camera_front",
             "camera_front_left",

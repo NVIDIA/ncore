@@ -203,7 +203,7 @@ API Reference
 - :class:`~ncore.data.v4.PosesComponent` - Static and dynamic pose storage
 - :class:`~ncore.data.v4.IntrinsicsComponent` - Camera and lidar intrinsics
 - :class:`~ncore.data.v4.PointCloudsComponent` - Pre-computed point clouds
-- :class:`~ncore.data.v4.CameraSensorComponent` - Camera frame data
+- :class:`~ncore.data.v4.ImageCameraSensorComponent` - Camera frame data
 - :class:`~ncore.data.v4.CuboidsComponent` - 3D cuboid track observations
 - :class:`~ncore.data.v4.MasksComponent` - Camera masks
 

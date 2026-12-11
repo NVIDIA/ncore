@@ -30,10 +30,11 @@ import tqdm
 from upath import UPath
 
 from ncore.data import BBox3, CuboidTrackObservation, IdealPinholeCameraModelParameters, LabelSource, ShutterType
+from ncore.data.camera_codecs import EncodedImage
 from ncore.data.v4 import (
-    CameraSensorComponent,
     ComponentGroupAssignments,
     CuboidsComponent,
+    ImageCameraSensorComponent,
     IntrinsicsComponent,
     LidarSensorComponent,
     MasksComponent,
@@ -442,7 +443,7 @@ class KittiConverter4(FileBasedDataConverter):
 
             # Create camera sensor writer
             camera_writer = store_writer.register_component_writer(
-                CameraSensorComponent.Writer,
+                ImageCameraSensorComponent.Writer,
                 component_instance_name=ncore_cam_id,
                 group_name=component_groups.camera_component_groups.get(ncore_cam_id),
                 generic_meta_data={},
@@ -463,9 +464,8 @@ class KittiConverter4(FileBasedDataConverter):
                 # Global shutter: start == end timestamp
                 frame_ts = cam_timestamps[i]
 
-                camera_writer.store_frame(
-                    image_binary_data=image_binary,
-                    image_format="png",
+                camera_writer.store_image(
+                    image=EncodedImage(image_binary, "png"),
                     frame_timestamps_us=np.array([frame_ts, frame_ts], dtype=np.uint64),
                     generic_data={},
                     generic_meta_data={},

@@ -270,7 +270,7 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
         else:
             ray_sensor = loader.get_radar_sensor(source_id)
 
-    cam_sensor = loader.get_camera_sensor(params.camera_id)
+    cam_sensor = loader.get_image_camera_sensor(params.camera_id)
 
     # Get the camera frame indices from the index range
     indices = cam_sensor.get_frame_index_range(params.start_frame, params.stop_frame, params.step_frame)
@@ -314,7 +314,7 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
         cam_center_us = cam_timestamp_start_us + (cam_timestamp_end_us - cam_timestamp_start_us) // 2
 
         # Load the camera image
-        img_frame = cam_sensor.get_frame_image_array(frame_index)
+        img_frame = cam_sensor.get_image(frame_index).as_rgb().to_numpy()
 
         if ray_sensor is not None and isinstance(ray_sensor, LidarSensorProtocol) and lidar_model is not None:
             # Structured lidar model path: use the original LidarSensorProtocol API

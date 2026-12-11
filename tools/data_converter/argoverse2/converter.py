@@ -31,10 +31,11 @@ from scipy.spatial.transform import Rotation as R
 from upath import UPath
 
 from ncore.data import BBox3, CuboidTrackObservation, LabelSource, RowOffsetStructuredSpinningLidarModelParameters
+from ncore.data.camera_codecs import EncodedImage
 from ncore.data.v4 import (
-    CameraSensorComponent,
     ComponentGroupAssignments,
     CuboidsComponent,
+    ImageCameraSensorComponent,
     IntrinsicsComponent,
     LidarSensorComponent,
     MasksComponent,
@@ -602,7 +603,7 @@ class Argoverse2Converter4(FileBasedDataConverter):
             # describe the original lens and would otherwise be lost.
             k1, k2, k3 = camera_intrinsics.original_distortion_k1k2k3
             camera_writer = store_writer.register_component_writer(
-                CameraSensorComponent.Writer,
+                ImageCameraSensorComponent.Writer,
                 component_instance_name=camera_id,
                 group_name=component_groups.camera_component_groups.get(camera_id),
                 generic_meta_data={
@@ -617,9 +618,8 @@ class Argoverse2Converter4(FileBasedDataConverter):
                     image_binary = f.read()
 
                 frame_ts = _ns_to_us(ts_ns)
-                camera_writer.store_frame(
-                    image_binary_data=image_binary,
-                    image_format="jpeg",
+                camera_writer.store_image(
+                    image=EncodedImage(image_binary, "jpeg"),
                     frame_timestamps_us=np.array([frame_ts, frame_ts], dtype=np.uint64),
                     generic_data={},
                     generic_meta_data={},

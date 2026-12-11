@@ -56,7 +56,7 @@ def test_public_names():
         "PosesComponent": components.PosesComponent,
         "IntrinsicsComponent": components.IntrinsicsComponent,
         "MasksComponent": components.MasksComponent,
-        "CameraSensorComponent": components.CameraSensorComponent,
+        "ImageCameraSensorComponent": components.ImageCameraSensorComponent,
         "LidarSensorComponent": components.LidarSensorComponent,
         "RadarSensorComponent": components.RadarSensorComponent,
         "CuboidsComponent": components.CuboidsComponent,

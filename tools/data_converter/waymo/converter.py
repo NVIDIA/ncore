@@ -44,11 +44,12 @@ from ncore.data import (
     RowOffsetStructuredSpinningLidarModelParameters,
     ShutterType,
 )
+from ncore.data.camera_codecs import EncodedImage
 from ncore.data.v4 import (
     CameraLabelsComponent,
-    CameraSensorComponent,
     ComponentGroupAssignments,
     CuboidsComponent,
+    ImageCameraSensorComponent,
     IntrinsicsComponent,
     LidarSensorComponent,
     MasksComponent,
@@ -912,7 +913,7 @@ class WaymoConverter4(FileBasedDataConverter):
 
             # Create camera sensor writer
             camera_writer = self.store_writer.register_component_writer(
-                CameraSensorComponent.Writer,
+                ImageCameraSensorComponent.Writer,
                 component_instance_name=camera_ncore_id,
                 group_name=self.component_groups.camera_component_groups.get(camera_ncore_id),
                 generic_meta_data={},
@@ -974,9 +975,8 @@ class WaymoConverter4(FileBasedDataConverter):
                     )
 
                 # Store the image and its metadata
-                camera_writer.store_frame(
-                    image_binary_data=image.image,
-                    image_format="jpeg",
+                camera_writer.store_image(
+                    image=EncodedImage(image.image, "jpeg"),
                     frame_timestamps_us=np.array(
                         [frame_start_timestamp_us, frame_end_timestamp_us],
                         dtype=np.uint64,

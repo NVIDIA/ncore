@@ -47,7 +47,7 @@ types:
 * :class:`~ncore.data.v4.IntrinsicsComponent` - Camera and lidar intrinsic
   calibration parameters
 * :class:`~ncore.data.v4.MasksComponent` - Static masks associated with sensors
-* :class:`~ncore.data.v4.CameraSensorComponent` - Camera frame data including
+* :class:`~ncore.data.v4.ImageCameraSensorComponent` - Camera frame data including
   images
 * :class:`~ncore.data.v4.LidarSensorComponent` - Lidar frame data including
   point clouds

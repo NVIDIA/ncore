@@ -21,6 +21,95 @@ check the sections below for the APIs you use. Common changes:
 * invalid input raises ``ValueError`` instead of ``AssertionError``;
 * the storage APIs below the components are new (:mod:`ncore.data.stores`).
 
+NCore 20.2: camera images
+-------------------------
+
+Camera images are read via :mod:`ncore.data.camera_codecs` (see :ref:`reading_camera_images`). The previous image
+APIs keep working as in 20.1, but are deprecated (removal in the next major version) and warn with
+:class:`~ncore.data.NCoreDeprecationWarning`:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Deprecated
+     - Replacement
+   * - ``get_frame_image(i)``
+     - ``get_image(i).to_pil_image()`` (stored values); RGB via ``.as_rgb()``
+   * - ``get_frame_image_array(i)``
+     - ``get_image(i).to_numpy()`` (stored values); RGB via ``.as_rgb()``
+   * - ``get_frame_data(i)`` / ``get_frame_data_async(i)``
+     - ``get_encoded_image(i)`` / ``get_encoded_image_async(i)``
+   * - ``get_frame_handle(i)``, ``EncodedImageHandle``
+     - ``get_encoded_image(i)``
+   * - ``EncodedImageData``
+     - ``EncodedImage``
+   * - ``ImageCameraSensorComponent.Reader.image_format``
+     - ``image_encoding``
+   * - ``get_mask_images()`` / ``get_mask_images_async()``
+     - ``get_masks()`` / ``get_masks_async()`` (each ``.to_pil_image()``)
+   * - ``get_camera_mask_image(...)`` (``_async``)
+     - ``get_camera_mask(...)`` (``_async``), then ``.to_pil_image()``
+   * - ``get_camera_mask_images(...)``
+     - ``get_camera_masks(...)`` (each ``.to_pil_image()``)
+   * - ``ImageCameraSensorComponent.Writer.store_frame(data, format, ...)``
+     - ``store_image(EncodedImage(data, format), ...)``
+
+The new reads return stored values (e.g., grayscale images as ``[H, W, 1]``, palette masks as indices); use
+``as_rgb()`` for RGB camera images.
+
+The APIs of image cameras are named ``image_`` like the ones of video cameras (``video_``) and of both (``any_``); the
+previous names are deprecated aliases (removal in the next major version) and warn with
+:class:`~ncore.data.NCoreDeprecationWarning`:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 50
+
+   * - Deprecated
+     - Replacement
+   * - ``SequenceLoaderProtocol.camera_ids`` (also ``SequenceLoaderV4``)
+     - ``image_camera_ids``
+   * - ``get_camera_sensor(...)`` (synchronous / asynchronous protocols, ``SequenceLoaderV4``)
+     - ``get_image_camera_sensor(...)``
+   * - ``CameraSensorProtocol`` / ``AsyncCameraSensorProtocol``
+     - ``ImageCameraSensorProtocol`` / ``AsyncImageCameraSensorProtocol``
+   * - ``ncore.data.v4.CameraSensorComponent``
+     - ``ImageCameraSensorComponent``
+   * - ``SequenceLoaderV4.CameraSensor`` (flagged by type checkers only, no runtime warning)
+     - ``SequenceLoaderV4.ImageCameraSensor``
+   * - ``SequenceLoaderV4.CameraSensor.camera_reader``
+     - ``image_camera_reader``
+
+The renamed classes are the same objects (``isinstance`` checks and subclasses keep working). Loaders implementing
+the protocols by the previous names (e.g., written against 20.1) keep working: the protocol's defaults of the new
+names call the previous ones they define. Stored data is unchanged (e.g., the component name ``"cameras"``).
+
+Masks: ``get_encoded_masks()`` (sensors) and ``MasksComponent.Reader.get_camera_encoded_mask(s)`` (with ``_async``)
+return them as stored; ``store_camera_masks`` also takes :class:`~ncore.data.camera_codecs.EncodedImage` values,
+stored as they are.
+
+Camera writers: ``store_frame`` keeps its 20.1 signature (deprecated); both it and ``store_image`` reject codecs outside
+``ImageEncoding.Codec`` and store the normalized codec name (e.g., ``"jpg"`` as ``"jpeg"``).
+
+Breaking changes:
+
+* Implementations of the compatibility protocols add the new members (``image_encoding``, ``set_decoders``,
+  ``get_encoded_image``, ``get_images``, ``get_masks``, ``get_encoded_masks`` and their ``*_async`` variants,
+  ``decoders=`` of ``get_image_camera_sensor`` and of label ``get_data``). The deprecated camera reads have defaults
+  built on them (``get_frame_*``, ``get_mask_images``), so implementations can drop their own.
+* Images stored in formats outside ``ImageEncoding.Codec`` don't decode via the new reads (the deprecated reads keep
+  decoding them). Camera writers reject such formats and store aliases normalized (e.g., ``"jpg"`` as ``"jpeg"``).
+* The wheel requires ``typing_extensions>=4.7``.
+
+Pillow is imported on use only (by the built-in image decoder and the APIs returning PIL images), no longer by
+``import ncore.data``; it becomes an optional dependency in the next major version.
+
+To find uses of deprecated APIs, turn the warnings into errors by their category, e.g., ``pytest -W
+error::ncore.data.NCoreDeprecationWarning`` or ``filterwarnings = error::ncore.data.NCoreDeprecationWarning`` in the
+pytest configuration (only in test runs importing NCore: pytest fails on categories it can't import). Type checkers
+and IDEs flag the deprecated APIs as well (PEP 702).
+
 Dependencies
 ------------
 
