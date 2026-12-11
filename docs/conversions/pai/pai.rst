@@ -30,8 +30,17 @@ Camera Sensors
     7. **Rear Tele Camera 30° FOV (camera_rear_tele_30fov)**
 
 Camera video is stored as MP4 videos and extracted to individual JPEG image
-frames during conversion. Per-frame timestamps and optional blur-box metadata
-are provided.
+frames during conversion (decoded on the GPU). With ``--camera-format video``,
+the videos are stored as video cameras instead, without re-encoding (no GPU
+needed). Per-frame timestamps and optional blur-box metadata are provided.
+
+The PAI camera videos state limited sample range, but their sample levels span
+0-255 (values outside of 16-235 are clipped). ``--camera-video-range stated``
+(default) stores the stated range, which decodes with the same range and
+matrix as the released image data;
+``full`` stores full range, which reproduces the original sample levels
+(clipped values stay clipped). Readers can override the range when decoding
+(:class:`~ncore.data.camera_codecs.YuvToRgb`).
 
 Camera intrinsics are compatible with the
 :class:`~ncore.data.FThetaCameraModelParameters`,
@@ -254,6 +263,13 @@ The output for each clip is written to::
    * - ``--sequence-meta`` / ``--no-sequence-meta``
      - enabled
      - Whether to write a JSON metadata file alongside each converted sequence
+   * - ``--camera-format {image,video}``
+     - ``image``
+     - Store camera frames as JPEG images, or the camera videos as video cameras
+   * - ``--camera-video-range {stated,full}``
+     - ``stated``
+     - Sample range stored with video cameras (``--camera-format video`` only,
+       see above)
 
 **Additional arguments** (``pai-stream-v4`` only):
 

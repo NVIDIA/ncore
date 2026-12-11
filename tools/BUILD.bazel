@@ -81,6 +81,7 @@ py_binary(
     deps = [
         ":pylib_cli",
         "//ncore/data:pylib",
+        "//ncore/data/camera_codecs:pylib",
         "//ncore/data/v4:pylib",
         "//ncore/impl/data:pylib_types",
         "//ncore/impl/data:pylib_util",
@@ -185,5 +186,23 @@ py_binary(
         "//ncore/data:pylib",
         "//ncore/data/v4:pylib",
         requirement("click"),
+    ],
+)
+
+#################################################################
+
+pytest_test(
+    name = "pytest_ncore_export_camera",
+    srcs = ["ncore_export_camera_test.py"],
+    python_versions = ["3.11"],
+    deps = [
+        ":ncore_export_camera",
+        "//ncore/data:pylib",
+        "//ncore/data/camera_codecs:pylib",
+        "//ncore/data/v4:pylib",
+        "//ncore/impl/data/camera_codecs:pylib_testing",
+        requirement("numpy"),
+        requirement("opencv_python_headless"),
+        requirement("universal_pathlib"),
     ],
 )

@@ -126,7 +126,7 @@ Example invocation::
      - Point cloud source to export (native, lidar, or radar ID)
    * - ``--camera-id``
      - ``camera_front_wide_120fov``
-     - Camera sensor used for coloring
+     - Camera sensor (image or video camera) used for coloring
    * - ``--device``
      - ``cuda``
      - Torch device (``cuda`` or ``cpu``)
@@ -159,6 +159,15 @@ Camera Frame Export
 The tool ``//tools:ncore_export_camera`` exports camera frames to image files
 for introspection, optionally encoding them as MP4 video.
 
+Image files are written as follows:
+
+- image cameras: the stored images as they are (pass-through: no re-encoding, the
+  stored format and file suffix, e.g. ``.jpeg``), unless rectified;
+- video cameras, and rectified frames of any camera: the decoded (rectified)
+  images, re-encoded as ``--image-format`` (``jpeg`` by default, with
+  ``--jpeg-quality``, default 93 as the PAI converter's images; or ``png``,
+  lossless).
+
 Example invocation::
 
     bazel run //tools:ncore_export_camera \
@@ -185,7 +194,7 @@ Passing ``--rectify`` rectifies each frame to an ideal (distortion-free) pinhole
 camera before exporting. The ideal-pinhole target is derived from the source
 camera intrinsics via ``IdealPinholeCameraModelParameters.from_source()``
 (see :ref:`rectification`), the frames are remapped with a
-:class:`~ncore.sensors.Rectificator` and re-encoded as PNG, and the resulting
+:class:`~ncore.sensors.Rectificator` and re-encoded as ``--image-format``, and the resulting
 ideal-pinhole intrinsics are written alongside the images as
 ``<camera_id>.rectified_intrinsics.json``.
 
@@ -245,13 +254,19 @@ resolution). When omitted, the source resolution is kept. For example::
      - Directory for the exported frames (and rectified intrinsics, if rectifying)
    * - ``--camera-id``
      - ``camera_front_wide_120fov``
-     - Camera sensor to export image frames for
+     - Camera sensor (image or video camera) to export
    * - ``--start-frame`` / ``--stop-frame`` / ``--step-frame``
      - all / all / 1
      - Frame export range and downsampling step
    * - ``--encode-images`` / ``--no-encode-images``
      - ``--encode-images``
-     - Whether to write per-frame image files
+     - Whether to write per-frame image files (stored images as they are, others re-encoded, see above)
+   * - ``--image-format``
+     - ``jpeg``
+     - Format of re-encoded images (frames of video cameras, rectified frames): ``jpeg`` or ``png``
+   * - ``--jpeg-quality``
+     - ``93``
+     - JPEG quality (1-100) of re-encoded JPEG images
    * - ``--timestamp-image-names`` / ``--no-timestamp-image-names``
      - ``--no-timestamp-image-names``
      - Use timestamp filenames instead of frame-index filenames

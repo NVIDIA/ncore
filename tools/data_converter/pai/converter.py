@@ -32,19 +32,24 @@ LIMITATIONS:
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
+import itertools
 import json
 import logging
 import tempfile
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Literal, cast
+from typing import Any, Callable, Generator, Literal, Optional, cast
 
 import click
 import DracoPy  # ty:ignore[import-not-found]
 import imageio
 import numpy as np
-import PyNvVideoCodec as nvc
+import numpy.typing as npt
+import pandas as pd
+import PyNvVideoCodec
 import tqdm
 
 from scipy.spatial.transform import Rotation as R
@@ -55,12 +60,13 @@ from ncore.data import (
     CuboidTrackObservation,
     FThetaCameraModelParameters,
     JsonDocument,
+    JsonDocumentLike,
     LabelSource,
     OpenCVFisheyeCameraModelParameters,
     OpenCVPinholeCameraModelParameters,
     RowOffsetStructuredSpinningLidarModelParameters,
 )
-from ncore.data.camera_codecs import EncodedImage
+from ncore.data.camera_codecs import DemuxedVideo, EncodedImage, VideoEncoding
 from ncore.data.v4 import (
     ComponentGroupAssignments,
     CuboidsComponent,
@@ -72,6 +78,7 @@ from ncore.data.v4 import (
     RadarSensorComponent,
     SequenceComponentGroupsReader,
     SequenceComponentGroupsWriter,
+    VideoCameraSensorComponent,
 )
 from ncore.data_converter import (
     BaseDataConverter,
@@ -80,6 +87,7 @@ from ncore.data_converter import (
     FileBasedDataConverterConfig,
 )
 from ncore.geometry import HalfClosedInterval, se3_inverse, time_bounds
+from ncore.impl.data.util import local_file_path
 from tools.data_converter.cli import cli
 from tools.data_converter.pai.data_provider import ClipDataProvider, LocalClipDataProvider, StreamingClipDataProvider
 from tools.data_converter.pai.pai_remote.config import DEFAULT_REVISION, Config
@@ -98,6 +106,11 @@ logger = logging.getLogger(__name__)
 
 CONVERTER_VERSION = "1.0.0"
 
+#: How cameras are stored: as image cameras (decoded, JPEG) or as video cameras (the videos as they are)
+CameraFormat = Literal["image", "video"]
+#: The range video cameras store: the one the videos state, or full range
+CameraVideoRange = Literal["stated", "full"]
+
 
 @dataclass(kw_only=True, slots=True)
 class PaiLocalConverterConfig(FileBasedDataConverterConfig):
@@ -113,6 +126,13 @@ class PaiLocalConverterConfig(FileBasedDataConverterConfig):
     store_type: Literal["itar", "directory"] = "itar"
     component_group_profile: Literal["default", "separate-sensors", "separate-all"] = "separate-sensors"
     store_sequence_meta: bool = True
+    camera_format: CameraFormat = "image"
+    camera_video_range: CameraVideoRange = "stated"
+
+    def __post_init__(self) -> None:
+        # Explicitly: zero-argument super() doesn't work in slotted dataclasses
+        FileBasedDataConverterConfig.__post_init__(self)
+        _check_camera_options(self)
 
 
 @dataclass(kw_only=True, slots=True)
@@ -129,7 +149,17 @@ class PaiStreamConverterConfig(BaseDataConverterConfig):
     store_type: Literal["itar", "directory"] = "itar"
     component_group_profile: Literal["default", "separate-sensors", "separate-all"] = "separate-sensors"
     store_sequence_meta: bool = True
+    camera_format: CameraFormat = "image"
+    camera_video_range: CameraVideoRange = "stated"
     make_provider: Callable[[str], ClipDataProvider]  # factory: clip_id -> provider
+
+    def __post_init__(self) -> None:
+        _check_camera_options(self)
+
+
+def _check_camera_options(config: PaiLocalConverterConfig | PaiStreamConverterConfig) -> None:
+    if config.camera_video_range != "stated" and config.camera_format != "video":
+        raise ValueError("--camera-video-range applies to video cameras only (--camera-format video)")
 
 
 class _PaiConversionMixin:
@@ -154,6 +184,35 @@ class _PaiConversionMixin:
     get_active_camera_ids: Callable[..., list[str]]
     get_active_lidar_ids: Callable[..., list[str]]
     get_active_radar_ids: Callable[..., list[str]]
+
+    @dataclasses.dataclass(frozen=True)
+    class _CameraFrames:
+        """The frames of a camera's video: their timestamps and blur boxes (by display rank)"""
+
+        camera_id: str
+        video_path: Path
+        group_name: Optional[str]
+        #: End-of-frame timestamps by display rank (int64: may be negative)
+        end_timestamps_us: npt.NDArray[np.int64]
+        shutter_delay_us: int
+        #: The blur boxes of the frames (by "frame_index": display rank), if available
+        blur_boxes: Optional[pd.DataFrame]
+
+        def start_timestamp_us(self, rank: int) -> int:
+            return int(self.end_timestamps_us[rank]) - self.shutter_delay_us
+
+        def frame_timestamps_us(self, rank: int) -> Optional[npt.NDArray[np.uint64]]:
+            """Returns the start / end timestamps of a frame (uint64), None for frames starting before timestamp 0
+            (they can't be stored: decode-only packets)"""
+            start, end = self.start_timestamp_us(rank), int(self.end_timestamps_us[rank])
+            return np.array([start, end], dtype=np.uint64) if start >= 0 else None
+
+        def frame_meta_data(self, rank: int) -> JsonDocumentLike:
+            """Returns the generic meta-data of a frame: its blur boxes, if available"""
+            if self.blur_boxes is None:
+                return {}
+            frame_blur_boxes = self.blur_boxes[self.blur_boxes["frame_index"] == rank]
+            return {"blur_boxes": frame_blur_boxes[["x1", "y1", "x2", "y2"]].to_dict(orient="list")}
 
     # Camera sensor mapping
     CAMERA_SENSORS = [
@@ -181,6 +240,8 @@ class _PaiConversionMixin:
             config.component_group_profile
         )
         self.store_sequence_meta = config.store_sequence_meta
+        self.camera_format: CameraFormat = config.camera_format
+        self.camera_video_range: CameraVideoRange = config.camera_video_range
 
     def _convert_clip(self, clip_id: str) -> None:
         """Run the full conversion pipeline for a single clip.
@@ -754,13 +815,6 @@ class _PaiConversionMixin:
                 mask_images=mask_images,
             )
 
-            # Create camera writer for this sensor
-            camera_writer = self.store_writer.register_component_writer(
-                ImageCameraSensorComponent.Writer,
-                component_instance_name=camera_id,
-                group_name=self.component_groups.camera_component_groups.get(camera_id),
-            )
-
             # Load frame timestamps for this sensor
             timestamps_df = self.provider.load_parquet(timestamps_key)
 
@@ -775,49 +829,97 @@ class _PaiConversionMixin:
 
             # Get video path (local file or temp file from streaming)
             video_path = self.provider.get_video_path(camera_id)
-            self.logger.info(f"Extracting {len(timestamps_df)} frames from {video_path.name}")
-
-            # Decode video using PyNvVideoCodec (MIT license, GPU-accelerated H.264 decode).
-            # use_device_memory=False: frames are returned in host (CPU) memory as numpy-compatible
-            # objects, since the downstream pipeline (JPEG encoding via pillow) is CPU-based.
-            # output_color_type=RGB: interleaved uint8 HWC format matching the expected numpy array layout.
-            decoder = nvc.SimpleDecoder(
-                str(video_path),
-                use_device_memory=False,
-                output_color_type=nvc.OutputColorType.RGB,  # ty: ignore[missing-attribute]
+            camera = _PaiConversionMixin._CameraFrames(
+                camera_id=camera_id,
+                video_path=video_path,
+                group_name=self.component_groups.camera_component_groups.get(camera_id),
+                end_timestamps_us=timestamps_df["timestamp"].to_numpy(dtype=np.int64),
+                shutter_delay_us=shutter_delay_us,
+                blur_boxes=blur_boxes_df,
             )
+            if self.camera_format == "video":
+                self._store_video_camera(camera)
+            else:
+                self._store_image_camera(camera)
 
-            for frame_idx in tqdm.tqdm(range(len(timestamps_df)), desc=f"Camera {camera_id}"):
-                # Keep timestamp as int because as these might be negative
-                frame_end_timestamp_us = int(timestamps_df.iloc[frame_idx]["timestamp"])
+    def _store_video_camera(self, camera: _PaiConversionMixin._CameraFrames) -> None:
+        """Stores a camera's video as is (no re-encoding).
 
+        Frames outside of the sequence time range become decode-only packets, and GOPs without frames are dropped: the
+        stored frames are the ones the image format stores (frames starting before the sequence and frames ending at or
+        after its end aren't stored).
+        """
+        video = DemuxedVideo.create(camera.video_path)
+        if video.packet_count != len(camera.end_timestamps_us):
+            raise ValueError(
+                f"{camera.video_path.name} has {video.packet_count} frames, but {len(camera.end_timestamps_us)} "
+                "timestamps"
+            )
+        encoding = video.encoding
+        if self.camera_video_range == "full":
+            color = dataclasses.replace(encoding.color, sample_range=VideoEncoding.Color.Range.FULL)
+            encoding = dataclasses.replace(encoding, color=color)
+        frames = (
+            VideoCameraSensorComponent.Writer.Frame(
+                packet,
+                camera.frame_timestamps_us(packet.display_rank),
+                generic_meta_data=camera.frame_meta_data(packet.display_rank),
+            )
+            for packet in video.packets()
+        )
+        self.store_writer.register_component_writer(
+            VideoCameraSensorComponent.Writer, component_instance_name=camera.camera_id, group_name=camera.group_name
+        ).store_video(encoding, video.codec_config, frames)
+
+    def _store_image_camera(self, camera: _PaiConversionMixin._CameraFrames) -> None:
+        """Stores a camera's frames as JPEG images, decoded with PyNvVideoCodec (MIT license, NVDEC) in display order
+        (frames of the sequence time range only)"""
+        camera_writer = self.store_writer.register_component_writer(
+            ImageCameraSensorComponent.Writer, component_instance_name=camera.camera_id, group_name=camera.group_name
+        )
+        frame_count = len(camera.end_timestamps_us)
+        self.logger.info(f"Extracting {frame_count} frames from {camera.video_path.name}")
+        with contextlib.closing(_decode_rgb_images(camera.video_path)) as images:
+            for frame_idx in tqdm.tqdm(range(frame_count), desc=f"Camera {camera.camera_id}"):
                 # Read the image / forward the reader
-                image = np.from_dlpack(decoder[frame_idx])
+                image = next(images, None)
+                if image is None:
+                    raise ValueError(f"{camera.video_path.name} has {frame_idx} frames, but {frame_count} timestamps")
 
-                # Compute start of frame from rolling shutter delay
-                frame_start_timestamp_us = frame_end_timestamp_us - shutter_delay_us
-
-                # Skip frame if outside of sequence time
-                if frame_start_timestamp_us < self.sequence_timestamp_interval_us.start:
+                # Skip frames outside of the sequence time range (frames are in time order: stop at the end)
+                start_us, end_us = camera.start_timestamp_us(frame_idx), int(camera.end_timestamps_us[frame_idx])
+                if start_us < self.sequence_timestamp_interval_us.start:
                     continue
-                if frame_end_timestamp_us >= self.sequence_timestamp_interval_us.stop:
+                if end_us >= self.sequence_timestamp_interval_us.stop:
                     break
 
-                # Encode image to JPEG bytes
+                # The default quality of ncore_export_camera's JPEG images too
                 jpeg_bytes = imageio.imwrite("<bytes>", image, format="jpeg", quality=93)  # type: ignore[call-overload]  # ty: ignore[no-matching-overload]
-
-                # Append blur box metadata, if available
-                generic_meta_data = {}
-                if blur_boxes_df is not None:
-                    frame_blur_boxes = blur_boxes_df[blur_boxes_df["frame_index"] == frame_idx]
-                    generic_meta_data["blur_boxes"] = frame_blur_boxes[["x1", "y1", "x2", "y2"]].to_dict(orient="list")
-
                 camera_writer.store_image(
                     image=EncodedImage(jpeg_bytes, "jpeg"),
-                    frame_timestamps_us=np.array([frame_start_timestamp_us, frame_end_timestamp_us], dtype=np.uint64),
+                    frame_timestamps_us=np.array([start_us, end_us], dtype=np.uint64),
                     generic_data={},
-                    generic_meta_data=generic_meta_data,
+                    generic_meta_data=camera.frame_meta_data(frame_idx),
                 )
+
+
+def _decode_rgb_images(path: Path) -> Generator[npt.NDArray[np.uint8], None, None]:
+    """Decodes the video stream of a container file (a local file) with NVDEC to RGB images [H, W, 3] uint8 in CPU
+    memory, in display order.
+
+    Decodes packet by packet: the ``SimpleDecoder`` indexing of PyNvVideoCodec 2.2.x returns B-frame images out of
+    place, and installs from pip aren't pinned to 2.1.
+    """
+    nvc: Any = PyNvVideoCodec  # a native module without type stubs
+    demuxer = nvc.CreateDemuxer(local_file_path(path))
+    decoder = nvc.CreateDecoder(
+        gpuid=0, codec=demuxer.GetNvCodecId(), usedevicememory=False, outputColorType=nvc.OutputColorType.RGB
+    )
+    # An empty packet flushes the images held back for reordering
+    for packet in itertools.chain(demuxer, [nvc.PacketData()]):
+        for image in decoder.Decode(packet):
+            # Copied: the decoder reuses its output surfaces
+            yield np.array(np.from_dlpack(image))
 
 
 # ---------------------------------------------------------------------------
@@ -942,6 +1044,21 @@ _pai_shared_options = [
     ),
     click.option(
         "store_sequence_meta", "--sequence-meta/--no-sequence-meta", default=True, help="Generate sequence meta-data?"
+    ),
+    click.option(
+        "--camera-format",
+        type=click.Choice(["image", "video"], case_sensitive=False),
+        default="image",
+        show_default=True,
+        help="Store camera frames as JPEG images (decoded on the GPU), or the camera videos as video cameras (no "
+        "re-encoding, no GPU needed)",
+    ),
+    click.option(
+        "--camera-video-range",
+        type=click.Choice(["stated", "full"], case_sensitive=False),
+        default="stated",
+        show_default=True,
+        help="Sample range stored for video cameras (--camera-format video only): as stated by the videos, or full",
     ),
 ]
 
