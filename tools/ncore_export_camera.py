@@ -274,14 +274,14 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
         )
 
     for frame_index in tqdm.tqdm(indices):
-        # Load encoded frame data
-        image_data = sensor.get_frame_data(frame_index)
+        # Load the encoded image
+        encoded_image = sensor.get_encoded_image(frame_index)
 
         # Decode the image up front when rectifying (the pixels change, so the encoded
         # source bytes can no longer be passed through verbatim)
         rectified_rgb: Optional[np.ndarray] = None
         if rectificator is not None:
-            source_rgb = np.asarray(image_data.get_decoded_image())
+            source_rgb = sensor.get_image(frame_index).to_numpy()
             rectified_rgb = rectificator.apply(source_rgb).cpu().numpy().astype(np.uint8)
 
         # Store frame data to image files
@@ -298,14 +298,14 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
                 cv2.imwrite(str(out_file), rectified_rgb[..., ::-1])
             else:
                 with open(
-                    output_path / Path(fname).with_suffix(f".{image_data.get_encoded_image_format()}"),
+                    output_path / Path(fname).with_suffix(f".{encoded_image.encoding.codec.value}"),
                     "wb",
                 ) as f:
-                    f.write(image_data.get_encoded_image_data())
+                    f.write(encoded_image.data)
 
         # Encode frame to video
         if video_writer:
-            image_rgb = rectified_rgb if rectified_rgb is not None else np.asarray(image_data.get_decoded_image())
+            image_rgb = rectified_rgb if rectified_rgb is not None else sensor.get_image(frame_index).to_numpy()
             image_bgr = image_rgb[..., ::-1]  # invert last dimension from RGB -> BGR (reverse RGB)
 
             video_writer.write(image_bgr)

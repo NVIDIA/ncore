@@ -25,12 +25,21 @@ py_library(
         "types.py",
     ],
     deps = [
+        ":pylib_deprecation",
         ":pylib_json_types",
         ":pylib_util",
         "//ncore/impl/common:pylib_transformations",
         requirement("dataclasses_json"),
         requirement("numpy"),
         requirement("pillow"),
+        requirement("typing_extensions"),
+    ],
+)
+
+py_library(
+    name = "pylib_deprecation",
+    srcs = [
+        "deprecation.py",
     ],
 )
 
@@ -83,9 +92,11 @@ py_library(
         "compat.py",
     ],
     deps = [
+        ":pylib_deprecation",
         ":pylib_types",
         ":pylib_util",
         "//ncore/impl/common:pylib_transformations",
+        "//ncore/impl/data/camera_codecs:pylib",
         requirement("numpy"),
         requirement("pillow"),
         requirement("typing_extensions"),
@@ -100,6 +111,10 @@ pytest_test(
     ],
     deps = [
         ":pylib_compat",
+        ":pylib_deprecation",
+        "//ncore/impl/data/camera_codecs:pylib",
+        requirement("numpy"),
+        requirement("pillow"),
     ],
 )
 
@@ -148,6 +163,7 @@ pytest_test(
     name = "pytest_types",
     srcs = ["types_test.py"],
     deps = [
+        ":pylib_deprecation",
         ":pylib_types",
         "//ncore/impl/common:pylib_transformations",
         requirement("numpy"),

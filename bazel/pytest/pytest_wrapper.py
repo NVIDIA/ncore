@@ -13,11 +13,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import importlib.util
 import sys
+
+from typing import List
 
 import pytest
 
 
+def _filter_args() -> List[str]:
+    """Turns uses of deprecated NCore APIs into errors (outside pytest.warns / assertWarns), in tests importing ncore"""
+    try:
+        if importlib.util.find_spec("ncore.impl.data.deprecation") is None:
+            return []
+    except ImportError:
+        return []
+    return ["-W", "error::ncore.impl.data.deprecation.NCoreDeprecationWarning"]
+
+
 # if using 'bazel test ...'
 if __name__ == "__main__":
-    sys.exit(pytest.main(sys.argv[1:]))
+    sys.exit(pytest.main(_filter_args() + sys.argv[1:]))

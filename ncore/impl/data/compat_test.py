@@ -20,13 +20,26 @@ from __future__ import annotations
 
 import ast
 import inspect
+import io
 import re
 import textwrap
 import unittest
 
-from typing import Any, Callable, Dict, Iterator, List, Set, Tuple, Type
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple, Type
+
+import numpy as np
+import PIL.Image as PILImage
 
 from ncore.impl.data import compat
+from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
+from ncore.impl.data.camera_codecs.decoders import CameraDecoders
+from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
+from ncore.impl.data.deprecation import NCoreDeprecationWarning
+
+
+_PNG_BUFFER = io.BytesIO()
+PILImage.fromarray(np.zeros((1, 2), dtype=np.uint8)).save(_PNG_BUFFER, format="png")
+_PNG = _PNG_BUFFER.getvalue()
 
 
 # Asynchronous protocol -> its synchronous protocol
@@ -34,9 +47,8 @@ ASYNC_PROTOCOLS: Dict[Type[Any], Type[Any]] = {
     compat.AsyncSequenceLoaderProtocol: compat.SequenceLoaderProtocol,
     compat.AsyncSensorProtocol: compat.SensorProtocol,
     compat.AsyncCameraSensorProtocol: compat.CameraSensorProtocol,
-    compat.AsyncCameraSensorProtocol.EncodedImageDataHandleProtocol: (
-        compat.CameraSensorProtocol.EncodedImageDataHandleProtocol
-    ),
+    # (the deprecated handle protocols share a base: subclasses of deprecated classes warn when defined)
+    compat.AsyncCameraSensorProtocol.EncodedImageDataHandleProtocol: compat._EncodedImageDataHandleProtocol,
     compat.AsyncRayBundleSensorProtocol: compat.RayBundleSensorProtocol,
     compat.AsyncLidarSensorProtocol: compat.LidarSensorProtocol,
     compat.AsyncRadarSensorProtocol: compat.RadarSensorProtocol,
@@ -48,8 +60,15 @@ ASYNC_PROTOCOLS: Dict[Type[Any], Type[Any]] = {
 # Synchronous methods reading data from storage, which have asynchronous ``*_async`` variants
 SYNC_READS: Dict[Type[Any], List[str]] = {
     compat.SensorProtocol: ["get_frame_generic_data"],
-    compat.CameraSensorProtocol: ["get_frame_data", "get_mask_images"],
-    compat.CameraSensorProtocol.EncodedImageDataHandleProtocol: ["get_data"],
+    compat.CameraSensorProtocol: [
+        "get_encoded_image",
+        "get_images",
+        "get_image",
+        "get_masks",
+        "get_frame_data",
+        "get_mask_images",
+    ],
+    compat._EncodedImageDataHandleProtocol: ["get_data"],
     compat.RayBundleSensorProtocol: [
         "get_frame_ray_bundle_direction",
         "get_frame_ray_bundle_timestamp_us",
@@ -89,6 +108,11 @@ def _protocol_members(cls: Type[Any]) -> Set[str]:
     }
 
 
+def _is_coroutine_function(function: Callable[..., Any]) -> bool:
+    """True for coroutine functions, also deprecated ones (their wrappers are marked only with python >= 3.12)"""
+    return inspect.iscoroutinefunction(inspect.unwrap(function))
+
+
 def _return_annotation(cls: Type[Any], method: str) -> str:
     """The (unevaluated, ``from __future__ import annotations``) return annotation of a method as defined on `cls`"""
     for base in cls.__mro__:
@@ -112,7 +136,7 @@ class TestAsyncCompatProtocols(unittest.TestCase):
                 for method in methods:
                     with self.subTest(f"{async_protocol.__qualname__}.{method}_async"):
                         async_method = getattr(async_protocol, f"{method}_async")
-                        self.assertTrue(inspect.iscoroutinefunction(async_method))
+                        self.assertTrue(_is_coroutine_function(async_method))
                         # same parameters as the synchronous read
                         self.assertEqual(
                             list(inspect.signature(async_method).parameters),
@@ -124,7 +148,7 @@ class TestAsyncCompatProtocols(unittest.TestCase):
             for name in _protocol_members(async_protocol):
                 if name.endswith("_async"):
                     with self.subTest(f"{async_protocol.__qualname__}.{name}"):
-                        self.assertTrue(inspect.iscoroutinefunction(getattr(async_protocol, name)))
+                        self.assertTrue(_is_coroutine_function(getattr(async_protocol, name)))
 
     def test_accessors_are_narrowed_to_async_protocols(self) -> None:
         for (async_protocol, method), expected in NARROWED_ACCESSORS.items():
@@ -188,6 +212,44 @@ class TestProtocolDeclarations(unittest.TestCase):
             labels.label_timestamps_us
         with self.assertRaises(NotImplementedError):
             labels.get_label(0)
+
+
+class _Camera(compat.CameraSensorProtocol):
+    """A camera implementing only the encoded and decoded reads (the defaults implement the rest)"""
+
+    @property
+    def image_encoding(self) -> ImageEncoding:
+        raise ValueError("not evaluated by isinstance checks")
+
+    def get_encoded_image(self, frame_index: int) -> EncodedImage:
+        return EncodedImage(_PNG, ImageEncoding(ImageEncoding.Codec.PNG))
+
+    def get_images(
+        self, frame_indices: Sequence[int], *, decoders: Optional[CameraDecoders] = None
+    ) -> List[DecodedImage]:
+        return [DecodedImage(np.full((1, 2, 1), i, dtype=np.uint8)) for i in frame_indices]
+
+
+class TestCameraProtocolDefaults(unittest.TestCase):
+    def test_isinstance_does_not_evaluate_properties(self) -> None:
+        self.assertIsInstance(_Camera(), compat.CameraSensorProtocol)  # ty: ignore[abstract-class-instantiation]
+
+    def test_get_image(self) -> None:
+        self.assertEqual(_Camera().get_image(3).to_numpy()[0, 0, 0], 3)  # ty: ignore[abstract-class-instantiation]
+
+    def test_deprecated_reads_warn_and_wrap(self) -> None:
+        camera = _Camera()  # ty: ignore[abstract-class-instantiation]
+        with self.assertWarnsRegex(
+            NCoreDeprecationWarning, "get_frame_data\\(\\) is deprecated, use get_encoded_image"
+        ):
+            data = camera.get_frame_data(0)
+        self.assertEqual((data.get_encoded_image_data(), data.get_encoded_image_format()), (_PNG, "png"))
+        with self.assertWarnsRegex(NCoreDeprecationWarning, "to_numpy"):
+            self.assertEqual(camera.get_frame_image_array(0).shape, (1, 2))
+        with self.assertWarnsRegex(NCoreDeprecationWarning, "to_pil_image"):
+            self.assertEqual(camera.get_frame_image(0).size, (2, 1))
+        with self.assertWarns(NCoreDeprecationWarning), self.assertRaises(NotImplementedError):
+            camera.get_mask_images()
 
 
 if __name__ == "__main__":

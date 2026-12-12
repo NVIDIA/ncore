@@ -1,0 +1,254 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import io
+import os
+
+from typing import Any, List, Sequence, Tuple, cast
+
+import numpy as np
+import PIL.Image as PILImage
+import pytest
+
+from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
+from ncore.impl.data.camera_codecs.decoders import _decode_images
+from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding, PILImageDecoder
+from ncore.impl.data.types import DLPackArray
+
+
+def _encode(image: PILImage.Image, codec: str) -> EncodedImage:
+    buffer = io.BytesIO()
+    image.save(buffer, format=codec)
+    return EncodedImage(buffer.getvalue(), ImageEncoding.parse(codec))
+
+
+def _decode(image: EncodedImage) -> np.ndarray:
+    return np.asarray(PILImageDecoder().decode_images([image])[0])
+
+
+@pytest.mark.parametrize(
+    "name, codec",
+    [("jpeg", "jpeg"), ("JPG", "jpeg"), ("jpe", "jpeg"), ("Png", "png"), ("tif", "tiff"), ("webp", "webp")],
+)
+def test_parse(name: str, codec: str) -> None:
+    assert ImageEncoding.parse(name) == ImageEncoding(ImageEncoding.Codec(codec))
+
+
+def test_parse_unsupported() -> None:
+    with pytest.raises(ValueError, match="Unsupported image codec 'gif'"):
+        ImageEncoding.parse("gif")
+
+
+_RNG = np.random.default_rng(0)
+
+
+def _pil_image(mode: str) -> PILImage.Image:
+    if mode in ("RGB", "RGBA", "LA", "CMYK"):
+        return PILImage.fromarray(_RNG.integers(0, 256, (4, 5, len(mode)), dtype=np.uint8), mode=mode)
+    if mode == "I;16":
+        return PILImage.fromarray(_RNG.integers(0, 65536, (4, 5), dtype=np.uint16))
+    if mode == "F":
+        return PILImage.fromarray(_RNG.random((4, 5), dtype=np.float32))
+    image = PILImage.fromarray(_RNG.integers(0, 4, (4, 5), dtype=np.uint8), mode="L")
+    if mode == "P":
+        image = image.convert("P")
+        image.putpalette([0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255])
+    elif mode == "1":
+        image = image.point(lambda value: 255 * (value % 2)).convert("1")
+    return image
+
+
+@pytest.mark.parametrize(
+    "mode, codec, channels",
+    [
+        ("L", "png", 1),
+        ("RGB", "png", 3),
+        ("RGBA", "png", 4),
+        ("P", "png", 1),
+        ("1", "png", 1),
+        ("I;16", "png", 1),
+        ("F", "tiff", 1),
+        ("LA", "png", 2),
+        ("CMYK", "tiff", 4),
+    ],
+)
+def test_pil_decoder_stored_values(mode: str, codec: str, channels: int) -> None:
+    """The PIL decoder returns the stored values (no color conversions), read-only, as [H, W, C]"""
+    image = _pil_image(mode)
+    array = _decode(_encode(image, codec))
+    expected = np.asarray(image).reshape(4, 5, channels)
+    if mode == "1":
+        expected = expected.astype(np.uint8)
+        assert set(np.unique(array)) == {0, 1}
+    assert array.shape == (4, 5, channels)
+    assert array.dtype.isnative
+    np.testing.assert_array_equal(array, expected)
+    assert not array.flags.writeable
+
+
+def test_pil_decoder_unsupported_mode() -> None:
+    lab = PILImage.fromarray(np.zeros((4, 5, 3), dtype=np.uint8), mode="RGB").convert("LAB")
+    with pytest.raises(ValueError, match="Unsupported image mode 'LAB'"):
+        _decode(_encode(lab, "tiff"))
+
+
+class _Decoder:
+    """An image decoder of fixed arrays, for one codec"""
+
+    def __init__(self, codec: ImageEncoding.Codec, value: int) -> None:
+        self.codec, self.value = codec, value
+
+    def supports(self, encoding: ImageEncoding) -> bool:
+        return encoding.codec == self.codec
+
+    def decode_images(self, images: Sequence[EncodedImage]) -> List[DLPackArray]:
+        return [np.full((2, 3, 1), self.value, dtype=np.uint8) for _ in images]
+
+
+def test_decoder_resolution() -> None:
+    """The image decoder of the read, else the built-in one; unsupported encodings raise"""
+    image = _encode(_pil_image("L"), "png")
+    assert _decode_images([image], {"image": _Decoder(ImageEncoding.Codec.PNG, 7)})[0].to_numpy()[0, 0, 0] == 7
+    np.testing.assert_array_equal(_decode_images([image], {})[0].to_numpy(), _decode(image))
+    with pytest.raises(LookupError, match="doesn't support png images"):
+        _decode_images([image], {"image": _Decoder(ImageEncoding.Codec.JPEG, 1)})
+
+
+_needs_dlpack = pytest.mark.skipif(not hasattr(np, "from_dlpack"), reason="numpy < 1.22 implements no DLPack")
+
+
+class _NoReadOnlyExport(np.ndarray):
+    """A numpy array failing to export read-only arrays via DLPack, as numpy < 2"""
+
+    def __dlpack__(self, **kwargs: object):
+        if not self.flags.writeable:
+            raise BufferError("read-only")
+        return cast(Any, super()).__dlpack__(**kwargs)
+
+
+@_needs_dlpack
+def test_dlpack_read_only_copy_fallback() -> None:
+    array = np.arange(6, dtype=np.uint8).reshape(2, 3, 1).view(_NoReadOnlyExport)
+    array.flags.writeable = False
+    image = DecodedImage(array)
+    exported = np.from_dlpack(image)
+    np.testing.assert_array_equal(exported, array)
+    assert not np.shares_memory(exported, array)
+    # (the copy is made once)
+    assert np.shares_memory(np.from_dlpack(image), exported)
+
+
+@_needs_dlpack
+def test_dlpack_round_trip() -> None:
+    torch = pytest.importorskip("torch")
+    array = _decode(_encode(_pil_image("RGB"), "png"))
+    image = DecodedImage(array)
+    assert image.__dlpack_device__() == (1, 0)
+    np.testing.assert_array_equal(torch.from_dlpack(image).numpy(), array)
+    assert image.to_numpy() is array
+
+
+@_needs_dlpack
+def test_to_numpy_of_other_cpu_arrays() -> None:
+    torch = pytest.importorskip("torch")
+    tensor = torch.arange(6, dtype=torch.uint8).reshape(1, 2, 3)
+    array = DecodedImage(tensor).to_numpy()
+    assert isinstance(array, np.ndarray)
+    np.testing.assert_array_equal(array, tensor.numpy())
+    assert np.shares_memory(array, tensor.numpy())
+
+
+class _GpuArray:
+    shape = (2, 3, 1)
+
+    def __dlpack__(self, **kwargs: object):
+        raise AssertionError("not exported")
+
+    def __dlpack_device__(self) -> Tuple[int, int]:
+        return (2, 0)
+
+
+def test_cpu_only_conversions() -> None:
+    image = DecodedImage(_GpuArray())
+    assert image.shape == (2, 3, 1) and image.__dlpack_device__() == (2, 0)
+    with pytest.raises(TypeError, match="CPU"):
+        image.to_numpy()
+    with pytest.raises(TypeError, match="CPU"):
+        image.to_pil_image()
+
+
+@pytest.mark.parametrize("mode", ["L", "RGB", "RGBA", "I;16", "F"])
+def test_to_pil_image(mode: str) -> None:
+    pil_image = _pil_image(mode)
+    array = np.asarray(pil_image)
+    converted = DecodedImage(array.reshape(4, 5, -1)).to_pil_image()
+    np.testing.assert_array_equal(np.asarray(converted), array)
+
+
+@pytest.mark.parametrize("channels", [1, 3, 4])
+def test_as_rgb(channels: int) -> None:
+    """Camera images to RGB: grayscale repeated, alpha dropped, RGB as is; read-only stays read-only"""
+    array = np.arange(2 * 3 * channels, dtype=np.uint8).reshape(2, 3, channels)
+    array.flags.writeable = False
+    rgb = DecodedImage(cast(DLPackArray, array)).as_rgb().to_numpy()
+    expected = np.repeat(array, 3, axis=-1) if channels == 1 else array[..., :3]
+    np.testing.assert_array_equal(rgb, expected)
+    if channels > 1:  # (views of the read-only image; grayscale: a new array)
+        assert not rgb.flags.writeable
+    assert np.asarray(PILImage.fromarray(array[..., 0] if channels == 1 else array).convert("RGB")).tolist() == (
+        rgb.tolist()
+    )
+
+
+def _has_cuda() -> bool:
+    try:
+        import torch
+    except ImportError:
+        return False
+    return os.environ.get("NCORE_NO_GPU_TESTS") != "1" and torch.cuda.is_available()
+
+
+@pytest.mark.parametrize(
+    "device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not _has_cuda(), reason="GPU"))]
+)
+def test_as_rgb_of_torch_tensors(device: str) -> None:
+    """Torch tensors stay torch tensors on their device"""
+    torch = pytest.importorskip("torch")
+    rgba = torch.arange(8, dtype=torch.uint8, device=device).reshape(1, 2, 4)
+    for tensor, expected in (
+        (rgba[..., :3], [[[0, 1, 2], [4, 5, 6]]]),
+        (rgba, [[[0, 1, 2], [4, 5, 6]]]),
+        (rgba[..., :1], [[[0, 0, 0], [4, 4, 4]]]),
+    ):
+        rgb = DecodedImage(tensor).as_rgb()._array
+        assert isinstance(rgb, torch.Tensor) and rgb.device == tensor.device
+        assert rgb.tolist() == expected
+
+
+@pytest.mark.parametrize("shape, dtype", [((2, 3, 2), np.uint8), ((2, 3, 3), np.uint16), ((2, 3), np.uint8)])
+def test_as_rgb_of_other_images(shape: Tuple[int, ...], dtype: type) -> None:
+    with pytest.raises(ValueError, match="convert to RGB"):
+        DecodedImage(cast(DLPackArray, np.zeros(shape, dtype=dtype))).as_rgb()
+
+
+def test_encoded_image_encodings() -> None:
+    png = ImageEncoding(ImageEncoding.Codec.PNG)
+    for encoding in (png, ImageEncoding.Codec.PNG, "PNG", "png"):
+        assert EncodedImage(b"x", encoding).encoding == png
+    assert EncodedImage(b"x", "jpg").encoding == ImageEncoding(ImageEncoding.Codec.JPEG)
+    with pytest.raises(ValueError, match="Unsupported image codec 'gif'"):
+        EncodedImage(b"x", "gif")
+    with pytest.raises(TypeError, match="ImageEncoding"):
+        EncodedImage(b"x", cast(str, 3))

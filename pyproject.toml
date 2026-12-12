@@ -57,3 +57,11 @@ import-not-found = "ignore"
 missing-attribute = "ignore"
 missing-union-attribute = "ignore"
 deprecated = "ignore"
+
+# tests exercise deprecated APIs on purpose: the pytest wrapper turns uses of deprecated NCore APIs outside
+# pytest.warns / assertWarns into errors instead
+[[tool.ty.overrides]]
+include = ["**/*_test.py", "**/test.py"]
+
+[tool.ty.overrides.rules]
+deprecated = "ignore"

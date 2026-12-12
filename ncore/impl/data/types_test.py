@@ -15,6 +15,7 @@
 
 import io
 import json
+import pickle
 import unittest
 
 from dataclasses import dataclass
@@ -32,6 +33,7 @@ from typing_extensions import Self
 
 from ncore.impl.common.transformations import PoseGraphInterpolator
 from ncore.impl.data import util
+from ncore.impl.data.deprecation import NCoreDeprecationWarning
 from ncore.impl.data.types import (
     _CAMERA_MODEL_PARAMETERS_BY_TYPE,
     _EXTERNAL_DISTORTION_PARAMETERS_BY_TYPE,
@@ -375,7 +377,11 @@ def _encode_png(arr: np.ndarray) -> bytes:
 
 
 class TestEncodedImageData(unittest.TestCase):
-    """Tests for EncodedImageData decode."""
+    """Tests for EncodedImageData decode (deprecated: constructing it warns)."""
+
+    def _data(self, png: bytes) -> EncodedImageData:
+        with self.assertWarnsRegex(NCoreDeprecationWarning, "use ncore.data.camera_codecs.EncodedImage"):
+            return EncodedImageData(png, "PNG")
 
     @staticmethod
     def _sample_png() -> bytes:
@@ -384,13 +390,17 @@ class TestEncodedImageData(unittest.TestCase):
 
     def test_decode_roundtrip(self) -> None:
         """get_decoded_image() returns a usable image of the expected size."""
-        image = EncodedImageData(self._sample_png(), "PNG").get_decoded_image()
+        image = self._data(self._sample_png()).get_decoded_image()
         self.assertEqual(np.asarray(image.convert("RGB")).shape, (8, 8, 3))
 
     def test_decode_is_memoized(self) -> None:
         """Repeated calls return the same decoded object (per-instance memoization)."""
-        image_data = EncodedImageData(self._sample_png(), "PNG")
+        image_data = self._data(self._sample_png())
         self.assertIs(image_data.get_decoded_image(), image_data.get_decoded_image())
+
+    def test_pickle_does_not_warn(self) -> None:
+        data = pickle.loads(pickle.dumps(self._data(self._sample_png())))
+        self.assertEqual(data.get_encoded_image_format(), "PNG")
 
     def test_memoization_survives_interleaved_instances(self) -> None:
         """Memoization is stable across interleaved use of other instances.
@@ -401,8 +411,8 @@ class TestEncodedImageData(unittest.TestCase):
         return a different object on the second call.
         """
         png = self._sample_png()
-        first = EncodedImageData(png, "PNG")
-        other = EncodedImageData(png, "PNG")
+        first = self._data(png)
+        other = self._data(png)
         a1 = first.get_decoded_image()
         other.get_decoded_image()  # would evict a method-level maxsize=1 cache
         a2 = first.get_decoded_image()

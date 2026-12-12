@@ -17,7 +17,7 @@ import inspect
 
 import ncore.data as public
 
-from ncore.impl.data import compat, json_types, types, util
+from ncore.impl.data import compat, deprecation, json_types, types, util
 
 
 def test_import_package():
@@ -71,6 +71,8 @@ def test_public_names():
         "LabelSchema": types.LabelSchema,
         "CameraLabelDescriptor": types.CameraLabelDescriptor,
         "FOV": util.FOV,
+        "DLPackArray": types.DLPackArray,
+        "NCoreDeprecationWarning": deprecation.NCoreDeprecationWarning,
         "Json": json_types.Json,
         "JsonDocument": json_types.JsonDocument,
         "JsonLike": json_types.JsonLike,
