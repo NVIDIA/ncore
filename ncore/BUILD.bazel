@@ -48,6 +48,8 @@ py_wheel(
     author = "NVIDIA Corporation",
     description_file = "PYPI_README.md",
     distribution = "nvidia-ncore",
+    # the built-in video decoder of video cameras (NVDEC, wheels for python >= 3.10)
+    extra_requires = {"video": ["PyNvVideoCodec; python_version>='3.10'"]},
     homepage = "https://github.com/NVIDIA/ncore",
     license = "Apache-2.0",
     platform = "any",

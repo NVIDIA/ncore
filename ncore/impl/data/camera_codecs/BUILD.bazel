@@ -26,11 +26,18 @@ py_library(
         "decoded_images.py",
         "decoders.py",
         "image.py",
+        "nvc.py",
+        "video.py",
+        "video_frames.py",
+        "yuv.py",
     ],
     deps = [
+        "//ncore/impl/data:pylib_json_types",
         "//ncore/impl/data:pylib_types",
         requirement("numpy"),
         requirement("pillow"),
+        # (imported on use only, by YUV to RGB conversions)
+        requirement("torch"),
         requirement("typing_extensions"),
     ],
 )
@@ -43,5 +50,41 @@ pytest_test(
         requirement("numpy"),
         requirement("pillow"),
         requirement("torch"),
+    ],
+)
+
+pytest_test(
+    name = "pytest_video",
+    srcs = [
+        "video_frames_test.py",
+        "video_test.py",
+        "yuv_test.py",
+    ],
+    data = ["@test-data-video//:fixtures"],
+    deps = [
+        ":pylib",
+        "//ncore/data/camera_codecs:pylib",
+        requirement("numpy"),
+        requirement("torch"),
+        "@rules_python//python/runfiles",
+    ],
+)
+
+pytest_test(
+    name = "pytest_nvc",
+    srcs = ["nvc_test.py"],
+    data = ["@test-data-video//:fixtures"],
+    # (PyNvVideoCodec is locked for python 3.11 only)
+    python_versions = ["3.11"],
+    deps = [
+        ":pylib",
+        "//ncore/impl/common:pylib_transformations",
+        "//ncore/impl/data/v4:pylib_components",
+        requirement("numpy"),
+        # (the optional dependency of the built-in video decoder, the "video" extra)
+        requirement("PyNvVideoCodec"),
+        requirement("torch"),
+        requirement("universal_pathlib"),
+        "@rules_python//python/runfiles",
     ],
 )

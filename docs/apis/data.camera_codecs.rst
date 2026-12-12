@@ -76,8 +76,9 @@ Custom decoders decode e.g. on the GPU (see `Writing a Custom Decoder`_).
 Choosing Decoders
 -----------------
 
-:class:`CameraDecoders` is a dict holding at most one decoder per camera kind (``"image"``). Decoded reads take it as
-``decoders=``; sensors take it as default for their reads:
+:class:`CameraDecoders` is a dict holding at most one decoder per camera kind (``"image"``, and ``"video"`` for
+`Video Cameras`_; a camera uses the decoder of its kind, so one dict serves cameras of both kinds). Decoded reads take
+it as ``decoders=``; sensors take it as default for their reads:
 
 .. code-block:: python
 
@@ -160,6 +161,89 @@ the GPU, everything else with Pillow:
            return torchvision.io.decode_jpeg(data, device="cuda").permute(1, 2, 0)
 
    camera = loader.get_camera_sensor("camera_front", decoders={"image": GpuJpegDecoder()})
+
+.. _video_cameras:
+
+Video Cameras
+-------------
+
+Video cameras store the video bitstream of their recording as is (H.264 / HEVC as Annex B, AV1 as OBUs; written with
+``VideoCameraSensorComponent.Writer.store_video`` from :class:`VideoPacket` s, layout in :ref:`data_formats`). Loaders
+list them as ``video_camera_ids`` and return them with ``get_video_camera_sensor`` (``any_camera_ids`` /
+``get_any_camera_sensor``: cameras of both kinds). Their decoded reads are the ones of image cameras, returning RGB
+images ``[H, W, 3]`` uint8; their encoded reads return :class:`EncodedVideoClip` s (``get_encoded_video_clips``).
+
+.. code-block:: python
+
+   camera = loader.get_video_camera_sensor("camera_front")
+   images = camera.get_images([0, 1, 2], decoders={"video": PyNvVideoCodecDecoder(device_output=True)})
+
+**GOPs and clips.** A *packet* holds one compressed frame; a *GOP* starts at a keyframe and holds the packets following
+it in decode order up to the next keyframe. Decode order differs from display order with B-frames, and GOPs with
+*leading* frames (displayed before their keyframe, "open GOPs") also depend on the previous GOP. An
+:class:`EncodedVideoClip` is a run of whole GOPs decodable on its own: the GOPs of the requested frames, preceded by
+the previous GOP of open GOPs. Each packet carries its camera frame index, or -1 for *decode-only* packets (needed to
+decode other frames, e.g., outside of the sequence time range), and its *display rank* (its unique position in display
+order, also of decode-only packets).
+
+**Video decoders.** A :class:`VideoDecoder` states the encodings it decodes (``supports``) and decodes the wanted
+frames of a clip (``decode_clip``) to new RGB arrays ``[H, W, 3]`` uint8, in the order of
+``clip.wanted_frame_indices``. Decoders identify the image decoded from each packet by its display rank, never by its
+frame index: decoders reordering to display order (e.g., NVDEC) assign the timestamps they were given in increasing
+order, which frame indices (-1) aren't. Images of decode-only packets are decoded, but not returned.
+
+**The built-in decoder.** :class:`PyNvVideoCodecDecoder` decodes with NVDEC (``pip install nvidia-ncore[video]``,
+CUDA required) on the current CUDA device (``gpu=`` for a fixed one) to RGB images in CPU memory
+(``device_output=True``: GPU memory). It pickles (e.g., to spawned data loader workers). Processes forked after their
+parent used CUDA (e.g., data loader workers) can't decode on the GPU: use the ``spawn`` / ``forkserver`` start
+methods, or a CPU decoder (see below). Without the extra (or CUDA) and without a configured video decoder, reads of
+video cameras raise LookupError naming why.
+
+**Colour.** Video cameras store the colour description their stream states (:class:`VideoEncoding.Color`: matrix and
+range). :class:`YuvToRgb` (the ``conversion`` of :class:`PyNvVideoCodecDecoder`) converts with it, unstated fields with
+BT.709 / limited range, or with the matrix / range / rounding given, in fixed point (identical on CPUs and GPUs).
+
+**Frame cache.** Reads decode GOP-wise, caching the images of the last ``video_cache_gops`` GOPs per camera and decoder
+(an option of :class:`~ncore.data.v4.SequenceLoaderV4`, default 2, 0 disables caching; about ``video_cache_gops *
+gop_length * W * H * 3`` bytes per camera and decoder), so that sequential reads decode each GOP once and batch reads
+each of their GOPs once; random single reads cost up to a GOP of decoding each. Reuse decoder instances across reads.
+Reads share the cached images: their ``to_numpy()`` arrays are read-only, and DLPack consumers (e.g.,
+``torch.from_dlpack(image)``) get a private copy, made once per :class:`DecodedImage`.
+
+**A CPU decoder** with PyAV (FFmpeg), passing display ranks as presentation timestamps:
+
+.. code-block:: python
+
+   import av  # PyAV
+   import numpy as np
+   import torch
+
+   class PyAVDecoder:
+       def supports(self, encoding: VideoEncoding) -> bool:
+           return True
+
+       def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
+           name = "libdav1d" if clip.encoding.codec == VideoEncoding.Codec.AV1 else clip.encoding.codec.value
+           codec = av.CodecContext.create(name, "r")
+           frame_of_rank = {rank: frame for frame, rank, _ in clip.packets}
+           images = {}
+
+           def take(frames):
+               for frame in frames:
+                   if frame.pts is not None and frame_of_rank.get(frame.pts, -1) >= 0:
+                       y, u, v = (np.asarray(plane).reshape(plane.height, plane.line_size)[:, : plane.width]
+                                  for plane in frame.planes)
+                       nv12 = torch.from_numpy(np.concatenate([y, np.stack([u, v], -1).reshape(len(u), -1)]))
+                       images[frame_of_rank[frame.pts]] = YuvToRgb().nv12(nv12, clip.encoding.color)
+
+           for index, (_, rank, data) in enumerate(clip.packets):
+               packet = av.Packet(clip.codec_config + data if index == 0 else data)
+               packet.pts = rank  # (display ranks, never frame indices)
+               take(codec.decode(packet))
+           take(codec.decode(None))  # (flush)
+           return [images[frame] for frame in clip.wanted_frame_indices]
+
+   camera = loader.get_video_camera_sensor("camera_front", decoders={"video": PyAVDecoder()})
 
 API Reference
 -------------

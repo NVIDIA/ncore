@@ -251,6 +251,15 @@ variants. Decoded images hold the stored values; see :ref:`camera_codecs` for de
    tensor = torch.from_dlpack(image)  # without copies
    rgb = image.as_rgb()  # [H, W, 3] uint8 (grayscale / RGB / RGBA camera images)
 
+Video cameras (``video_camera_ids``, ``get_video_camera_sensor``) decode the same way, with the ``"video"`` decoder;
+their encoded reads return encoded video clips (``get_encoded_video_clips``, see :ref:`video_cameras`).
+``any_camera_ids`` / ``get_any_camera_sensor`` read cameras of either kind:
+
+.. code-block:: python
+
+   for camera_id in loader.any_camera_ids:  # image cameras, then video cameras
+       images = loader.get_any_camera_sensor(camera_id).get_images([0, 1, 2])  # [H, W, 3] RGB for video cameras
+
 .. _async_reads:
 
 Asynchronous Reads

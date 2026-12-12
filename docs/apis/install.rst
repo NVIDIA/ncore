@@ -24,3 +24,10 @@ Pre-releases are only installed with ``--pre`` or an exact version:
 .. code-block:: bash
 
    pip install --pre nvidia-ncore
+
+The ``video`` extra installs the built-in video decoder of video cameras (NVDEC via
+`PyNvVideoCodec <https://pypi.org/project/PyNvVideoCodec>`_, an NVIDIA GPU and Python 3.10 or above):
+
+.. code-block:: bash
+
+   pip install "nvidia-ncore[video]"

@@ -46,7 +46,9 @@ _PNG = _PNG_BUFFER.getvalue()
 ASYNC_PROTOCOLS: Dict[Type[Any], Type[Any]] = {
     compat.AsyncSequenceLoaderProtocol: compat.SequenceLoaderProtocol,
     compat.AsyncSensorProtocol: compat.SensorProtocol,
+    compat.AsyncAnyCameraSensorProtocol: compat.AnyCameraSensorProtocol,
     compat.AsyncCameraSensorProtocol: compat.CameraSensorProtocol,
+    compat.AsyncVideoCameraSensorProtocol: compat.VideoCameraSensorProtocol,
     # (the deprecated handle protocols share a base: subclasses of deprecated classes warn when defined)
     compat.AsyncCameraSensorProtocol.EncodedImageDataHandleProtocol: compat._EncodedImageDataHandleProtocol,
     compat.AsyncRayBundleSensorProtocol: compat.RayBundleSensorProtocol,
@@ -60,14 +62,9 @@ ASYNC_PROTOCOLS: Dict[Type[Any], Type[Any]] = {
 # Synchronous methods reading data from storage, which have asynchronous ``*_async`` variants
 SYNC_READS: Dict[Type[Any], List[str]] = {
     compat.SensorProtocol: ["get_frame_generic_data"],
-    compat.CameraSensorProtocol: [
-        "get_encoded_image",
-        "get_images",
-        "get_image",
-        "get_masks",
-        "get_frame_data",
-        "get_mask_images",
-    ],
+    compat.AnyCameraSensorProtocol: ["get_images", "get_image", "get_masks"],
+    compat.CameraSensorProtocol: ["get_encoded_image", "get_frame_data", "get_mask_images"],
+    compat.VideoCameraSensorProtocol: ["get_encoded_video_clips"],
     compat._EncodedImageDataHandleProtocol: ["get_data"],
     compat.RayBundleSensorProtocol: [
         "get_frame_ray_bundle_direction",
@@ -87,6 +84,8 @@ SYNC_READS: Dict[Type[Any], List[str]] = {
 # Accessors of synchronous protocols returning other protocol types: (async protocol, method) -> narrowed return type
 NARROWED_ACCESSORS: Dict[Tuple[Type[Any], str], str] = {
     (compat.AsyncSequenceLoaderProtocol, "get_camera_sensor"): "AsyncCameraSensorProtocol",
+    (compat.AsyncSequenceLoaderProtocol, "get_video_camera_sensor"): "AsyncVideoCameraSensorProtocol",
+    (compat.AsyncSequenceLoaderProtocol, "get_any_camera_sensor"): "AsyncAnyCameraSensorProtocol",
     (compat.AsyncSequenceLoaderProtocol, "get_lidar_sensor"): "AsyncLidarSensorProtocol",
     (compat.AsyncSequenceLoaderProtocol, "get_radar_sensor"): "AsyncRadarSensorProtocol",
     (compat.AsyncSequenceLoaderProtocol, "get_point_clouds_source"): "AsyncPointCloudsSourceProtocol",

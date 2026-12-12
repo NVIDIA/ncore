@@ -16,6 +16,8 @@
 """Package exposing methods related to NCore's basic data types and abstract APIs"""
 
 from ncore.impl.data.compat import (
+    AnyCameraSensorProtocol,
+    AsyncAnyCameraSensorProtocol,
     AsyncCameraLabelsProtocol,
     AsyncCameraSensorProtocol,
     AsyncLidarSensorProtocol,
@@ -25,6 +27,7 @@ from ncore.impl.data.compat import (
     AsyncRayBundleSensorProtocol,
     AsyncSensorProtocol,
     AsyncSequenceLoaderProtocol,
+    AsyncVideoCameraSensorProtocol,
     CameraLabelsProtocol,
     CameraSensorProtocol,
     EncodedImageHandle,  # ty: ignore[deprecated]
@@ -35,6 +38,7 @@ from ncore.impl.data.compat import (
     RayBundleSensorProtocol,
     SensorProtocol,
     SequenceLoaderProtocol,
+    VideoCameraSensorProtocol,
 )
 from ncore.impl.data.deprecation import NCoreDeprecationWarning
 from ncore.impl.data.json_types import Json, JsonDocument, JsonDocumentLike, JsonLike
@@ -124,7 +128,9 @@ __all__ = [
     # compat protocols
     "SequenceLoaderProtocol",
     "SensorProtocol",
+    "AnyCameraSensorProtocol",
     "CameraSensorProtocol",
+    "VideoCameraSensorProtocol",
     "LidarSensorProtocol",
     "RadarSensorProtocol",
     "RayBundleSensorProtocol",
@@ -134,7 +140,9 @@ __all__ = [
     # asynchronous compat protocols
     "AsyncSequenceLoaderProtocol",
     "AsyncSensorProtocol",
+    "AsyncAnyCameraSensorProtocol",
     "AsyncCameraSensorProtocol",
+    "AsyncVideoCameraSensorProtocol",
     "AsyncRayBundleSensorProtocol",
     "AsyncLidarSensorProtocol",
     "AsyncRadarSensorProtocol",

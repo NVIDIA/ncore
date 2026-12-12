@@ -22,7 +22,8 @@ the data (e.g., V4 component stores, see :class:`ncore.data.v4.SequenceLoaderV4`
 Key Components:
     - SequenceLoaderProtocol: Unified interface for sequence-level data access
     - SensorProtocol: Common interface for sensor data (cameras, lidars, radars)
-    - CameraSensorProtocol: Camera-specific extensions
+    - AnyCameraSensorProtocol: Camera extensions common to all camera kinds (decoded images, masks)
+    - CameraSensorProtocol / VideoCameraSensorProtocol: Image / video camera extensions (encoded images / video)
     - RayBundleSensorProtocol: Ray bundle sensor interface (lidar/radar)
     - LidarSensorProtocol: Lidar-specific extensions
     - Async*Protocol (e.g. AsyncSequenceLoaderProtocol): the synchronous protocols plus asynchronous reads of sensor
@@ -63,6 +64,7 @@ from ncore.impl.common.transformations import HalfClosedInterval, PoseGraphInter
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
 from ncore.impl.data.camera_codecs.decoders import CameraDecoders
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
+from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoEncoding
 from ncore.impl.data.deprecation import NCoreDeprecationWarning
 from ncore.impl.data.json_types import JsonDocument
 from ncore.impl.data.types import (
@@ -118,8 +120,18 @@ class SequenceLoaderProtocol(Protocol):
 
     @property
     def camera_ids(self) -> List[str]:
-        """All camera sensor IDs in the sequence"""
+        """All image camera sensor IDs in the sequence"""
         raise NotImplementedError
+
+    @property
+    def video_camera_ids(self) -> List[str]:
+        """All video camera sensor IDs in the sequence"""
+        raise NotImplementedError
+
+    @property
+    def any_camera_ids(self) -> List[str]:
+        """All camera sensor IDs in the sequence: the image cameras, then the video cameras"""
+        return self.camera_ids + self.video_camera_ids
 
     @property
     def lidar_ids(self) -> List[str]:
@@ -137,9 +149,23 @@ class SequenceLoaderProtocol(Protocol):
         raise NotImplementedError
 
     def get_camera_sensor(self, sensor_id: str, *, decoders: Optional[CameraDecoders] = None) -> CameraSensorProtocol:
-        """Returns a camera sensor instance for a given sensor id, decoding with ``decoders`` (see
-        :meth:`CameraSensorProtocol.set_decoders`). Raises KeyError for unknown ids."""
+        """Returns an image camera sensor instance for a given sensor id, decoding with ``decoders`` (see
+        :meth:`AnyCameraSensorProtocol.set_decoders`). Raises KeyError for unknown ids."""
         raise NotImplementedError
+
+    def get_video_camera_sensor(
+        self, sensor_id: str, *, decoders: Optional[CameraDecoders] = None
+    ) -> VideoCameraSensorProtocol:
+        """Returns a video camera sensor instance for a given sensor id (see :meth:`get_camera_sensor`)"""
+        raise NotImplementedError
+
+    def get_any_camera_sensor(
+        self, sensor_id: str, *, decoders: Optional[CameraDecoders] = None
+    ) -> AnyCameraSensorProtocol:
+        """Returns the camera sensor instance of a camera of any kind (see :meth:`get_camera_sensor`)"""
+        if sensor_id in self.video_camera_ids:
+            return self.get_video_camera_sensor(sensor_id, decoders=decoders)
+        return self.get_camera_sensor(sensor_id, decoders=decoders)
 
     def get_lidar_sensor(self, sensor_id: str) -> LidarSensorProtocol:
         """Returns a lidar sensor instance for a given sensor id"""
@@ -426,25 +452,17 @@ class _EncodedImageDataHandleProtocol(Protocol):
 
 
 @runtime_checkable
-class CameraSensorProtocol(SensorProtocol, Protocol):
-    """CameraSensorProtocol provides unified access to a relevant subset of common NCore camera sensor APIs"""
+class AnyCameraSensorProtocol(SensorProtocol, Protocol):
+    """The camera sensor APIs common to cameras of all kinds (image and video cameras): the intrinsic model, decoded
+    images and masks"""
 
     @property
     def model_parameters(self) -> CameraModelParameters:
         """Returns parameters specific to the camera's intrinsic model"""
         raise NotImplementedError
 
-    @property
-    def image_encoding(self) -> ImageEncoding:
-        """Returns the encoding of the camera's images. Raises ValueError for cameras without frames."""
-        raise NotImplementedError
-
     def set_decoders(self, decoders: Optional[CameraDecoders]) -> None:
         """Sets the decoders of the sensor's decoded reads (see :mod:`ncore.data.camera_codecs`)"""
-        raise NotImplementedError
-
-    def get_encoded_image(self, frame_index: int) -> EncodedImage:
-        """Returns the frame's encoded image"""
         raise NotImplementedError
 
     def get_images(
@@ -459,6 +477,20 @@ class CameraSensorProtocol(SensorProtocol, Protocol):
 
     def get_masks(self, *, decoders: Optional[CameraDecoders] = None) -> Dict[str, DecodedImage]:
         """Returns all named camera masks, their stored values decoded (see :mod:`ncore.data.camera_codecs`)"""
+        raise NotImplementedError
+
+
+@runtime_checkable
+class CameraSensorProtocol(AnyCameraSensorProtocol, Protocol):
+    """Image camera sensors: cameras storing each frame as an encoded image"""
+
+    @property
+    def image_encoding(self) -> ImageEncoding:
+        """Returns the encoding of the camera's images. Raises ValueError for cameras without frames."""
+        raise NotImplementedError
+
+    def get_encoded_image(self, frame_index: int) -> EncodedImage:
+        """Returns the frame's encoded image"""
         raise NotImplementedError
 
     # Deprecated APIs
@@ -513,6 +545,20 @@ EncodedImageHandle = CameraSensorProtocol.EncodedImageDataHandleProtocol  # ty: 
 def _encoded_image_data(image: EncodedImage) -> EncodedImageData:  # ty: ignore[deprecated]
     """An encoded image as (deprecated) encoded image data, without a deprecation warning"""
     return EncodedImageData._create(image.data, image.encoding.codec.value)  # ty: ignore[deprecated]
+
+
+@runtime_checkable
+class VideoCameraSensorProtocol(AnyCameraSensorProtocol, Protocol):
+    """Video camera sensors: cameras storing their frames as video (see :mod:`ncore.data.camera_codecs`)"""
+
+    @property
+    def video_encoding(self) -> VideoEncoding:
+        """Returns the encoding of the camera's video"""
+        raise NotImplementedError
+
+    def get_encoded_video_clips(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
+        """Returns the encoded video clips decoding the frames (frames sharing GOPs share their clip)"""
+        raise NotImplementedError
 
 
 @runtime_checkable
@@ -1067,12 +1113,8 @@ class AsyncSensorProtocol(SensorProtocol, Protocol):
 
 
 @runtime_checkable
-class AsyncCameraSensorProtocol(AsyncSensorProtocol, CameraSensorProtocol, Protocol):
-    """A camera sensor with asynchronous reads of its data (see :class:`CameraSensorProtocol` for the synchronous API)"""
-
-    async def get_encoded_image_async(self, frame_index: int) -> EncodedImage:
-        """Asynchronous :meth:`get_encoded_image`"""
-        raise NotImplementedError
+class AsyncAnyCameraSensorProtocol(AsyncSensorProtocol, AnyCameraSensorProtocol, Protocol):
+    """A camera sensor of any kind with asynchronous reads of its data (see :class:`AnyCameraSensorProtocol`)"""
 
     async def get_images_async(
         self, frame_indices: Sequence[int], *, decoders: Optional[CameraDecoders] = None
@@ -1086,6 +1128,15 @@ class AsyncCameraSensorProtocol(AsyncSensorProtocol, CameraSensorProtocol, Proto
 
     async def get_masks_async(self, *, decoders: Optional[CameraDecoders] = None) -> Dict[str, DecodedImage]:
         """Asynchronous :meth:`get_masks`"""
+        raise NotImplementedError
+
+
+@runtime_checkable
+class AsyncCameraSensorProtocol(AsyncAnyCameraSensorProtocol, CameraSensorProtocol, Protocol):
+    """An image camera sensor with asynchronous reads of its data (see :class:`CameraSensorProtocol`)"""
+
+    async def get_encoded_image_async(self, frame_index: int) -> EncodedImage:
+        """Asynchronous :meth:`get_encoded_image`"""
         raise NotImplementedError
 
     # Deprecated APIs
@@ -1131,6 +1182,15 @@ class AsyncCameraSensorProtocol(AsyncSensorProtocol, CameraSensorProtocol, Proto
     async def get_mask_images_async(self) -> Dict[str, PILImage.Image]:
         """Returns all available named camera mask images, read asynchronously (deprecated: use
         :meth:`get_masks_async`)"""
+        raise NotImplementedError
+
+
+@runtime_checkable
+class AsyncVideoCameraSensorProtocol(AsyncAnyCameraSensorProtocol, VideoCameraSensorProtocol, Protocol):
+    """A video camera sensor with asynchronous reads of its data (see :class:`VideoCameraSensorProtocol`)"""
+
+    async def get_encoded_video_clips_async(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
+        """Asynchronous :meth:`get_encoded_video_clips`"""
         raise NotImplementedError
 
 
@@ -1254,6 +1314,20 @@ class AsyncSequenceLoaderProtocol(SequenceLoaderProtocol, Protocol):
         """Returns a camera sensor instance (with asynchronous reads) for a given sensor id (see
         :meth:`SequenceLoaderProtocol.get_camera_sensor`)"""
         raise NotImplementedError
+
+    def get_video_camera_sensor(
+        self, sensor_id: str, *, decoders: Optional[CameraDecoders] = None
+    ) -> AsyncVideoCameraSensorProtocol:
+        """Returns a video camera sensor instance (with asynchronous reads) for a given sensor id"""
+        raise NotImplementedError
+
+    def get_any_camera_sensor(
+        self, sensor_id: str, *, decoders: Optional[CameraDecoders] = None
+    ) -> AsyncAnyCameraSensorProtocol:
+        """Returns a camera sensor instance of any kind (with asynchronous reads) for a given sensor id"""
+        if sensor_id in self.video_camera_ids:
+            return self.get_video_camera_sensor(sensor_id, decoders=decoders)
+        return self.get_camera_sensor(sensor_id, decoders=decoders)
 
     def get_lidar_sensor(self, sensor_id: str) -> AsyncLidarSensorProtocol:
         """Returns a lidar sensor instance (with asynchronous reads) for a given sensor id"""

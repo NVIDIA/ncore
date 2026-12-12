@@ -50,6 +50,19 @@ py_library(
 )
 
 pytest_test(
+    name = "pytest_components_video",
+    srcs = ["components_video_test.py"],
+    deps = [
+        ":pylib_components",
+        "//ncore/impl/common:pylib_transformations",
+        "//ncore/impl/data:pylib_stores",
+        "//ncore/impl/data/camera_codecs:pylib",
+        requirement("numpy"),
+        requirement("universal_pathlib"),
+    ],
+)
+
+pytest_test(
     name = "pytest_components",
     srcs = ["components_test.py"],
     deps = [
@@ -110,6 +123,23 @@ pytest_test(
         requirement("universal_pathlib"),
         requirement("parameterized"),
         "@rules_python//python/runfiles",
+    ],
+)
+
+pytest_test(
+    name = "pytest_compat_video",
+    srcs = ["compat_video_test.py"],
+    deps = [
+        ":pylib_compat",
+        ":pylib_components",
+        "//ncore/impl/common:pylib_transformations",
+        "//ncore/impl/data:pylib_compat",
+        "//ncore/impl/data:pylib_types",
+        "//ncore/impl/data/camera_codecs:pylib",
+        requirement("numpy"),
+        requirement("pillow"),
+        requirement("torch"),
+        requirement("universal_pathlib"),
     ],
 )
 
