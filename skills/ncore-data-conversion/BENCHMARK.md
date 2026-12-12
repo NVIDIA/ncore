@@ -10,8 +10,8 @@ Recommended for publication based on the completed evaluation evidence in this r
 
 - Skill: `ncore-data-conversion`
 - Validation status: `passed`
-- Evaluation date: 2026-12-10
-- Evaluator version: `1.6.15`
+- Evaluation date: 2026-12-12
+- Evaluator version: `1.6.16`
 - Agents: Codex (`openai/openai/gpt-6.1-sol`)
 - Tasks: 6 evaluation tasks (4 positive, 2 negative)
 - Dataset digest: `sha256:43999d24450151ba6073e4c8881db388d05917da54a7c3c6ec7492e32a4f8660` (skill-evaluator-dataset-snapshot/1)
@@ -19,8 +19,8 @@ Recommended for publication based on the completed evaluation evidence in this r
 - Environment: `k8s-sandbox`
 - Tier 2 evidence: required for publication
 - Tier 3 evidence: required for publication
-- Tier 3 run ID: `20261210_130340_287_510d6bddbc8f`
-- Source digest: `sha256:b8ca2c32ea031192abeef53f8a3bfe636e3c669d52b9bf35047c96211c6397e2` (skill-evaluator-source-tree/2)
+- Tier 3 run ID: `20261212_124425_287_1a10ff437e75`
+- Source digest: `sha256:78e91cee49ec26bcc54c88c6223faef62bcad2b819882a10f581bebe42e5ede7` (skill-evaluator-source-tree/2)
 - To reproduce this CI attempt policy, pass `--n-attempts 1 --no-stop-on-pass` to override `evals/config.yml`.
 
 Each task attempt ran in its own isolated sandbox pod.
@@ -53,12 +53,12 @@ The three-tier evaluation checks whether the skill:
 
 | Measure | Codex (Baseline → Skill Uplift) |
 |---|---:|
-| Overall | 83.0% — baseline ran, but no comparable score was available; uplift unavailable |
+| Overall | 82.7% — baseline ran, but no comparable score was available; uplift unavailable |
 | Security | 100.0% → 100.0% (±0.0 points) |
-| Correctness | 73.3% → 100.0% (+26.7 points) |
-| Discoverability | 93.8% — baseline ran, but no comparable score was available; uplift unavailable |
-| Effectiveness | 46.9% → 52.5% (+5.6 points) |
-| Efficiency | 68.6% — baseline ran, but no comparable score was available; uplift unavailable |
+| Correctness | 70.0% → 86.7% (+16.7 points) |
+| Discoverability | 94.5% — baseline ran, but no comparable score was available; uplift unavailable |
+| Effectiveness | 46.9% → 60.8% (+13.9 points) |
+| Efficiency | 71.6% — baseline ran, but no comparable score was available; uplift unavailable |
 
 **How to read this table:** baseline is the same task attempted without the target skill. Scores are rounded to one decimal; threshold-adjacent values use additional precision so their displayed band matches the verdict. Uplift is derived from those displayed scores and shown in percentage points.
 
@@ -73,7 +73,7 @@ Shared-source comparisons use the same signals and weights on both conditions. T
 | Agent | Dimension | Basis | Baseline → With skill (uplift) | Explanation |
 | --- | --- | --- | --- | --- |
 | codex | Discoverability | Dimension comparison | N/A | Discoverability is not applicable to the no-skill baseline; there is no installed skill to discover. |
-| codex | Efficiency | Token-only comparison | 85.4% → 85.5% (+0.1 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
+| codex | Efficiency | Token-only comparison | 84.4% → 85.7% (+1.3 points) | Only Token Efficiency is comparable; the full dimension scores use different evaluator sources. |
 
 ## Token Usage
 
@@ -81,14 +81,14 @@ Actual Tier 3 execution usage is reported for every observed agent/case pair and
 
 | Agent | Dataset case | With skill | Without skill | Delta | Change | Coverage |
 |---|---|---:|---:|---:|---:|---|
-| codex | All cases | 452,332 | 367,413 | +84,919 | +23.11% | skill 6/6; base 6/6 |
-| codex | ncore-data-conversion-001 | 65,061 | 35,477 | +29,584 | +83.39% | skill 1/1; base 1/1 |
-| codex | ncore-data-conversion-002 | 105,304 | 83,198 | +22,106 | +26.57% | skill 1/1; base 1/1 |
-| codex | ncore-data-conversion-003 | 83,399 | 54,042 | +29,357 | +54.32% | skill 1/1; base 1/1 |
-| codex | ncore-data-conversion-004 | 78,287 | 87,762 | -9,475 | -10.80% | skill 1/1; base 1/1 |
-| codex | ncore-data-conversion-005 | 49,966 | 47,573 | +2,393 | +5.03% | skill 1/1; base 1/1 |
-| codex | ncore-data-conversion-006 | 70,315 | 59,361 | +10,954 | +18.45% | skill 1/1; base 1/1 |
-| ALL AGENTS | Dataset aggregate | 452,332 | 367,413 | +84,919 | +23.11% | skill 6/6; base 6/6 |
+| codex | All cases | 445,274 | 354,742 | +90,532 | +25.52% | skill 6/6; base 6/6 |
+| codex | ncore-data-conversion-001 | 80,012 | 64,814 | +15,198 | +23.45% | skill 1/1; base 1/1 |
+| codex | ncore-data-conversion-002 | 85,091 | 50,160 | +34,931 | +69.64% | skill 1/1; base 1/1 |
+| codex | ncore-data-conversion-003 | 85,287 | 54,025 | +31,262 | +57.87% | skill 1/1; base 1/1 |
+| codex | ncore-data-conversion-004 | 74,146 | 65,977 | +8,169 | +12.38% | skill 1/1; base 1/1 |
+| codex | ncore-data-conversion-005 | 56,040 | 50,038 | +6,002 | +11.99% | skill 1/1; base 1/1 |
+| codex | ncore-data-conversion-006 | 64,698 | 69,728 | -5,030 | -7.21% | skill 1/1; base 1/1 |
+| ALL AGENTS | Dataset aggregate | 445,274 | 354,742 | +90,532 | +25.52% | skill 6/6; base 6/6 |
 
 Prompt tokens include cached reads, so total tokens are `prompt + completion` (cached is not added twice). The Efficiency score uses `(prompt - cached) + completion`. Change is `100 * (with - without) / without`; negative means fewer tokens. N/A comparisons include their reason in the coverage column; coverage is never estimated.
 
@@ -96,7 +96,7 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 
 | Tier | Purpose | Status | Evidence |
 |---|---|---|---|
-| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 9 finding(s) |
+| Tier 1 | Static validation | **PASSED WITH OBSERVATIONS** | 11 validator(s); 10 finding(s) |
 | Tier 2 | Semantic deduplication | **PASSED** | 2 validator(s); 0 finding(s) |
 | Tier 3 | Live agent evaluation | **PASS** | 1 agent(s); 6 task(s) |
 
@@ -108,9 +108,9 @@ Prompt tokens include cached reads, so total tokens are `prompt + completion` (c
 - **MEDIUM** QUALITY/quality_discoverability: Description contains vague words (`skills/ncore-data-conversion/SKILL.md`)
 - **MEDIUM** SCHEMA/body_recommended_section: Missing recommended section: '## Instructions' (`skills/ncore-data-conversion/SKILL.md`)
 - **MEDIUM** SCHEMA/body_recommended_section: Missing recommended section: '## Examples' (`skills/ncore-data-conversion/SKILL.md`)
+- **MEDIUM** SECURITY/Instructions include running a converter that writes/truncates output stores, but the skill does not consistently include a clear, up-front user warning that these commands can modify/delete data at the output path (beyond a later note about itar truncation). (SQP-2): Output Handling: Instructions include running a converter that writes/truncates output stores, but the skill does not consistently include a clear, up-front user warning that these commands can modify/delete data at the output path (beyond a later note about itar truncation). (`SKILL.md:95`)
 - **LOW** QUALITY/quality_discoverability: Description very long (624 chars, recommend 50-150) (`skills/ncore-data-conversion/SKILL.md`)
-- **LOW** QUALITY/quality_discoverability: No '## Purpose' section (`skills/ncore-data-conversion/SKILL.md`)
-- 4 additional finding(s) are available in the full evaluation artifacts.
+- 5 additional finding(s) are available in the full evaluation artifacts.
 
 </details>
 
