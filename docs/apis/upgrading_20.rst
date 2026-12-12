@@ -310,3 +310,5 @@ Data converters
 * ``BaseDataConverterConfig.zarr_format`` (default 2) selects the zarr format of the written stores
   (``--zarr-format`` of the converter CLIs). On Python < 3.10, fields added by subclasses of
   ``BaseDataConverterConfig`` need defaults.
+* The PAI converter stores cameras as video cameras with ``--camera-format video`` (default ``image``) and chooses
+  their sample range with ``--camera-video-range {stated,full}``, see :ref:`pai_data_conversions`.
