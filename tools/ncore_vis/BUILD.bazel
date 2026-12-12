@@ -62,6 +62,7 @@ py_library(
     deps = [
         ":pylib_tracks",
         "//ncore/data:pylib",
+        "//ncore/data/camera_codecs:pylib",
         "//ncore/geometry:pylib",
         requirement("numpy"),
         requirement("pandas"),
@@ -86,6 +87,7 @@ py_library(
         "//ncore/data:pylib",
         "//ncore/geometry:pylib",
         "//ncore/impl/data:pylib_util",
+        "//ncore/impl/data/camera_codecs:pylib",
         "//ncore/sensors:pylib",
         "//tools:pylib_colormaps",
         requirement("numpy"),
@@ -93,6 +95,22 @@ py_library(
         requirement("scipy"),
         requirement("torch"),
         requirement("viser"),
+    ],
+)
+
+pytest_test(
+    name = "pytest_camera",
+    srcs = ["camera_test.py"],
+    python_versions = ["3.11"],
+    deps = [
+        ":pylib_components",
+        ":pylib_data_loader",
+        "//ncore/data:pylib",
+        "//ncore/data/camera_codecs:pylib",
+        "//ncore/data/v4:pylib",
+        "//ncore/impl/data/camera_codecs:pylib",
+        "//ncore/impl/data/camera_codecs:pylib_testing",
+        requirement("numpy"),
     ],
 )
 

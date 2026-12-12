@@ -27,10 +27,10 @@ import numpy as np
 import pandas as pd
 
 from ncore.data import (
+    AnyCameraSensorProtocol,
     CameraLabelsProtocol,
     CuboidTrackObservation,
     FrameTimepoint,
-    ImageCameraSensorProtocol,
     LabelCategory,
     LabelSource,
     LabelType,
@@ -40,6 +40,7 @@ from ncore.data import (
     SensorProtocol,
     SequenceLoaderProtocol,
 )
+from ncore.data.camera_codecs import CameraDecoders
 from ncore.geometry import HalfClosedInterval, PoseGraphInterpolator
 from tools.ncore_vis.tracks import CuboidTrack
 
@@ -51,7 +52,8 @@ class DataLoader:
     """Convenience wrapper around :class:`SequenceLoaderProtocol` for visualization.
 
     Provides higher-level helpers such as trajectory sampling, cross-sensor frame
-    synchronization, and cuboid observation querying.
+    synchronization, and cuboid observation querying. Camera sensors decode with
+    ``decoders`` (None: the built-in decoders, see :mod:`ncore.data.camera_codecs`).
     """
 
     def __init__(
@@ -60,8 +62,10 @@ class DataLoader:
         rig_frame_id: Optional[str] = "rig",
         world_frame_id: str = "world",
         recenter_world: bool = True,
+        decoders: Optional[CameraDecoders] = None,
     ) -> None:
         self._loader: SequenceLoaderProtocol = loader
+        self._decoders = decoders
         self._rig_frame_id: Optional[str] = rig_frame_id
         self._world_frame_id: str = world_frame_id
         self._recenter_world: bool = recenter_world
@@ -85,9 +89,9 @@ class DataLoader:
     # ------------------------------------------------------------------
 
     @property
-    def image_camera_ids(self) -> List[str]:
-        """All camera sensor IDs in the sequence."""
-        return self._loader.image_camera_ids
+    def any_camera_ids(self) -> List[str]:
+        """All camera sensor IDs in the sequence (image cameras, then video cameras)."""
+        return self._loader.any_camera_ids
 
     @property
     def lidar_ids(self) -> List[str]:
@@ -173,9 +177,9 @@ class DataLoader:
         return points
 
     @functools.lru_cache(maxsize=None)
-    def get_image_camera_sensor(self, camera_id: str) -> ImageCameraSensorProtocol:
-        """Return a camera sensor by ID (cached)."""
-        return self._loader.get_image_camera_sensor(camera_id)
+    def get_any_camera_sensor(self, camera_id: str) -> AnyCameraSensorProtocol:
+        """Return an image or video camera sensor by ID (cached), decoding with the loader's decoders."""
+        return self._loader.get_any_camera_sensor(camera_id, decoders=self._decoders)
 
     @functools.lru_cache(maxsize=None)
     def get_lidar_sensor(self, lidar_id: str) -> LidarSensorProtocol:
@@ -231,8 +235,8 @@ class DataLoader:
 
     def _get_sensor(self, sensor_id: str) -> SensorProtocol:
         """Return a sensor by ID, looking up cameras first, then lidars, then radars."""
-        if sensor_id in self.image_camera_ids:
-            return self.get_image_camera_sensor(sensor_id)
+        if sensor_id in self.any_camera_ids:
+            return self.get_any_camera_sensor(sensor_id)
         if sensor_id in self.lidar_ids:
             return self.get_lidar_sensor(sensor_id)
         return self.get_radar_sensor(sensor_id)
