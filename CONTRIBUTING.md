@@ -144,6 +144,20 @@ Before submitting your PR, ensure your branch is _rebased_ on the latest `main` 
 
 Once your PR is approved and its CI is green, it is merged by rebasing it onto the target branch.
 
+### Agent Skills
+
+Agent skills under `skills/` are published in the [NVIDIA/skills](https://github.com/NVIDIA/skills) catalog, which requires a signed validation result for every skill. A PR that changes anything under `skills/` therefore needs NVSkills validation before it can be merged: the required `nvskills / require-nvskills-ci` check stays red until it has passed. Other PRs pass this check immediately.
+
+Validation is requested by a maintainer:
+
+1. Comment `/nvskills-ci` on the PR. NVSkills CI validates the changed skills, which usually takes 10 to 20 minutes, and reports the result as the `NVSkills CI` status.
+2. On success, it pushes a `chore(skills): attach NVSkills validation signatures` commit to the PR branch, adding the generated `BENCHMARK.md`, `skill-card.md` and `skill.oms.sig` files. Keep this commit as it is: do not squash, reword or re-sign it, and do not edit the generated files by hand, as that breaks the signature.
+3. This commit is not GPG-signed, so CI does not start on it automatically. Comment `/ok to test <sha>` with its full SHA to run CI on it. It is the only exception to the [commit signature](#commit-signatures) requirement.
+
+Any later change to a skill needs a new `/nvskills-ci` run.
+
+For PRs from forks, the NVSkills signing account `svc-nvskills-signing` needs write access to the fork to push the signature commit, so add it as a collaborator on your fork.
+
 ## Releases & Versioning
 
 NCore uses [Semantic Versioning](https://semver.org/) with versions determined automatically from [Conventional Commits](https://www.conventionalcommits.org/) via [cocogitto](https://docs.cocogitto.io/).
@@ -250,7 +264,7 @@ Changes to the release notes tool (`tools/release/`) are tested by
 
 We require that all commits are GPG-signed. This ensures commit authenticity and certifies your agreement with the Developer Certificate of Origin (DCO) below.
 
-Any contribution which contains commits that are not signed will not be accepted.
+Any contribution which contains commits that are not signed will not be accepted. The only exception is the NVSkills signature commit described in [Agent Skills](#agent-skills).
 
 ### Setting Up GPG Signing
 
