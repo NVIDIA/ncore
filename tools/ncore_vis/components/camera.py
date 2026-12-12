@@ -20,7 +20,7 @@ from __future__ import annotations
 import concurrent.futures
 import logging
 
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import cv2
 import numpy as np
@@ -206,6 +206,8 @@ class CameraComponent(VisualizationComponent):
         self._visible: Dict[str, bool] = {}
         self._labels_visible: bool = True
         self._enabled: bool = True
+        # Cameras whose images can't be decoded (e.g., video cameras without a video decoder), not shown
+        self._undecodable: Set[str] = set()
 
         # Shared overlay settings (single values applied to all cameras)
         self._overlay_cuboids: bool = False
@@ -248,8 +250,8 @@ class CameraComponent(VisualizationComponent):
         self._aspects: Dict[str, float] = {}
         self._masks: Dict[str, Dict[str, np.ndarray]] = {}
         all_mask_names: List[str] = []
-        for camera_id in self.data_loader.camera_ids:
-            cam = self.data_loader.get_camera_sensor(camera_id)
+        for camera_id in self.data_loader.any_camera_ids:
+            cam = self.data_loader.get_any_camera_sensor(camera_id)
             width, height = cam.model_parameters.resolution
             self._aspects[camera_id] = float(width) / float(height)
 
@@ -274,7 +276,7 @@ class CameraComponent(VisualizationComponent):
         if point_clouds_ids:
             self._project_point_clouds_id = point_clouds_ids[0]
 
-        for camera_id in self.data_loader.camera_ids:
+        for camera_id in self.data_loader.any_camera_ids:
             self._visible[camera_id] = True
 
         with tab_group.add_tab("Cameras"):
@@ -493,8 +495,8 @@ class CameraComponent(VisualizationComponent):
                     )
 
             # -- Per-camera folders --
-            for camera_id in self.data_loader.camera_ids:
-                cam = self.data_loader.get_camera_sensor(camera_id)
+            for camera_id in self.data_loader.any_camera_ids:
+                cam = self.data_loader.get_any_camera_sensor(camera_id)
                 frame_count = cam.frames_count
 
                 with self.client.gui.add_folder(camera_id):
@@ -552,7 +554,7 @@ class CameraComponent(VisualizationComponent):
         return dict(self._frame_sliders)
 
     def populate_scene(self) -> None:
-        futures = [self.renderer._executor.submit(self._update_camera, cid) for cid in self.data_loader.camera_ids]
+        futures = [self.renderer._executor.submit(self._update_camera, cid) for cid in self.data_loader.any_camera_ids]
         for future in concurrent.futures.as_completed(futures):
             try:
                 future.result()
@@ -563,10 +565,10 @@ class CameraComponent(VisualizationComponent):
         if not self._enabled:
             return
         center_us = interval_us.start + (interval_us.end - interval_us.start) // 2
-        for camera_id in self.data_loader.camera_ids:
+        for camera_id in self.data_loader.any_camera_ids:
             if not self._visible.get(camera_id, True):
                 continue
-            sensor = self.data_loader.get_camera_sensor(camera_id)
+            sensor = self.data_loader.get_any_camera_sensor(camera_id)
             self._frame_sliders[camera_id].value = sensor.get_closest_frame_index(center_us, relative_frame_time=0.5)
 
     # ------------------------------------------------------------------
@@ -756,18 +758,18 @@ class CameraComponent(VisualizationComponent):
         """
         self._camera_models = {
             camera_id: camera_model_from_parameters(
-                self.data_loader.get_camera_sensor(camera_id).model_parameters,
+                self.data_loader.get_any_camera_sensor(camera_id).model_parameters,
                 device=self._device,
                 dtype=torch.float32,
             )
-            for camera_id in self.data_loader.camera_ids
+            for camera_id in self.data_loader.any_camera_ids
         }
 
         self._target_models = {}
         self._rectificators = {}
         if self._rectify:
-            for camera_id in self.data_loader.camera_ids:
-                source_params = self.data_loader.get_camera_sensor(camera_id).model_parameters
+            for camera_id in self.data_loader.any_camera_ids:
+                source_params = self.data_loader.get_any_camera_sensor(camera_id).model_parameters
                 target_fov = self._rectify_fov_factor * IdealPinholeCameraModelParameters.natural_fov(source_params)
                 target_params = IdealPinholeCameraModelParameters.from_source(source_params, target_fov=target_fov)
                 target_model = camera_model_from_parameters(target_params, device=self._device, dtype=torch.float32)
@@ -808,7 +810,7 @@ class CameraComponent(VisualizationComponent):
         """Re-render all cameras in parallel (used when a shared overlay setting changes)."""
         if not self._enabled:
             return
-        visible_ids = [cid for cid in self.data_loader.camera_ids if self._visible.get(cid, True)]
+        visible_ids = [cid for cid in self.data_loader.any_camera_ids if self._visible.get(cid, True)]
         futures = [self.renderer._executor.submit(self._update_camera, cid) for cid in visible_ids]
         for future in concurrent.futures.as_completed(futures):
             try:
@@ -840,7 +842,10 @@ class CameraComponent(VisualizationComponent):
             frame_idx = self._frame_sliders[camera_id].value
             visible = self._visible[camera_id]
 
-            cam = self.data_loader.get_camera_sensor(camera_id)
+            if (image := self._read_image(camera_id, frame_idx)) is None:
+                return
+
+            cam = self.data_loader.get_any_camera_sensor(camera_id)
             T_camera_world = cam.get_frames_T_sensor_target(
                 self.data_loader.world_frame_id, frame_idx, FrameTimepoint.END
             )
@@ -857,10 +862,6 @@ class CameraComponent(VisualizationComponent):
                 visible=visible,
             )
             self._poses[camera_id] = pose_handle
-
-            # Image (with optional overlays) — convert to RGB for viser compatibility
-            # (stored values: palette images show their indices as gray values)
-            image = np.asarray(cam.get_image(frame_idx).to_pil_image().convert("RGB"))
 
             # Optional rectification to an ideal pinhole (overlays below project into the
             # rectified target domain via _render_camera_model, so they stay faithful).
@@ -938,6 +939,24 @@ class CameraComponent(VisualizationComponent):
             self._labels[camera_id] = label_handle
         self.client.flush()
 
+    def _read_image(self, camera_id: str, frame_idx: int) -> Optional[np.ndarray]:
+        """Read a camera frame as RGB image [H, W, 3] in CPU memory, or None if it can't be decoded.
+
+        Video cameras need a video decoder (the built-in one requires the ``video`` extra and a GPU). Without one,
+        the camera is reported once (log and UI notification) and not shown, instead of failing every update.
+        """
+        if camera_id in self._undecodable:
+            return None
+        cam = self.data_loader.get_any_camera_sensor(camera_id)
+        try:
+            # (convert to RGB for viser compatibility; stored values: palette images show their indices as gray values)
+            return np.asarray(cam.get_image(frame_idx).to_pil_image().convert("RGB"))
+        except LookupError as error:
+            self._undecodable.add(camera_id)
+            logger.warning("Not showing camera %s, its images can't be decoded: %s", camera_id, error)
+            self.client.add_notification(f"Camera {camera_id} not shown", f"Its images can't be decoded: {error}")
+            return None
+
     # ------------------------------------------------------------------
     # Mask overlay
     # ------------------------------------------------------------------
@@ -1007,7 +1026,7 @@ class CameraComponent(VisualizationComponent):
         source = self.data_loader.get_camera_labels(label_id)
 
         # Get camera frame timestamp
-        cam = self.data_loader.get_camera_sensor(camera_id)
+        cam = self.data_loader.get_any_camera_sensor(camera_id)
         frame_ts = cam.get_frame_timestamp_us(frame_idx, FrameTimepoint.END)
 
         # Find label based on matching mode
@@ -1066,7 +1085,7 @@ class CameraComponent(VisualizationComponent):
         if not lidar_id:
             return image
 
-        cam = self.data_loader.get_camera_sensor(camera_id)
+        cam = self.data_loader.get_any_camera_sensor(camera_id)
         lidar_sensor = self.data_loader.get_lidar_sensor(lidar_id)
         camera_model = self._render_camera_model(camera_id)
 
@@ -1152,7 +1171,7 @@ class CameraComponent(VisualizationComponent):
 
     def _project_single_radar(self, camera_id: str, frame_idx: int, radar_id: str, image: np.ndarray) -> np.ndarray:
         """Project a single radar sensor's point cloud onto *image* (mutates in-place)."""
-        cam = self.data_loader.get_camera_sensor(camera_id)
+        cam = self.data_loader.get_any_camera_sensor(camera_id)
         radar_sensor = self.data_loader.get_radar_sensor(radar_id)
         camera_model = self._render_camera_model(camera_id)
 
@@ -1228,7 +1247,7 @@ class CameraComponent(VisualizationComponent):
         if not source_id:
             return image
 
-        cam = self.data_loader.get_camera_sensor(camera_id)
+        cam = self.data_loader.get_any_camera_sensor(camera_id)
         source = self.data_loader.get_point_clouds_source(source_id)
         camera_model = self._render_camera_model(camera_id)
 
@@ -1379,7 +1398,7 @@ class CameraComponent(VisualizationComponent):
         Returns:
             Copy of the image with visible cuboid edges drawn.
         """
-        cam = self.data_loader.get_camera_sensor(camera_id)
+        cam = self.data_loader.get_any_camera_sensor(camera_id)
         camera_model = self._render_camera_model(camera_id)
 
         world_id = self.data_loader.world_frame_id

@@ -96,6 +96,24 @@ py_library(
     ],
 )
 
+pytest_test(
+    name = "pytest_camera",
+    srcs = ["camera_test.py"],
+    python_versions = ["3.11"],
+    deps = [
+        ":pylib_components",
+        ":pylib_data_loader",
+        "//ncore/data:pylib",
+        "//ncore/data/camera_codecs:pylib",
+        "//ncore/data/v4:pylib",
+        "//ncore/geometry:pylib",
+        "//ncore/impl/data/camera_codecs:pylib",
+        requirement("numpy"),
+        requirement("pillow"),
+        requirement("universal_pathlib"),
+    ],
+)
+
 #################################################################
 
 py_binary(
