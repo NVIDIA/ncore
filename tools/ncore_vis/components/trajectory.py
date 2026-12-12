@@ -167,7 +167,7 @@ class TrajectoryComponent(VisualizationComponent):
         """Create the rig frame tripod at frame 0 so it is visible on load."""
         if self.data_loader.rig_frame_id is None:
             return
-        sensor_ids = self.data_loader.camera_ids or self.data_loader.lidar_ids
+        sensor_ids = self.data_loader.any_camera_ids or self.data_loader.lidar_ids
         if not sensor_ids:
             return
         pose = self.data_loader.get_rig_pose_at_frame(sensor_ids[0], 0)

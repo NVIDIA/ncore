@@ -124,6 +124,9 @@ Camera Frustums
 
 Renders per-camera frustums showing decoded RGB images at the current frame.
 Clicking a frustum moves the client camera to the corresponding viewpoint.
+Video cameras are shown like image cameras; decoding their frames needs a video
+decoder (the built-in one requires the ``video`` extra and a GPU), cameras
+without one are reported and not shown.
 
 The Cameras tab provides:
 
