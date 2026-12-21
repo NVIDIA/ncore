@@ -20,13 +20,13 @@ import importlib
 import pickle
 import unittest.mock
 
-from typing import Dict, List
+from typing import Dict, Iterator, List
 
 import numpy as np
 import pytest
 import torch
 
-from ncore.impl.data.camera_codecs import pyav
+from ncore.impl.common import optional_deps
 from ncore.impl.data.camera_codecs.pyav import PyAVDecoder
 from ncore.impl.data.camera_codecs.testing_fixtures import (
     FIXTURES,
@@ -38,6 +38,21 @@ from ncore.impl.data.camera_codecs.testing_fixtures import (
 )
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoEncoding
 from ncore.impl.data.camera_codecs.yuv import YuvToRgb
+
+
+def _reset_optional_dependencies() -> None:
+    """Forgets the cached imports of all optional dependencies"""
+    for dependency in vars(optional_deps).values():
+        if isinstance(dependency, optional_deps.OptionalDependency):
+            dependency.reset()
+
+
+@pytest.fixture(autouse=True)
+def _forget_missing_optional_dependencies() -> Iterator[None]:
+    """Tests mock the imports of optional dependencies: forget the ones found missing before and after each test"""
+    _reset_optional_dependencies()
+    yield
+    _reset_optional_dependencies()
 
 
 def _decode(decoder: PyAVDecoder, clips: List[EncodedVideoClip]) -> Dict[int, str]:
@@ -136,7 +151,11 @@ def test_codecs_without_ffmpeg_decoders() -> None:
 
 
 def test_pyav_is_an_extra() -> None:
-    """Without PyAV (the pyav extra), creating the decoder raises ImportError naming the extra"""
-    with unittest.mock.patch.object(pyav.importlib, "import_module", side_effect=ImportError):
-        with pytest.raises(ImportError, match=r"pip install nvidia-ncore\[pyav\]"):
+    """Without PyAV (the pyav extra), creating the decoder raises OptionalDependencyError (an ImportError) naming the
+    extra"""
+    with unittest.mock.patch.object(optional_deps.importlib, "import_module", side_effect=ImportError):
+        with pytest.raises(
+            optional_deps.OptionalDependencyError,
+            match=r"^The PyAV video decoder requires av: pip install nvidia-ncore\[pyav\]$",
+        ):
             PyAVDecoder()

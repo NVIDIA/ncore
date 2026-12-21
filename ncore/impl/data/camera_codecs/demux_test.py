@@ -29,7 +29,23 @@ from python.runfiles import Runfiles
 from upath import UPath
 
 from ncore.data.camera_codecs import DemuxedVideo, VideoEncoding
-from ncore.impl.data.camera_codecs import bitstream, nvdec
+from ncore.impl.common import optional_deps
+from ncore.impl.data.camera_codecs import bitstream
+
+
+def _reset_optional_dependencies() -> None:
+    """Forgets the cached imports of all optional dependencies"""
+    for dependency in vars(optional_deps).values():
+        if isinstance(dependency, optional_deps.OptionalDependency):
+            dependency.reset()
+
+
+@pytest.fixture(autouse=True)
+def _forget_missing_optional_dependencies() -> Iterator[None]:
+    """Tests mock the imports of optional dependencies: forget the ones found missing before and after each test"""
+    _reset_optional_dependencies()
+    yield
+    _reset_optional_dependencies()
 
 
 def _testdata(name: str) -> str:
@@ -67,7 +83,7 @@ class _FakeDemuxer:
 
 def _fake_demuxing(demuxer: _FakeDemuxer) -> "unittest.mock._patch":
     module = SimpleNamespace(CreateDemuxer=demuxer)
-    return unittest.mock.patch.object(nvdec.importlib, "import_module", return_value=module)
+    return unittest.mock.patch.object(optional_deps.importlib, "import_module", return_value=module)
 
 
 def _ranks() -> np.ndarray:
@@ -128,9 +144,10 @@ def test_remote_paths_are_rejected() -> None:
 
 def test_demuxing_without_the_extra() -> None:
     """Without PyNvVideoCodec (the nvdec extra), demuxing raises ImportError naming the extra"""
-    with unittest.mock.patch.object(nvdec.importlib, "import_module", side_effect=ImportError):
+    with unittest.mock.patch.object(optional_deps.importlib, "import_module", side_effect=ImportError):
         with pytest.raises(
-            ImportError, match=r"Demuxing videos requires PyNvVideoCodec: pip install nvidia-ncore\[nvdec\]"
+            optional_deps.OptionalDependencyError,
+            match=r"Demuxing videos requires PyNvVideoCodec: pip install nvidia-ncore\[nvdec\]",
         ):
             DemuxedVideo.create("fake.mp4")
 

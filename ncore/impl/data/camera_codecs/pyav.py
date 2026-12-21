@@ -17,12 +17,11 @@
 
 from __future__ import annotations
 
-import importlib
-
 from typing import Any, Dict, List, Optional
 
 import numpy as np
 
+from ncore.impl.common.optional_deps import PYAV
 from ncore.impl.data.camera_codecs.support import DecoderSupport
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoDecoder, VideoEncoding
 from ncore.impl.data.camera_codecs.yuv import YuvToRgb
@@ -55,22 +54,7 @@ class PyAVDecoder(VideoDecoder):
 
     def __init__(self, *, conversion: Optional[YuvToRgb] = None) -> None:
         self._conversion = conversion or YuvToRgb()
-        self._av = PyAVDecoder._import_pyav()
-
-    @staticmethod
-    def _import_pyav() -> Any:
-        """Returns the PyAV module (imported on use: an optional dependency)"""
-        try:
-            return importlib.import_module("av")
-        except ImportError as error:
-            raise ImportError("The PyAV video decoder requires PyAV: pip install nvidia-ncore[pyav]") from error
-
-    def __getstate__(self) -> Dict[str, Any]:
-        return {"_conversion": self._conversion}
-
-    def __setstate__(self, state: Dict[str, Any]) -> None:
-        self.__dict__.update(state)
-        self._av = PyAVDecoder._import_pyav()
+        PYAV.require("The PyAV video decoder")
 
     def __repr__(self) -> str:
         return "PyAVDecoder()"
@@ -81,7 +65,10 @@ class PyAVDecoder(VideoDecoder):
         if encoding.chroma_format is not VideoEncoding.ChromaFormat.YUV420 or encoding.bit_depth not in (8, 10, 12):
             return DecoderSupport.no("only yuv420 video of 8, 10 or 12 bits")
         name = PyAVDecoder._DECODER_NAMES[encoding.codec]
-        if name not in self._av.codecs_available:
+        PYAV.require("The PyAV video decoder")
+        import av
+
+        if name not in av.codecs_available:
             return DecoderSupport.no(f"the installed FFmpeg has no {name} decoder")
         return DecoderSupport.yes()
 
@@ -94,7 +81,12 @@ class PyAVDecoder(VideoDecoder):
         the last wanted one are fed: the flush then outputs the frames fed so far, and the rest of the clip isn't
         decoded.
         """
-        codec = self._av.CodecContext.create(PyAVDecoder._DECODER_NAMES[clip.encoding.codec], "r")
+        PYAV.require("The PyAV video decoder")
+        import av
+        import av.video.codeccontext
+
+        codec = av.CodecContext.create(PyAVDecoder._DECODER_NAMES[clip.encoding.codec], "r")
+        assert isinstance(codec, av.video.codeccontext.VideoCodecContext)  # (a video decoder of the codec name)
         wanted = set(clip.wanted_frame_indices)
         frame_of_rank = {packet.display_rank: packet.frame_index for packet in clip.packets}
         images: Dict[int, DLPackArray] = {}
@@ -108,7 +100,7 @@ class PyAVDecoder(VideoDecoder):
         last_wanted_rank = max(packet.display_rank for packet in clip.packets if packet.frame_index in wanted)
         ranks_to_feed = {packet.display_rank for packet in clip.packets if packet.display_rank <= last_wanted_rank}
         for index, (_, rank, data) in enumerate(clip.packets):
-            packet = self._av.Packet(clip.codec_config + data if index == 0 else data)
+            packet = av.Packet(clip.codec_config + data if index == 0 else data)
             packet.pts = rank
             convert_wanted(codec.decode(packet))
             ranks_to_feed.discard(rank)

@@ -19,8 +19,7 @@ decoder protocols' modules import it, and the decoder resolution imports them.""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Optional
+from ncore.impl.common.support import Support
 
 
 class UndecodableError(LookupError):
@@ -28,33 +27,12 @@ class UndecodableError(LookupError):
     read images / video (its message names why). A LookupError, as raised by reads of NCore 20.x in these cases."""
 
 
-@dataclass(frozen=True)
-class DecoderSupport:
+class DecoderSupport(Support):
     """Whether a decoder decodes an encoding (the result of ``supports(encoding)`` of
     :class:`~ncore.data.camera_codecs.ImageDecoder` / :class:`~ncore.data.camera_codecs.VideoDecoder`), and why not:
     true if it does, so ``if decoder.supports(encoding):`` checks it. Reads with decoders not supporting the encoding
-    raise :class:`UndecodableError` naming the reason."""
+    raise :class:`UndecodableError` naming the reason.
 
-    #: Whether the decoder decodes the encoding
-    supported: bool
-    #: Why it doesn't (required if not supported, None if supported)
-    reason: Optional[str] = None
-
-    def __post_init__(self) -> None:
-        if not self.supported and not self.reason:
-            raise ValueError("Decoders not supporting an encoding state the reason")
-        if self.supported and self.reason is not None:
-            raise ValueError(f"Decoders supporting an encoding state no reason, got {self.reason!r}")
-
-    @staticmethod
-    def yes() -> DecoderSupport:
-        """The decoder decodes the encoding"""
-        return DecoderSupport(True)
-
-    @staticmethod
-    def no(reason: str) -> DecoderSupport:
-        """The decoder doesn't decode the encoding, for a reason (named by the errors of reads)"""
-        return DecoderSupport(False, reason)
-
-    def __bool__(self) -> bool:
-        return self.supported
+    ``DecoderSupport.yes()`` / ``DecoderSupport.no(reason)`` create them (the reason is required); ``supported`` and
+    ``reason`` are their fields.
+    """

@@ -24,7 +24,7 @@ import tempfile
 import types
 import unittest.mock
 
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pytest
@@ -33,6 +33,7 @@ import torch
 from python.runfiles import Runfiles
 from upath import UPath
 
+from ncore.impl.common import optional_deps
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.data.camera_codecs import nvdec
 from ncore.impl.data.camera_codecs.decoders import video_decoder
@@ -56,6 +57,21 @@ from ncore.impl.data.v4.components import (
 )
 
 
+def _reset_optional_dependencies() -> None:
+    """Forgets the cached imports of all optional dependencies"""
+    for dependency in vars(optional_deps).values():
+        if isinstance(dependency, optional_deps.OptionalDependency):
+            dependency.reset()
+
+
+@pytest.fixture(autouse=True)
+def _forget_missing_optional_dependencies() -> Iterator[None]:
+    """Tests mock the imports of optional dependencies: forget the ones found missing before and after each test"""
+    _reset_optional_dependencies()
+    yield
+    _reset_optional_dependencies()
+
+
 pytestmark = pytest.mark.skipif(not gpu_tests_enabled(), reason="requires a GPU (NVDEC)")
 
 
@@ -72,7 +88,7 @@ class _ObservedSessions:
 
     def __init__(self) -> None:
         self.fed: List[List[int]] = []
-        self._patch = unittest.mock.patch.object(nvdec.importlib, "import_module", side_effect=self._module)
+        self._patch = unittest.mock.patch.object(optional_deps.importlib, "import_module", side_effect=self._module)
 
     def __enter__(self) -> "_ObservedSessions":
         self._patch.start()

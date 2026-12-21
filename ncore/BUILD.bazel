@@ -15,6 +15,7 @@
 
 load("@rules_python//python:defs.bzl", "py_library")
 load("@rules_python//python:packaging.bzl", "py_package", "py_wheel")
+load(":extras.bzl", "EXTRA_REQUIRES")
 
 # Proxy library to include PEP 561 type-marker
 py_library(
@@ -48,14 +49,8 @@ py_wheel(
     author = "NVIDIA Corporation",
     description_file = "PYPI_README.md",
     distribution = "nvidia-ncore",
-    # the built-in video decoders of video cameras:
-    # - nvdec: NVDEC (PyNvVideoCodec 2.1+: GetDecoderCaps, OutputColorType.NATIVE; wheels for python >= 3.10)
-    # - pyav: PyAV, the CPU decoder (12 is the oldest PyAV with wheels of the supported pythons; no upper bound, local
-    #   rebuilds as e.g. 19.1.0+lgpl1 included)
-    extra_requires = {
-        "nvdec": ["PyNvVideoCodec>=2.1; python_version>='3.10'"],
-        "pyav": ["av>=12"],
-    },
+    # the optional dependencies (see extras.bzl)
+    extra_requires = EXTRA_REQUIRES,
     homepage = "https://github.com/NVIDIA/ncore",
     license = "Apache-2.0",
     platform = "any",
@@ -93,3 +88,6 @@ py_wheel(
         ":ncore_pkg",
     ],
 )
+
+# The extras of the wheel, read by the test of the optional dependencies (ncore/impl/common/optional_deps_test.py)
+exports_files(["extras.bzl"])

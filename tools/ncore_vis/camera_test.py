@@ -19,7 +19,7 @@ import concurrent.futures
 import logging
 
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, Iterator, List, Optional
 from unittest import mock
 
 import numpy as np
@@ -28,10 +28,26 @@ import pytest
 from ncore.data import DLPackArray
 from ncore.data.camera_codecs import CameraDecoders, EncodedVideoClip, VideoEncoding
 from ncore.data.v4 import SequenceComponentGroupsReader, SequenceLoaderV4
-from ncore.impl.data.camera_codecs import decoders, nvdec
+from ncore.impl.common import optional_deps
+from ncore.impl.data.camera_codecs import decoders
 from ncore.impl.data.camera_codecs.testing import FakeVideoDecoder, write_image_and_video_camera_sequence
 from tools.ncore_vis.components.camera import CameraComponent
 from tools.ncore_vis.data_loader import DataLoader
+
+
+def _reset_optional_dependencies() -> None:
+    """Forgets the cached imports of all optional dependencies"""
+    for dependency in vars(optional_deps).values():
+        if isinstance(dependency, optional_deps.OptionalDependency):
+            dependency.reset()
+
+
+@pytest.fixture(autouse=True)
+def _forget_missing_optional_dependencies() -> Iterator[None]:
+    """Tests mock the imports of optional dependencies: forget the ones found missing before and after each test"""
+    _reset_optional_dependencies()
+    yield
+    _reset_optional_dependencies()
 
 
 class FakeDecoder(FakeVideoDecoder):
@@ -81,7 +97,7 @@ def test_video_camera_without_video_decoder(tmp_path: Path) -> None:
     shown, image cameras still are"""
     decoders._builtin_video_decoder.cache_clear()
     try:
-        with mock.patch.object(nvdec.importlib, "import_module", side_effect=ImportError("no nvdec extra")):
+        with mock.patch.object(optional_deps.importlib, "import_module", side_effect=ImportError("no nvdec extra")):
             client = _show_cameras(tmp_path, None)
     finally:
         decoders._builtin_video_decoder.cache_clear()
