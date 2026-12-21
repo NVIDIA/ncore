@@ -270,7 +270,7 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
         else:
             ray_sensor = loader.get_radar_sensor(source_id)
 
-    cam_sensor = loader.get_any_camera_sensor(params.camera_id)
+    cam_sensor = loader.get_camera_sensor(params.camera_id)
 
     # Get the camera frame indices from the index range
     indices = cam_sensor.get_frame_index_range(params.start_frame, params.stop_frame, params.step_frame)

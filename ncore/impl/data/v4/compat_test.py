@@ -18,7 +18,7 @@ import io
 import tempfile
 import unittest
 
-from typing import Any, Dict, List, Literal, Sequence, Tuple, cast
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, cast
 
 import numpy as np
 import PIL.Image as PILImage
@@ -106,6 +106,16 @@ _REMOVED_APIS: List[Tuple[Any, str]] = [
     (ImageCameraSensorComponent.Writer, "store_frame"),
 ]
 
+
+def _image_camera(
+    loader: SequenceLoaderV4, camera_id: str, *, decoders: Optional[CameraDecoders] = None
+) -> compat.AsyncImageCameraSensorProtocol:
+    """The sensor of an image camera (narrowed by its kind)"""
+    camera = loader.get_camera_sensor(camera_id, decoders=decoders)
+    assert camera.kind is compat.CameraKind.IMAGE
+    return camera
+
+
 _RUNFILES = Runfiles.Create()
 assert _RUNFILES is not None
 
@@ -148,9 +158,12 @@ class TestCompatV4(unittest.TestCase):
     def test_sensor_enumeration(self) -> None:
         """Test sensor ID enumeration in V4"""
         # Test camera_ids
-        camera_ids = self.loader.image_camera_ids
+        camera_ids = self.loader.camera_ids
         self.assertEqual(len(camera_ids), 12)
         self.assertIn("camera_front_wide_120fov", camera_ids)
+        self.assertEqual(
+            {self.loader.get_camera_kind(camera_id) for camera_id in camera_ids}, {compat.CameraKind.IMAGE}
+        )
 
         # Test lidar_ids
         lidar_ids = self.loader.lidar_ids
@@ -163,14 +176,17 @@ class TestCompatV4(unittest.TestCase):
 
     def test_unknown_sensor_ids_raise_key_error(self) -> None:
         """Unknown sensor ids raise KeyError, as the other getters of unknown ids"""
-        for get in (self.loader.get_image_camera_sensor, self.loader.get_lidar_sensor, self.loader.get_radar_sensor):
+        for get in (self.loader.get_camera_sensor, self.loader.get_lidar_sensor, self.loader.get_radar_sensor):
             with self.subTest(get=get.__name__):
                 with self.assertRaises(KeyError) as raised:
                     get("unknown_sensor")
                 self.assertIn("'unknown_sensor' not available", str(raised.exception))
+        with self.assertRaises(KeyError) as raised:
+            self.loader.get_camera_kind("unknown_sensor")
+        self.assertIn("'unknown_sensor' not available", str(raised.exception))
         # (sensors of other types are unknown as well)
         with self.assertRaises(KeyError):
-            self.loader.get_lidar_sensor(self.loader.image_camera_ids[0])
+            self.loader.get_lidar_sensor(self.loader.camera_ids[0])
 
     def test_pose_graph(self) -> None:
         """Test pose graph access in V4"""
@@ -180,7 +196,7 @@ class TestCompatV4(unittest.TestCase):
     def test_camera_sensor_basic(self) -> None:
         """Test basic camera sensor properties in V4"""
         camera_id = "camera_front_wide_120fov"
-        camera = self.loader.get_image_camera_sensor(camera_id)
+        camera = _image_camera(self.loader, camera_id)
 
         # Test sensor_id
         self.assertEqual(camera.sensor_id, camera_id)
@@ -196,18 +212,16 @@ class TestCompatV4(unittest.TestCase):
 
     def test_camera_sensor_images(self) -> None:
         """Encoded and decoded images, with the decoders of the read > of the sensor > the built-in one"""
-        camera = self.loader.get_image_camera_sensor("camera_front_wide_120fov")
-        encoded = camera.get_encoded_image(1)
-        self.assertEqual(encoded.encoding, camera.image_encoding)
+        camera = _image_camera(self.loader, "camera_front_wide_120fov")
+        encoded = camera.image_storage.get_encoded_image(1)
+        self.assertEqual(encoded.encoding, camera.image_storage.encoding)
         expected = np.asarray(PILImage.open(io.BytesIO(encoded.data)))
         np.testing.assert_array_equal(camera.get_image(1).to_numpy(), expected)
         np.testing.assert_array_equal(asyncio.run(camera.get_image_async(1)).to_numpy(), expected)
         self.assertEqual([image.shape for image in camera.get_images([0, 1])], [expected.shape] * 2)
 
-        codec = camera.image_encoding.codec
-        sensor = self.loader.get_image_camera_sensor(
-            "camera_front_wide_120fov", decoders={"image": _ValueDecoder(codec, 1)}
-        )
+        codec = camera.image_storage.encoding.codec
+        sensor = _image_camera(self.loader, "camera_front_wide_120fov", decoders={"image": _ValueDecoder(codec, 1)})
         self.assertEqual(sensor.get_image(0).to_numpy()[0, 0, 0], 1)
         self.assertEqual(asyncio.run(sensor.get_images_async([0]))[0].to_numpy()[0, 0, 0], 1)
         read: CameraDecoders = {"image": _ValueDecoder(codec, 2)}
@@ -218,7 +232,7 @@ class TestCompatV4(unittest.TestCase):
 
     def test_camera_sensor_masks(self) -> None:
         """Masks decode with the decoders of the read > of the sensor > the built-in one, also asynchronously"""
-        camera = self.loader.get_image_camera_sensor("camera_front_wide_120fov")
+        camera = _image_camera(self.loader, "camera_front_wide_120fov")
         expected = {name: mask.to_numpy() for name, mask in camera.get_masks().items()}
         self.assertTrue(expected)
         camera.set_decoders({"image": _ValueDecoder(ImageEncoding.Codec.PNG, 3)})
@@ -262,12 +276,12 @@ class TestCompatV4(unittest.TestCase):
         self.loader.reload_resources()
 
         # Should still be able to access data after reload
-        camera = self.loader.get_image_camera_sensor("camera_front_wide_120fov")
+        camera = _image_camera(self.loader, "camera_front_wide_120fov")
         self.assertGreater(camera.frames_count, 0)
 
     def test_get_closest_frame_index_relative_frame_time_v4(self) -> None:
         """Test get_closest_frame_index with various relative_frame_time values for V4 data"""
-        camera = self.loader.get_image_camera_sensor("camera_front_wide_120fov")
+        camera = _image_camera(self.loader, "camera_front_wide_120fov")
 
         # Get frame timestamps
         timestamps = camera.frames_timestamps_us
@@ -388,8 +402,7 @@ class TestCompatV4(unittest.TestCase):
         T_lidar_camera = unpack_optional(lidar.get_T_sensor_rig(camera_id))
         np.testing.assert_allclose(
             T_lidar_camera,
-            np.linalg.inv(unpack_optional(self.loader.get_image_camera_sensor(camera_id).get_T_sensor_rig()))
-            @ T_sensor_rig,
+            np.linalg.inv(unpack_optional(_image_camera(self.loader, camera_id).get_T_sensor_rig())) @ T_sensor_rig,
             rtol=0,
             atol=1e-5,
         )
@@ -411,7 +424,7 @@ class TestCompatV4(unittest.TestCase):
                     SequenceLoaderV4(reader, **cast(Any, kwargs))
 
     def test_relative_frame_time_out_of_range(self) -> None:
-        camera = self.loader.get_image_camera_sensor("camera_front_wide_120fov")
+        camera = _image_camera(self.loader, "camera_front_wide_120fov")
         for relative_frame_time in (-0.5, 1.5):
             with self.assertRaisesRegex(ValueError, "relative_frame_time"):
                 camera.get_closest_frame_index(int(camera.frames_timestamps_us[0, 1]), relative_frame_time)
@@ -505,7 +518,7 @@ class TestCompatV4ReferenceValues(unittest.TestCase):
 
     def test_sensor_extrinsics_reference_values(self) -> None:
         """Test get_T_sensor_rig matches known reference values for camera_front_wide_120fov"""
-        sensor = self.loader.get_image_camera_sensor("camera_front_wide_120fov")
+        sensor = _image_camera(self.loader, "camera_front_wide_120fov")
 
         # Reference T_sensor_rig values
         reference_T_sensor_rig = np.array(
@@ -522,12 +535,12 @@ class TestCompatV4ReferenceValues(unittest.TestCase):
 
     def test_sensor_frame_count_reference_values(self) -> None:
         """Test frames_count matches expected value"""
-        sensor = self.loader.get_image_camera_sensor("camera_front_wide_120fov")
+        sensor = _image_camera(self.loader, "camera_front_wide_120fov")
         self.assertEqual(sensor.frames_count, 26)
 
     def test_sensor_timestamps_reference_values(self) -> None:
         """Test that frame timestamps match expected values"""
-        sensor = self.loader.get_image_camera_sensor("camera_front_wide_120fov")
+        sensor = _image_camera(self.loader, "camera_front_wide_120fov")
 
         # Reference timestamps: (frame_idx, start_timestamp_us, end_timestamp_us)
         reference_frame_timestamps = [
@@ -644,7 +657,7 @@ class TestCompatV4ReferenceValues(unittest.TestCase):
 
     def test_closest_frame_index_reference_values(self) -> None:
         """Test get_closest_frame_index returns expected frame indices"""
-        sensor = self.loader.get_image_camera_sensor("camera_front_wide_120fov")
+        sensor = _image_camera(self.loader, "camera_front_wide_120fov")
 
         # Reference: (query_timestamp, expected_frame_idx)
         reference_queries = [
@@ -662,8 +675,8 @@ class TestCompatV4ReferenceValues(unittest.TestCase):
         """Test that rig-world poses can be evaluated for all frame start/end times for all sensors"""
         # Collect all sensors: cameras, lidars, radars
         sensors: List[Tuple[str, str, SensorProtocol]] = []
-        for camera_id in self.loader.image_camera_ids:
-            sensors.append(("camera", camera_id, self.loader.get_image_camera_sensor(camera_id)))
+        for camera_id in self.loader.camera_ids:
+            sensors.append(("camera", camera_id, _image_camera(self.loader, camera_id)))
         for lidar_id in self.loader.lidar_ids:
             sensors.append(("lidar", lidar_id, self.loader.get_lidar_sensor(lidar_id)))
         for radar_id in self.loader.radar_ids:

@@ -34,6 +34,7 @@ from ncore.impl.data import compat
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
 from ncore.impl.data.camera_codecs.decoders import CameraDecoders
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
+from ncore.impl.data.camera_codecs.video import VideoEncoding
 
 
 _PNG_BUFFER = io.BytesIO()
@@ -45,7 +46,9 @@ _PNG = _PNG_BUFFER.getvalue()
 ASYNC_PROTOCOLS: Dict[Type[Any], Type[Any]] = {
     compat.AsyncSequenceLoaderProtocol: compat.SequenceLoaderProtocol,
     compat.AsyncSensorProtocol: compat.SensorProtocol,
-    compat.AsyncAnyCameraSensorProtocol: compat.AnyCameraSensorProtocol,
+    compat.AsyncImageCameraStorageProtocol: compat.ImageCameraStorageProtocol,
+    compat.AsyncVideoCameraStorageProtocol: compat.VideoCameraStorageProtocol,
+    compat.AsyncBaseCameraSensorProtocol: compat.BaseCameraSensorProtocol,
     compat.AsyncImageCameraSensorProtocol: compat.ImageCameraSensorProtocol,
     compat.AsyncVideoCameraSensorProtocol: compat.VideoCameraSensorProtocol,
     compat.AsyncRayBundleSensorProtocol: compat.RayBundleSensorProtocol,
@@ -59,9 +62,9 @@ ASYNC_PROTOCOLS: Dict[Type[Any], Type[Any]] = {
 # Synchronous methods reading data from storage, which have asynchronous ``*_async`` variants
 SYNC_READS: Dict[Type[Any], List[str]] = {
     compat.SensorProtocol: ["get_frame_generic_data"],
-    compat.AnyCameraSensorProtocol: ["get_images", "get_image", "get_masks", "get_encoded_masks"],
-    compat.ImageCameraSensorProtocol: ["get_encoded_image"],
-    compat.VideoCameraSensorProtocol: ["get_encoded_video_clips"],
+    compat.BaseCameraSensorProtocol: ["get_images", "get_image", "get_masks", "get_encoded_masks"],
+    compat.ImageCameraStorageProtocol: ["get_encoded_image"],
+    compat.VideoCameraStorageProtocol: ["get_encoded_video_clips"],
     compat.RayBundleSensorProtocol: [
         "get_frame_ray_bundle_direction",
         "get_frame_ray_bundle_timestamp_us",
@@ -79,9 +82,11 @@ SYNC_READS: Dict[Type[Any], List[str]] = {
 
 # Accessors of synchronous protocols returning other protocol types: (async protocol, method) -> narrowed return type
 NARROWED_ACCESSORS: Dict[Tuple[Type[Any], str], str] = {
-    (compat.AsyncSequenceLoaderProtocol, "get_image_camera_sensor"): "AsyncImageCameraSensorProtocol",
-    (compat.AsyncSequenceLoaderProtocol, "get_video_camera_sensor"): "AsyncVideoCameraSensorProtocol",
-    (compat.AsyncSequenceLoaderProtocol, "get_any_camera_sensor"): "AsyncAnyCameraSensorProtocol",
+    (compat.AsyncSequenceLoaderProtocol, "get_camera_sensor"): "AsyncCameraSensorProtocol",
+    (compat.AsyncBaseCameraSensorProtocol, "image_storage"): "Optional[AsyncImageCameraStorageProtocol]",
+    (compat.AsyncBaseCameraSensorProtocol, "video_storage"): "Optional[AsyncVideoCameraStorageProtocol]",
+    (compat.AsyncImageCameraSensorProtocol, "image_storage"): "AsyncImageCameraStorageProtocol",
+    (compat.AsyncVideoCameraSensorProtocol, "video_storage"): "AsyncVideoCameraStorageProtocol",
     (compat.AsyncSequenceLoaderProtocol, "get_lidar_sensor"): "AsyncLidarSensorProtocol",
     (compat.AsyncSequenceLoaderProtocol, "get_radar_sensor"): "AsyncRadarSensorProtocol",
     (compat.AsyncSequenceLoaderProtocol, "get_point_clouds_source"): "AsyncPointCloudsSourceProtocol",
@@ -108,10 +113,12 @@ def _is_coroutine_function(function: Callable[..., Any]) -> bool:
 
 
 def _return_annotation(cls: Type[Any], method: str) -> str:
-    """The (unevaluated, ``from __future__ import annotations``) return annotation of a method as defined on `cls`"""
+    """The (unevaluated, ``from __future__ import annotations``) return annotation of a method (or property) as defined
+    on `cls`"""
     for base in cls.__mro__:
         if method in vars(base):
-            return str(inspect.signature(vars(base)[method]).return_annotation)
+            member = vars(base)[method]
+            return str(inspect.signature(member.fget if isinstance(member, property) else member).return_annotation)
     raise AttributeError(f"{cls.__qualname__} has no {method}")
 
 
@@ -150,14 +157,17 @@ class TestAsyncCompatProtocols(unittest.TestCase):
                 self.assertEqual(_return_annotation(async_protocol, method), expected)
 
     def test_all_protocol_valued_accessors_are_narrowed(self) -> None:
-        """Every member of an asynchronous protocol returning a synchronous compat protocol type is narrowed to the
+        """Every member (method or property) of an asynchronous protocol returning a synchronous compat protocol type
+        (or the union of the synchronous camera protocols) is narrowed to the
         asynchronous protocol, so asynchronous reads are reachable from AsyncSequenceLoaderProtocol without casts"""
         # (protocol types only: e.g. RayBundleSensorProtocol.FramePointCloud is a dataclass, shared by both APIs)
-        sync_protocol_names = {p.__qualname__ for p in ASYNC_PROTOCOLS.values()}
+        sync_protocol_names = {p.__qualname__ for p in ASYNC_PROTOCOLS.values()} | {
+            "CameraSensorProtocol",
+            "ImageCameraSensorProtocol",
+            "VideoCameraSensorProtocol",
+        }
         for async_protocol in ASYNC_PROTOCOLS:
             for name in _protocol_members(async_protocol):
-                if not inspect.isfunction(getattr(async_protocol, name)):
-                    continue
                 annotation = _return_annotation(async_protocol, name)
                 # (dotted names in the annotation, e.g. "AsyncCameraLabelsProtocol.CameraLabelHandleProtocol")
                 referenced = set(re.findall(r"[A-Za-z_][\w.]*", annotation))
@@ -208,15 +218,24 @@ class TestProtocolDeclarations(unittest.TestCase):
             labels.get_label(0)
 
 
-class _Camera(compat.ImageCameraSensorProtocol):
-    """A camera implementing only the encoded and decoded reads (the defaults implement the rest)"""
-
+class _ImageStorage(compat.ImageCameraStorageProtocol):
     @property
-    def image_encoding(self) -> ImageEncoding:
-        raise ValueError("not evaluated by isinstance checks")
+    def encoding(self) -> ImageEncoding:
+        return ImageEncoding(ImageEncoding.Codec.PNG)
 
     def get_encoded_image(self, frame_index: int) -> EncodedImage:
-        return EncodedImage(_PNG, ImageEncoding(ImageEncoding.Codec.PNG))
+        return EncodedImage(_PNG, self.encoding)
+
+
+class _Camera(compat.ImageCameraSensorProtocol):
+    """An image camera implementing only its storage and the decoded reads (the defaults implement the rest)"""
+
+    def __init__(self) -> None:
+        self._storage = _ImageStorage()
+
+    @property
+    def image_storage(self) -> compat.ImageCameraStorageProtocol:
+        return self._storage
 
     def get_images(
         self, frame_indices: Sequence[int], *, decoders: Optional[CameraDecoders] = None
@@ -227,30 +246,60 @@ class _Camera(compat.ImageCameraSensorProtocol):
         return {"ego": EncodedImage(_PNG, ImageEncoding(ImageEncoding.Codec.PNG))}
 
 
+class _VideoStorage(compat.VideoCameraStorageProtocol):
+    @property
+    def encoding(self) -> VideoEncoding:
+        return VideoEncoding(VideoEncoding.Codec.H264, 8, 4)
+
+
+class _NoVideoDecoder:
+    """A video decoder supporting no encoding"""
+
+    def supports(self, encoding: VideoEncoding) -> bool:
+        return False
+
+    def decode_clip(self, clip: Any) -> List[Any]:
+        raise AssertionError("not decoded")
+
+
+class _VideoCamera(compat.VideoCameraSensorProtocol):
+    """A video camera implementing only its storage"""
+
+    @property
+    def video_storage(self) -> compat.VideoCameraStorageProtocol:
+        return _VideoStorage()  # ty: ignore[abstract-class-instantiation]
+
+
 class _Loader(compat.SequenceLoaderProtocol):
-    """A loader implementing the image camera APIs"""
+    """A loader of an image camera and a video camera"""
+
+    _cameras: Dict[str, compat.CameraSensorProtocol] = {
+        "camera": _Camera(),  # ty: ignore[abstract-class-instantiation]
+        "video": _VideoCamera(),  # ty: ignore[abstract-class-instantiation]
+    }
 
     @property
-    def video_camera_ids(self) -> List[str]:
-        return []
+    def camera_ids(self) -> List[str]:
+        return list(self._cameras)
 
-    @property
-    def image_camera_ids(self) -> List[str]:
-        return ["camera"]
+    def get_camera_kind(self, sensor_id: str) -> compat.CameraKind:
+        return self._cameras[sensor_id].kind
 
-    def get_image_camera_sensor(
+    def get_camera_sensor(
         self, sensor_id: str, *, decoders: Optional[CameraDecoders] = None
-    ) -> compat.ImageCameraSensorProtocol:
-        return _Camera()  # ty: ignore[abstract-class-instantiation]
+    ) -> compat.CameraSensorProtocol:
+        return self._cameras[sensor_id]
 
 
 class TestLoaderProtocolCameraMembers(unittest.TestCase):
-    def test_loader_implementing_the_image_camera_apis(self) -> None:
+    def test_loader_implementing_the_camera_apis(self) -> None:
         loader = _Loader()  # ty: ignore[abstract-class-instantiation]
-        self.assertEqual(loader.image_camera_ids, ["camera"])
-        self.assertIsInstance(loader.get_image_camera_sensor("camera"), _Camera)
-        self.assertEqual(loader.any_camera_ids, ["camera"])
-        self.assertIsInstance(loader.get_any_camera_sensor("camera"), _Camera)
+        self.assertEqual(loader.camera_ids, ["camera", "video"])
+        self.assertIsInstance(loader.get_camera_sensor("camera"), _Camera)
+        self.assertEqual(
+            [loader.get_camera_kind(camera_id) for camera_id in loader.camera_ids],
+            [compat.CameraKind.IMAGE, compat.CameraKind.VIDEO],
+        )
 
     def test_loader_without_camera_apis(self) -> None:
         class Loader(compat.SequenceLoaderProtocol):
@@ -258,9 +307,11 @@ class TestLoaderProtocolCameraMembers(unittest.TestCase):
 
         loader = Loader()  # ty: ignore[abstract-class-instantiation]
         with self.assertRaises(NotImplementedError):
-            loader.image_camera_ids
+            loader.camera_ids
         with self.assertRaises(NotImplementedError):
-            loader.get_image_camera_sensor("camera")
+            loader.get_camera_kind("camera")
+        with self.assertRaises(NotImplementedError):
+            loader.get_camera_sensor("camera")
 
 
 class TestCameraProtocolDefaults(unittest.TestCase):
@@ -269,6 +320,27 @@ class TestCameraProtocolDefaults(unittest.TestCase):
 
     def test_get_image(self) -> None:
         self.assertEqual(_Camera().get_image(3).to_numpy()[0, 0, 0], 3)  # ty: ignore[abstract-class-instantiation]
+
+    def test_kinds_and_storages(self) -> None:
+        """The camera kinds' protocols default their kind and their storage of the other kind (None)"""
+        image = _Camera()  # ty: ignore[abstract-class-instantiation]
+        video = _VideoCamera()  # ty: ignore[abstract-class-instantiation]
+        self.assertIs(image.kind, compat.CameraKind.IMAGE)
+        self.assertIs(video.kind, compat.CameraKind.VIDEO)
+        self.assertIsNone(image.video_storage)
+        self.assertIsNone(video.image_storage)
+        self.assertEqual(image.image_storage.get_encoded_image(0).data, _PNG)
+
+    def test_base_protocol_members_raise(self) -> None:
+        """The base camera protocol declares the kind and storages without defaults"""
+
+        class Camera(compat.BaseCameraSensorProtocol):
+            pass
+
+        camera = Camera()  # ty: ignore[abstract-class-instantiation]
+        for name in ("kind", "image_storage", "video_storage"):
+            with self.subTest(name), self.assertRaises(NotImplementedError):
+                getattr(camera, name)
 
 
 if __name__ == "__main__":

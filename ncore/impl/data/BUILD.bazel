@@ -132,6 +132,17 @@ pytest_test(
 )
 
 py_library(
+    name = "pylib_testing_cameras",
+    testonly = True,
+    srcs = [
+        "testing_cameras.py",
+    ],
+    deps = [
+        ":pylib_compat",
+    ],
+)
+
+py_library(
     name = "pylib_testing_fs",
     testonly = True,
     srcs = [
