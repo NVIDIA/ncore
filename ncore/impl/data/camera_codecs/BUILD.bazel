@@ -46,7 +46,7 @@ py_library(
         "//ncore/impl/data:pylib_util",
         requirement("numpy"),
         # Optional dependencies (extras of the wheel, see ncore/impl/common/optional_deps.py), imported on use: declared
-        # for their typed imports
+        # for their typed imports and the tests, not required by the package
         requirement("av"),
         requirement("pillow"),
         requirement("torch"),

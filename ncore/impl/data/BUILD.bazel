@@ -31,7 +31,6 @@ py_library(
         "//ncore/impl/common:pylib_transformations",
         requirement("dataclasses_json"),
         requirement("numpy"),
-        requirement("pillow"),
         requirement("typing_extensions"),
     ],
 )
@@ -98,7 +97,6 @@ py_library(
         "//ncore/impl/common:pylib_transformations",
         "//ncore/impl/data/camera_codecs:pylib",
         requirement("numpy"),
-        requirement("pillow"),
         requirement("typing_extensions"),
         requirement("universal_pathlib"),
     ],
@@ -179,6 +177,5 @@ pytest_test(
         ":pylib_types",
         "//ncore/impl/common:pylib_transformations",
         requirement("numpy"),
-        requirement("pillow"),
     ],
 )
