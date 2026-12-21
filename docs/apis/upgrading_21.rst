@@ -175,6 +175,20 @@ Decoders
   return ``DecoderSupport.yes()`` instead of True and ``DecoderSupport.no("why")`` instead of False. The optional,
   duck-typed ``unsupported_reason`` of video decoders is no longer called: fold it into ``supports``.
 
+Writers
+-------
+
+* ``generic_data`` / ``generic_meta_data`` are optional (default None: empty, stored exactly as empty ones) for
+  ``ImageCameraSensorComponent.Writer.store_image``, ``LidarSensorComponent.Writer.store_frame``,
+  ``RadarSensorComponent.Writer.store_frame`` and the ``SequenceComponentGroupsWriter`` constructor, as for
+  ``VideoCameraSensorComponent.Writer.Frame``, ``PointCloudsComponent.Writer.store_pc`` and
+  ``CameraLabelsComponent.Writer.store_label`` already.
+* ``MasksComponent.Writer.store_camera_masks`` takes :class:`~ncore.data.camera_codecs.EncodedImage` values only
+  (encode PIL images first, e.g. ``image.save(buffer, format="png")``, then ``EncodedImage(buffer.getvalue(),
+  "png")``).
+* ``store_image`` no longer checks its ``image`` argument's type at runtime (a migration aid of NCore 20.2): pass an
+  ``EncodedImage``, as its annotation states.
+
 Removed Deprecated APIs
 -----------------------
 

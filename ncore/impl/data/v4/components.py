@@ -21,7 +21,6 @@ import base64
 import concurrent.futures
 import functools
 import hashlib
-import io
 import json
 import logging
 import os
@@ -75,7 +74,6 @@ from ncore.impl.data.types import PointCloud
 
 if TYPE_CHECKING:
     import numpy.typing as npt
-    import PIL.Image as PILImage
 
 if sys.version_info >= (3, 11):
     # Older python versions have issues with type-hints for nested types in
@@ -154,7 +152,8 @@ class SequenceComponentGroupsWriter:
         # The time range for the sequence
         sequence_timestamp_interval_us: HalfClosedInterval,
         # Generic sequence meta-data (needs to be json-serializable) - will be stored into each component store group
-        generic_meta_data: JsonDocumentLike,
+        # (None: empty)
+        generic_meta_data: Optional[JsonDocumentLike] = None,
         *,
         # Zarr store type: either serialize as .itar archive store (default / production) or plain "directory" store (simpler for introspection / asynchronous / external setup)
         store_type: Literal["itar", "directory"] = "itar",  # valid values: ['itar', 'directory']
@@ -171,7 +170,7 @@ class SequenceComponentGroupsWriter:
 
         self._sequence_id = sequence_id
         self._sequence_timestamp_interval_us = sequence_timestamp_interval_us
-        self._generic_meta_data = to_json_document(generic_meta_data)
+        self._generic_meta_data = to_json_document(unpack_optional(generic_meta_data, default={}))
 
         # Individual stores for each group are initialized lazily on-demand (indexed tar file or zarr directories)
         self._stores_rootgroups: dict[
@@ -1256,8 +1255,8 @@ class MasksComponent:
         def store_camera_masks(
             self,
             camera_id: str,
-            # named camera sensor masks: PIL images (stored as PNG) or encoded images (stored as they are)
-            mask_images: Mapping[str, Union[PILImage.Image, EncodedImage]],
+            # named camera sensor masks: encoded images (stored as they are)
+            mask_images: Mapping[str, EncodedImage],
         ) -> "Self":
             """Store camera-associated masks (encoded images of codecs outside ImageEncoding.Codec raise ValueError)"""
 
@@ -1268,10 +1267,6 @@ class MasksComponent:
 
             # Store mask images (uncompressed, as already encoded)
             for mask_name, mask_image in mask_images.items():
-                if not isinstance(mask_image, EncodedImage):
-                    with io.BytesIO() as buffer:
-                        mask_image.save(buffer, format="png", optimize=True)
-                        mask_image = EncodedImage(buffer.getvalue(), ImageEncoding(ImageEncoding.Codec.PNG))
                 camera_grp.create_bytes_array(
                     mask_name, mask_image.data, attributes={"format": mask_image.encoding.codec.value}
                 )
@@ -1410,9 +1405,9 @@ class BaseSensorComponentWriter(ComponentWriter):
         self,
         # start-of-frame / end-of-frame timestamps
         frame_timestamps_us: npt.NDArray[np.uint64],
-        # generic per-frame data (key-value pairs, *not* dimension / dtype validated) and meta-data
-        generic_data: Dict[str, npt.NDArray[Any]],
-        generic_meta_data: JsonDocumentLike,
+        # generic per-frame data (key-value pairs, *not* dimension / dtype validated) and meta-data (None: empty)
+        generic_data: Optional[Dict[str, npt.NDArray[Any]]],
+        generic_meta_data: Optional[JsonDocumentLike],
     ) -> nodes.Group:
         # Sanity / timestamp consistency checks
         if np.shape(frame_timestamps_us) != (2,):
@@ -1438,8 +1433,10 @@ class BaseSensorComponentWriter(ComponentWriter):
         self._frames_timestamps_us[frame_timestamps_us[1].item()] = frame_timestamps_us[0].item()
 
         # Store additional generic frame data and meta-data (not dimension / dtype checked)
-        frame_generic_data_group = frame_group.create_group("generic_data", attributes=generic_meta_data)
-        for name, value in generic_data.items():
+        frame_generic_data_group = frame_group.create_group(
+            "generic_data", attributes=unpack_optional(generic_meta_data, default={})
+        )
+        for name, value in unpack_optional(generic_data, default={}).items():
             # we are not accessing sub-ranges, so store a single chunk - use the default compression,
             # which is fast to decode on modern hardware
             frame_generic_data_group.create_array(name, value, chunks="single")
@@ -1751,14 +1748,11 @@ class ImageCameraSensorComponent:
             image: EncodedImage,
             # start-of-frame / end-of-frame timestamps
             frame_timestamps_us: npt.NDArray[np.uint64],
-            # generic per-frame data (key-value pairs, *not* dimension / dtype validated) and meta-data
-            generic_data: Dict[str, npt.NDArray[Any]],
-            generic_meta_data: JsonDocumentLike,
+            # generic per-frame data (key-value pairs, *not* dimension / dtype validated) and meta-data (None: empty)
+            generic_data: Optional[Dict[str, npt.NDArray[Any]]] = None,
+            generic_meta_data: Optional[JsonDocumentLike] = None,
         ) -> "Self":
             """Stores a frame with its encoded image (all frames of a camera share their image encoding)"""
-            # Catches calls migrated from store_frame() that still pass the image's bytes (and format)
-            if not isinstance(image, EncodedImage):
-                raise TypeError(f"store_image() takes an EncodedImage, got {type(image).__name__}")
             image_format = image.encoding.codec.value
 
             # All frames of a camera share their image format
@@ -1992,7 +1986,7 @@ class VideoCameraSensorComponent:
                     and decodable
                     and all(int(timestamp_us) in self._sequence_timestamp_interval_us for timestamp_us in timestamps)
                 ):
-                    self._store_base_frame(timestamps, frame.generic_data or {}, frame.generic_meta_data or {})
+                    self._store_base_frame(timestamps, frame.generic_data, frame.generic_meta_data)
                     frame_timestamps_us = (int(timestamps[0]), int(timestamps[1]))
                 gop.append(self._StoredPacket(packet.data, frame_timestamps_us, packet.display_rank))
             if gop:
@@ -2330,9 +2324,9 @@ class LidarSensorComponent:
             intensity: npt.NDArray[np.float32],  # per-point intensity normalized to [0.0, 1.0] range (float32, [R, N])
             # start-of-frame / end-of-frame timestamps
             frame_timestamps_us: npt.NDArray[np.uint64],
-            # generic per-frame data (key-value pairs, *not* dimension / dtype validated) and meta-data
-            generic_data: Dict[str, npt.NDArray[Any]],
-            generic_meta_data: JsonDocumentLike,
+            # generic per-frame data (key-value pairs, *not* dimension / dtype validated) and meta-data (None: empty)
+            generic_data: Optional[Dict[str, npt.NDArray[Any]]] = None,
+            generic_meta_data: Optional[JsonDocumentLike] = None,
         ) -> "Self":
             ## Sanity / consistency checks
             if direction.ndim != 2:
@@ -2458,9 +2452,9 @@ class RadarSensorComponent:
             ],  # per-point metric distance along the ray at measure time time (raw / not motion-compensated, needs to be non-negative) (float32, [R, N])
             # start-of-frame / end-of-frame timestamps
             frame_timestamps_us: npt.NDArray[np.uint64],
-            # generic per-frame data (key-value pairs, *not* dimension / dtype validated) and meta-data
-            generic_data: Dict[str, npt.NDArray[Any]],
-            generic_meta_data: JsonDocumentLike,
+            # generic per-frame data (key-value pairs, *not* dimension / dtype validated) and meta-data (None: empty)
+            generic_data: Optional[Dict[str, npt.NDArray[Any]]] = None,
+            generic_meta_data: Optional[JsonDocumentLike] = None,
         ) -> "Self":
             ## Sanity / consistency checks
             if direction.ndim != 2:
