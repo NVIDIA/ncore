@@ -176,11 +176,6 @@ class DataLoader:
         points[:, :3] -= offset
         return points
 
-    @property
-    def camera_decoders(self) -> Optional[CameraDecoders]:
-        """The decoders of the camera sensors (None: the built-in decoders)"""
-        return self._decoders
-
     @functools.lru_cache(maxsize=None)
     def get_camera_sensor(self, camera_id: str) -> CameraSensorProtocol:
         """Return an image or video camera sensor by ID (cached), decoding with the loader's decoders."""

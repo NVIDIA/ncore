@@ -23,6 +23,7 @@ import numpy as np
 import PIL.Image as PILImage
 
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageDecoder, ImageEncoding
+from ncore.impl.data.camera_codecs.support import DecoderSupport
 from ncore.impl.data.types import DLPackArray
 
 
@@ -41,9 +42,11 @@ class PILImageDecoder(ImageDecoder):
         # Registers Pillow's image plugins (once per process)
         PILImage.init()
 
-    def supports(self, encoding: ImageEncoding) -> bool:
-        """Returns true if the installed Pillow opens images of the encoding"""
-        return encoding.codec.value.upper() in PILImage.OPEN
+    def supports(self, encoding: ImageEncoding) -> DecoderSupport:
+        """Returns whether the installed Pillow opens images of the encoding, else why not"""
+        if encoding.codec.value.upper() in PILImage.OPEN:
+            return DecoderSupport.yes()
+        return DecoderSupport.no(f"the installed Pillow has no {encoding.codec.value} plugin")
 
     def decode_images(self, images: Sequence[EncodedImage]) -> List[DLPackArray]:
         """Returns the decoded images, decoded one by one (see the class documentation)"""

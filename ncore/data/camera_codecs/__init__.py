@@ -29,7 +29,7 @@ Writers of video cameras demux container files with :meth:`DemuxedVideo.create` 
 from typing import TYPE_CHECKING, Any
 
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
-from ncore.impl.data.camera_codecs.decoders import CameraDecoders
+from ncore.impl.data.camera_codecs.decoders import CameraDecoders, DecoderSupport, UndecodableError
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageDecoder, ImageEncoding
 from ncore.impl.data.camera_codecs.nvdec import DemuxedVideo, PyNvVideoCodecDecoder
 from ncore.impl.data.camera_codecs.pyav import PyAVDecoder
@@ -67,4 +67,6 @@ __all__ = [
     "YuvToRgb",
     "CameraDecoders",
     "DecodedImage",
+    "UndecodableError",
+    "DecoderSupport",
 ]

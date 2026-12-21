@@ -30,6 +30,7 @@ from upath import UPath
 
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.data import nodes
+from ncore.impl.data.camera_codecs.decoders import DecoderSupport
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoDecoder, VideoEncoding, VideoPacket
 from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
 from ncore.impl.data.types import DLPackArray
@@ -196,8 +197,8 @@ class _DecoderOfPackets(VideoDecoder):
     def __init__(self) -> None:
         self.threads: List[int] = []
 
-    def supports(self, encoding: VideoEncoding) -> bool:
-        return True
+    def supports(self, encoding: VideoEncoding) -> DecoderSupport:
+        return DecoderSupport.yes()
 
     def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
         self.threads.append(threading.get_ident())

@@ -34,8 +34,8 @@ import ncore.data.v4 as ncore_data_v4
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.common.util import unpack_optional
 from ncore.impl.data import compat
-from ncore.impl.data.camera_codecs.decoders import CameraDecoders
-from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
+from ncore.impl.data.camera_codecs.decoders import CameraDecoders, DecoderSupport
+from ncore.impl.data.camera_codecs.image import EncodedImage, ImageDecoder, ImageEncoding
 from ncore.impl.data.compat import RayBundleSensorPointCloudsSourceAdapter, SensorProtocol
 from ncore.impl.data.types import (
     CameraLabelDescriptor,
@@ -64,14 +64,14 @@ from ncore.impl.data.v4.components import (
 )
 
 
-class _ValueDecoder:
+class _ValueDecoder(ImageDecoder):
     """An image decoder of one codec, decoding to arrays of one value"""
 
     def __init__(self, codec: ImageEncoding.Codec, value: int) -> None:
         self.codec, self.value = codec, value
 
-    def supports(self, encoding: ImageEncoding) -> bool:
-        return encoding.codec == self.codec
+    def supports(self, encoding: ImageEncoding) -> DecoderSupport:
+        return DecoderSupport.yes() if encoding.codec == self.codec else DecoderSupport.no(f"only {self.codec.value}")
 
     def decode_images(self, images: Sequence[EncodedImage]) -> List[DLPackArray]:
         return [np.full((2, 3, 1), self.value, dtype=np.uint8) for _ in images]

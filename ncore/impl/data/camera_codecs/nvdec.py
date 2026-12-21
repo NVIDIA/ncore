@@ -32,6 +32,7 @@ import numpy as np
 from upath import UPath
 
 from ncore.impl.data.camera_codecs.cuda import FORK_GUARD
+from ncore.impl.data.camera_codecs.support import DecoderSupport
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoDecoder, VideoEncoding, VideoPacket
 from ncore.impl.data.camera_codecs.yuv import YuvToRgb
 from ncore.impl.data.types import DLPackArray
@@ -112,13 +113,14 @@ class PyNvVideoCodecDecoder(VideoDecoder):
     def __repr__(self) -> str:
         return f"PyNvVideoCodecDecoder(gpu={self._gpu}, device_output={self._device_output})"
 
-    def supports(self, encoding: VideoEncoding) -> bool:
-        return self.unsupported_reason(encoding) is None
+    def supports(self, encoding: VideoEncoding) -> DecoderSupport:
+        """Returns whether the decoder decodes videos of the encoding on its GPU, else why not. Its YUV to RGB
+        conversion takes 4:2:0 video of 8 to 12 bits, and the GPU's NVDEC states the codecs, bit depths and resolutions
+        it decodes (e.g., GPUs decoding 10-bit HEVC and AV1, but not 10-bit H.264)."""
+        reason = self._why_unsupported(encoding)
+        return DecoderSupport.yes() if reason is None else DecoderSupport.no(reason)
 
-    def unsupported_reason(self, encoding: VideoEncoding) -> Optional[str]:
-        """Why the decoder doesn't decode videos of the encoding on its GPU (None: it does). Its YUV to RGB conversion
-        takes 4:2:0 video of 8 to 12 bits, and the GPU's NVDEC states the codecs, bit depths and resolutions it decodes
-        (e.g., GPUs decoding 10-bit HEVC and AV1, but not 10-bit H.264)."""
+    def _why_unsupported(self, encoding: VideoEncoding) -> Optional[str]:
         if encoding.chroma_format is not VideoEncoding.ChromaFormat.YUV420 or encoding.bit_depth not in (8, 10, 12):
             return "only yuv420 video of 8, 10 or 12 bits"
         import torch

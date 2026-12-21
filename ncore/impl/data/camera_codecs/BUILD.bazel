@@ -32,6 +32,7 @@ py_library(
         "nvdec.py",
         "pil.py",
         "pyav.py",
+        "support.py",
         "video.py",
         "video_frames.py",
         "yuv.py",

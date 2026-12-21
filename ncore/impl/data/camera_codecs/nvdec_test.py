@@ -350,8 +350,8 @@ def test_gpu_capabilities(codec: VideoEncoding.Codec, width: int, height: int, r
     with unittest.mock.patch.object(importlib.import_module("PyNvVideoCodec"), "GetDecoderCaps", caps):
         decoder = nvdec.PyNvVideoCodecDecoder(gpu=0)
         encoding = VideoEncoding(codec, width, height)
-        assert decoder.unsupported_reason(encoding) == reason
-        assert decoder.supports(encoding) is (reason is None)
+        support = decoder.supports(encoding)
+        assert (support.reason, bool(support)) == (reason, reason is None)
         if reason:
             with pytest.raises(LookupError, match=re.escape(reason)):
                 video_decoder(encoding, {"video": decoder})

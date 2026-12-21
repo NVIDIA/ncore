@@ -26,7 +26,8 @@ import pytest
 import torch
 
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
-from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
+from ncore.impl.data.camera_codecs.decoders import DecoderSupport
+from ncore.impl.data.camera_codecs.image import EncodedImage, ImageDecoder, ImageEncoding
 from ncore.impl.data.camera_codecs.pil import PILImageDecoder
 from ncore.impl.data.types import DLPackArray
 
@@ -107,14 +108,16 @@ def test_pil_decoder_unsupported_mode() -> None:
         _decode(_encode(lab, "tiff"))
 
 
-class _Decoder:
+class _Decoder(ImageDecoder):
     """An image decoder of fixed arrays, for one codec"""
 
     def __init__(self, codec: ImageEncoding.Codec, value: int) -> None:
         self.codec, self.value = codec, value
 
-    def supports(self, encoding: ImageEncoding) -> bool:
-        return encoding.codec == self.codec
+    def supports(self, encoding: ImageEncoding) -> DecoderSupport:
+        if encoding.codec == self.codec:
+            return DecoderSupport.yes()
+        return DecoderSupport.no(f"only {self.codec.value}")
 
     def decode_images(self, images: Sequence[EncodedImage]) -> List[DLPackArray]:
         return [np.full((2, 3, 1), self.value, dtype=np.uint8) for _ in images]
@@ -126,7 +129,7 @@ def test_decoder_resolution() -> None:
     assert image.decode({"image": _Decoder(ImageEncoding.Codec.PNG, 7)}).to_numpy()[0, 0, 0] == 7
     np.testing.assert_array_equal(image.decode().to_numpy(), _decode(image))
     np.testing.assert_array_equal(EncodedImage.decode_all([image, image], {})[1].to_numpy(), _decode(image))
-    with pytest.raises(LookupError, match="doesn't support png images"):
+    with pytest.raises(LookupError, match="doesn't decode png images"):
         image.decode({"image": _Decoder(ImageEncoding.Codec.JPEG, 1)})
 
 
@@ -271,3 +274,38 @@ def test_pillow_is_imported_on_use() -> None:
     environment = {**os.environ, "PYTHONPATH": os.pathsep.join(path)}
     result = subprocess.run([sys.executable, "-c", code], env=environment, capture_output=True, text=True)
     assert (result.returncode, result.stdout) == (0, "False\n"), result.stderr
+
+
+def test_unsupported_image_encodings_raise_undecodable_error() -> None:
+    """Reads with an image decoder not supporting the encoding raise UndecodableError (a LookupError) naming why"""
+    from ncore.data.camera_codecs import UndecodableError
+
+    image = _encode(_pil_image("L"), "png")
+    with pytest.raises(UndecodableError, match="doesn't decode png images") as raised:
+        image.decode({"image": _Decoder(ImageEncoding.Codec.JPEG, 1)})
+    assert isinstance(raised.value, LookupError)
+
+
+def test_decoder_support() -> None:
+    """DecoderSupport: true if supported, else false with the reason (required)"""
+    from ncore.data.camera_codecs import DecoderSupport
+
+    assert DecoderSupport.yes() and DecoderSupport.yes() == DecoderSupport(True)
+    no = DecoderSupport.no("only jpeg")
+    assert not no and (no.supported, no.reason) == (False, "only jpeg")
+    for reason in (None, ""):
+        with pytest.raises(ValueError, match="reason"):
+            DecoderSupport(False, reason)
+    with pytest.raises(ValueError, match="reason"):
+        DecoderSupport.no("")
+    with pytest.raises(ValueError, match="reason"):
+        DecoderSupport(True, "supported, yet a reason")
+
+
+def test_unsupported_image_encodings_name_the_decoders_reason() -> None:
+    """Reads raise UndecodableError naming the decoder and its reason"""
+    image = _encode(_pil_image("L"), "png")
+    decoder = _Decoder(ImageEncoding.Codec.JPEG, 1)
+    with pytest.raises(LookupError) as raised:
+        image.decode({"image": decoder})
+    assert str(raised.value) == f"The image decoder {decoder!r} doesn't decode png images: only jpeg"

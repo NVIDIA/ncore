@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from typing import Iterator, List, NamedTuple, Protocol, Tuple, cast
 
 from ncore.impl.data.camera_codecs import bitstream
+from ncore.impl.data.camera_codecs.support import DecoderSupport
 from ncore.impl.data.json_types import JsonDocument
 from ncore.impl.data.types import DLPackArray
 
@@ -210,15 +211,12 @@ class EncodedVideoClip:
 
 
 class VideoDecoder(Protocol):
-    """A decoder of encoded video clips (see :mod:`ncore.data.camera_codecs`).
+    """A decoder of encoded video clips (see :mod:`ncore.data.camera_codecs`)"""
 
-    Decoders may also implement ``unsupported_reason(encoding) -> Optional[str]``, why they don't decode videos of an
-    encoding (None: they do), named by the LookupError of reads (else a generic error). It is optional, so not a member
-    of the protocol (as the built-in decoders implement it).
-    """
-
-    def supports(self, encoding: VideoEncoding) -> bool:
-        """Returns true if the decoder decodes videos of the encoding"""
+    def supports(self, encoding: VideoEncoding) -> DecoderSupport:
+        """Returns whether the decoder decodes videos of the encoding (true if it does), else why not
+        (``DecoderSupport.no(reason)``), the reason of the :class:`~ncore.data.camera_codecs.UndecodableError` of
+        reads"""
         raise NotImplementedError
 
     def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
