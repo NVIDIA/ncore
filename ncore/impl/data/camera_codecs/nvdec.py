@@ -74,6 +74,7 @@ class PyNvVideoCodecDecoder(VideoDecoder):
 
     def __init__(
         self,
+        *,
         gpu: Optional[int] = None,
         device_output: bool = False,
         conversion: Optional[YuvToRgb] = None,

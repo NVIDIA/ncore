@@ -2599,8 +2599,9 @@ class TestCameraLabelsComponent(unittest.TestCase):
 
         # Verify encoded data round-trips
         encoded = label.get_encoded_data()
-        self.assertIsNotNone(encoded)
-        self.assertEqual(encoded, png_bytes)
+        self.assertEqual(encoded, EncodedImage(png_bytes, "png"))
+        self.assertEqual(asyncio.run(label.get_encoded_data_async()), encoded)
+        np.testing.assert_array_equal(unpack_optional(encoded).decode().to_numpy()[..., 0], mask)
 
         tmpdir.cleanup()
 

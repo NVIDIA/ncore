@@ -119,13 +119,13 @@ class VideoEncoding:
         without SPS / sequence header."""
         from ncore.impl.data.camera_codecs import codec_configs
 
-        encoding = next(VideoEncoding.in_band_encodings(codec, codec_config), None)
+        encoding = next(VideoEncoding._in_band_encodings(codec, codec_config), None)
         if encoding is None:
             raise ValueError(f"The {codec.value} codec configuration has no {codec_configs.FORMAT_UNITS[codec]}")
         return encoding
 
     @staticmethod
-    def in_band_encodings(codec: VideoEncoding.Codec, data: bytes) -> Iterator[VideoEncoding]:
+    def _in_band_encodings(codec: VideoEncoding.Codec, data: bytes) -> Iterator[VideoEncoding]:
         """Returns the encodings stated by the SPS NAL units (H.264 / HEVC, Annex B) / sequence header OBUs (AV1) of a
         codec configuration or packet (before its picture data), parsed lazily"""
         # The parsers' module imports this one
@@ -133,7 +133,7 @@ class VideoEncoding:
 
         return codec_configs.encodings(codec, data)
 
-    def check_supported(self) -> None:
+    def _check_supported(self) -> None:
         """Raises ValueError for encodings video cameras can't store (4:2:0 video of 8 to 12 bits, even resolution)"""
         if self.chroma_format is not VideoEncoding.ChromaFormat.YUV420 or self.bit_depth not in (8, 10, 12):
             raise ValueError(
@@ -145,7 +145,7 @@ class VideoEncoding:
         if self.width <= 0 or self.height <= 0 or self.width % 2 or self.height % 2:
             raise ValueError(f"Invalid resolution {self.width}x{self.height} of 4:2:0 video")
 
-    def to_attrs(self) -> JsonDocument:
+    def _to_attrs(self) -> JsonDocument:
         """Returns the encoding as stored (attributes of video cameras, see :ref:`data_formats`)"""
         return {
             "codec": self.codec.value,
@@ -157,8 +157,8 @@ class VideoEncoding:
         }
 
     @staticmethod
-    def from_attrs(attrs: JsonDocument) -> VideoEncoding:
-        """Returns the encoding of stored attributes (see :meth:`to_attrs`)"""
+    def _from_attrs(attrs: JsonDocument) -> VideoEncoding:
+        """Returns the encoding of stored attributes (see :meth:`_to_attrs`)"""
         color = cast(JsonDocument, attrs["color"])
         return VideoEncoding(
             VideoEncoding.Codec(attrs["codec"]),

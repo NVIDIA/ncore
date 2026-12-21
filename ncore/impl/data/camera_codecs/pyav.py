@@ -53,7 +53,7 @@ class PyAVDecoder(VideoDecoder):
     #: The pixel formats of decoded 4:2:0 frames, by bit depth
     _PIXEL_FORMATS = {8: "yuv420p", 10: "yuv420p10le", 12: "yuv420p12le"}
 
-    def __init__(self, conversion: Optional[YuvToRgb] = None) -> None:
+    def __init__(self, *, conversion: Optional[YuvToRgb] = None) -> None:
         self._conversion = conversion or YuvToRgb()
         self._av = PyAVDecoder._import_pyav()
 

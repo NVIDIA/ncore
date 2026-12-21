@@ -235,7 +235,7 @@ class VideoFrameCache:
         self._history = VideoFrameCache._ReadHistory()
         self._pending = VideoFrameCache._PendingDecodes(self._lock)
 
-    def decode_images(
+    def _decode_images(
         self, source: VideoFrameCache._ClipSource, frame_indices: Sequence[int], decoder: VideoDecoder
     ) -> Dict[int, DLPackArray]:
         """Returns the images of frames of the video of ``source`` (a reader of the cache's video) by frame index
@@ -250,10 +250,10 @@ class VideoFrameCache:
                 self._take(source, decoder, clip, decoder.decode_clip(clip), images, caches=False)
         return {frame_index: images[frame_index] for frame_index in frame_indices}
 
-    async def decode_images_async(
+    async def _decode_images_async(
         self, source: VideoFrameCache._ClipSource, frame_indices: Sequence[int], decoder: VideoDecoder
     ) -> Dict[int, DLPackArray]:
-        """Asynchronous :meth:`decode_images`: reads the clips asynchronously (their GOPs concurrently, exact byte
+        """Asynchronous :meth:`_decode_images`: reads the clips asynchronously (their GOPs concurrently, exact byte
         ranges), decodes on worker threads"""
         images, missing, plan, decode = self._start_read(source, frame_indices, decoder)
         with self._pending.in_flight(decode):

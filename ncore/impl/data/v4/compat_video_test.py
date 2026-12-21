@@ -99,7 +99,8 @@ def test_camera_kinds(loader: SequenceLoaderV4) -> None:
         compat.CameraKind.IMAGE,
         compat.CameraKind.VIDEO,
     ]
-    assert SequenceLoaderV4.CameraKind is compat.CameraKind and compat.CameraKind("video") is compat.CameraKind.VIDEO
+    assert compat.CameraKind("video") is compat.CameraKind.VIDEO
+    assert not hasattr(SequenceLoaderV4, "CameraKind")  # (removed alias: ncore.data.CameraKind)
     video = loader.get_camera_sensor("video_camera")
     assert isinstance(video, compat.AsyncVideoCameraSensorProtocol)
     assert isinstance(loader.get_camera_sensor("image_camera"), compat.AsyncImageCameraSensorProtocol)
@@ -278,7 +279,7 @@ def _store_camera_both_ways(directory: Path) -> SequenceComponentGroupsReader:
     return SequenceComponentGroupsReader(paths)
 
 
-CameraKind = SequenceLoaderV4.CameraKind
+CameraKind = compat.CameraKind
 
 
 @pytest.mark.parametrize(

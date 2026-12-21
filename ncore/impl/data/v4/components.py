@@ -1954,9 +1954,9 @@ class VideoCameraSensorComponent:
             stated = replace(VideoEncoding.parse(encoding.codec, codec_config), color=encoding.color)
             if encoding != stated:
                 raise ValueError(f"The encoding {encoding} doesn't match its codec configuration ({stated})")
-            encoding.check_supported()
+            encoding._check_supported()
             self._video_attrs = {
-                "encoding": encoding.to_attrs(),
+                "encoding": encoding._to_attrs(),
                 "codec_config": base64.b64encode(codec_config).decode("ascii"),
             }
             # The digest of the video data: everything determining the decoded images and timestamps of its frames,
@@ -2005,7 +2005,7 @@ class VideoCameraSensorComponent:
             packet = frame.packet
             if not packet.data:
                 raise ValueError("Video packets must not be empty")
-            for in_band in VideoEncoding.in_band_encodings(encoding.codec, packet.data):
+            for in_band in VideoEncoding._in_band_encodings(encoding.codec, packet.data):
                 if replace(in_band, color=encoding.color) != encoding:
                     raise ValueError(
                         f"The video changes its format mid-stream ({in_band} after {encoding}): video cameras store "
@@ -2094,7 +2094,7 @@ class VideoCameraSensorComponent:
         Readers cache decoded images with the default :class:`~ncore.data.camera_codecs.VideoFrameCache.Parameters`
         (readers are created generically, by :meth:`SequenceComponentGroupsReader.open_component_readers`):
         :class:`~ncore.data.v4.SequenceLoaderV4` applies its ``video_cache_parameters`` to all its video cameras, and
-        :meth:`set_video_cache_parameters` changes them on a reader.
+        ``set_video_frame_cache(VideoFrameCache(parameters))`` changes them on a reader.
         """
 
         @staticmethod
@@ -2133,7 +2133,7 @@ class VideoCameraSensorComponent:
             super().__init__(component_instance_name, component_group)
             video_group = self._group.group("video")
             self._gops_group = video_group.group("gops")
-            self._encoding = VideoEncoding.from_attrs(video_group.attr_dict("encoding"))
+            self._encoding = VideoEncoding._from_attrs(video_group.attr_dict("encoding"))
             self._codec_config = base64.b64decode(video_group.attr_str("codec_config"))
             self._gop_decode_start = [int(gop) for gop in cast(List[int], video_group.attr_list("gop_decode_start"))]
             index = video_group.attr_list("packets")
@@ -2180,11 +2180,6 @@ class VideoCameraSensorComponent:
             """
             cache._bind(self._video_data_digest)
             self._frame_cache = cache
-
-        def set_video_cache_parameters(self, parameters: Optional[VideoFrameCache.Parameters] = None) -> None:
-            """Sets how decoded images are cached (see :class:`~ncore.data.camera_codecs.VideoFrameCache`; None: the
-            default parameters): a new cache, without the images cached so far"""
-            self.set_video_frame_cache(VideoFrameCache(parameters))
 
         def get_frame_index(self, timestamp_us: int) -> int:
             """Returns the index of a frame by its end-of-frame timestamp (KeyError for other timestamps)"""
@@ -2265,7 +2260,7 @@ class VideoCameraSensorComponent:
         ) -> List[DecodedImage]:
             """Returns the decoded images of frames, in their order (see :mod:`ncore.data.camera_codecs`)"""
             frame_indices = [self.get_frame_index(timestamp_us) for timestamp_us in timestamps_us]
-            images = self._frame_cache.decode_images(self, frame_indices, video_decoder(self._encoding, decoders))
+            images = self._frame_cache._decode_images(self, frame_indices, video_decoder(self._encoding, decoders))
             return [DecodedImage.shared(images[frame_index]) for frame_index in frame_indices]
 
         async def get_images_async(
@@ -2275,7 +2270,7 @@ class VideoCameraSensorComponent:
             threads"""
             frame_indices = [self.get_frame_index(timestamp_us) for timestamp_us in timestamps_us]
             decoder = video_decoder(self._encoding, decoders)
-            images = await self._frame_cache.decode_images_async(self, frame_indices, decoder)
+            images = await self._frame_cache._decode_images_async(self, frame_indices, decoder)
             return [DecodedImage.shared(images[frame_index]) for frame_index in frame_indices]
 
         def get_image(self, timestamp_us: int, *, decoders: Optional[CameraDecoders] = None) -> DecodedImage:
@@ -3152,22 +3147,26 @@ class CameraLabelsComponent:
                     )
                 return arr
 
+            def _encoded_image(self, data: bytes) -> EncodedImage:
+                return EncodedImage(
+                    data, ImageEncoding.parse(unpack_optional(self._descriptor.label_schema.encoded_format))
+                )
+
             def _decode_image(self, raw_bytes: bytes, decoders: Optional[CameraDecoders]) -> npt.NDArray[Any]:
                 schema = self._descriptor.label_schema
-                image = EncodedImage(raw_bytes, ImageEncoding.parse(unpack_optional(schema.encoded_format)))
-                array = image.decode(decoders).to_numpy()
+                array = self._encoded_image(raw_bytes).decode(decoders).to_numpy()
                 return np.asarray(array[..., 0] if array.shape[-1] == 1 else array, dtype=schema.dtype)
 
-            def get_encoded_data(self) -> Optional[bytes]:
-                """Return the raw encoded bytes for IMAGE_ENCODED labels, or None for RAW."""
+            def get_encoded_data(self) -> Optional[EncodedImage]:
+                """Returns the encoded image of IMAGE_ENCODED labels (as stored), None for RAW labels"""
                 if self._descriptor.label_schema.encoding == types.LabelEncoding.IMAGE_ENCODED:
-                    return self._label_group.array("data").read_bytes()
+                    return self._encoded_image(self._label_group.array("data").read_bytes())
                 return None
 
-            async def get_encoded_data_async(self) -> Optional[bytes]:
+            async def get_encoded_data_async(self) -> Optional[EncodedImage]:
                 """Asynchronous :meth:`get_encoded_data`"""
                 if self._descriptor.label_schema.encoding == types.LabelEncoding.IMAGE_ENCODED:
-                    return await self._label_group.array("data").read_bytes_async()
+                    return self._encoded_image(await self._label_group.array("data").read_bytes_async())
                 return None
 
         def get_label(self, timestamp_us: int) -> CameraLabelHandle:

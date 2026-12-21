@@ -125,9 +125,6 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
     ``None`` for a ``*_parameters`` argument means its default parameters.
     """
 
-    #: The kinds of cameras (an alias of :class:`~ncore.data.CameraKind`)
-    CameraKind = CameraKind
-
     def __init__(
         self,
         reader: SequenceComponentGroupsReader,
@@ -139,7 +136,7 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         cuboids_component_group_name: Optional[str] = "default",
         motion_compensator_parameters: Optional[MotionCompensator.Parameters] = None,
         video_cache_parameters: Optional[VideoFrameCache.Parameters] = None,
-        camera_kinds: Collection[SequenceLoaderV4.CameraKind] = (CameraKind.IMAGE, CameraKind.VIDEO),
+        camera_kinds: Collection[CameraKind] = (CameraKind.IMAGE, CameraKind.VIDEO),
     ):
         self._reader: SequenceComponentGroupsReader = reader
 
@@ -164,17 +161,17 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         )
         self._cuboid_observations_cache: Optional[List[CuboidTrackObservation]] = None
 
-        selected_kinds = {SequenceLoaderV4.CameraKind(kind) for kind in camera_kinds}
+        selected_kinds = {CameraKind(kind) for kind in camera_kinds}
         if not selected_kinds:
             raise ValueError("camera_kinds selects no cameras: select image and / or video cameras")
         self._image_cameras_readers: Dict[str, ImageCameraSensorComponent.Reader] = (
             self._reader.open_component_readers(ImageCameraSensorComponent.Reader)
-            if SequenceLoaderV4.CameraKind.IMAGE in selected_kinds
+            if CameraKind.IMAGE in selected_kinds
             else {}
         )
         self._video_cameras_readers: Dict[str, VideoCameraSensorComponent.Reader] = (
             self._reader.open_component_readers(VideoCameraSensorComponent.Reader)
-            if SequenceLoaderV4.CameraKind.VIDEO in selected_kinds
+            if CameraKind.VIDEO in selected_kinds
             else {}
         )
         # Camera ids are unique across the opened camera kinds: intrinsics, masks and poses are keyed by them
@@ -184,7 +181,7 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
                 "(camera_kinds)"
             )
         for video_camera_reader in self._video_cameras_readers.values():
-            video_camera_reader.set_video_cache_parameters(video_cache_parameters)
+            video_camera_reader.set_video_frame_cache(VideoFrameCache(video_cache_parameters))
 
         self._lidars_readers: Dict[str, LidarSensorComponent.Reader] = self._reader.open_component_readers(
             LidarSensorComponent.Reader
@@ -250,7 +247,7 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         node_cache_size: Optional[int] = None,
         motion_compensator_parameters: Optional[MotionCompensator.Parameters] = None,
         video_cache_parameters: Optional[VideoFrameCache.Parameters] = None,
-        camera_kinds: Collection[SequenceLoaderV4.CameraKind] = (CameraKind.IMAGE, CameraKind.VIDEO),
+        camera_kinds: Collection[CameraKind] = (CameraKind.IMAGE, CameraKind.VIDEO),
     ) -> SequenceLoaderV4:
         """Opens a sequence synchronously (blocking, see :meth:`SequenceComponentGroupsReader.__init__` and
         :meth:`__init__` for the parameters), see :meth:`open_async` for opening it asynchronously.
@@ -299,7 +296,7 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         node_cache_size: Optional[int] = None,
         motion_compensator_parameters: Optional[MotionCompensator.Parameters] = None,
         video_cache_parameters: Optional[VideoFrameCache.Parameters] = None,
-        camera_kinds: Collection[SequenceLoaderV4.CameraKind] = (CameraKind.IMAGE, CameraKind.VIDEO),
+        camera_kinds: Collection[CameraKind] = (CameraKind.IMAGE, CameraKind.VIDEO),
     ) -> SequenceLoaderV4:
         """Opens a sequence asynchronously, without blocking the running event loop (see
         :meth:`SequenceComponentGroupsReader.open_async` and :meth:`__init__` for the parameters), see :meth:`open`

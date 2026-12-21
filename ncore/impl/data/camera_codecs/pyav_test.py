@@ -96,7 +96,7 @@ def test_rgb_images() -> None:
     for conversion in (None, full):
         expected = (conversion or YuvToRgb()).p016(p016, 10, reader.video_encoding.color).numpy()
         last = int(reader.frames_timestamps_us[-1, 1])
-        image = reader.get_image(last, decoders={"video": PyAVDecoder(conversion)})
+        image = reader.get_image(last, decoders={"video": PyAVDecoder(conversion=conversion)})
         assert isinstance(image.to_numpy(), np.ndarray) and np.array_equal(image.to_numpy(), expected)
 
 
