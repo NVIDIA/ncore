@@ -23,6 +23,7 @@ from typing import NamedTuple, Optional
 
 from typing_extensions import TypedDict
 
+from ncore.impl.common.support import Support
 from ncore.impl.data.camera_codecs.image import ImageDecoder
 from ncore.impl.data.camera_codecs.nvdec import PyNvVideoCodecDecoder
 from ncore.impl.data.camera_codecs.support import DecoderSupport, UndecodableError
@@ -42,19 +43,20 @@ class CameraDecoders(TypedDict, total=False):
 
 
 class _BuiltinVideoDecoder(NamedTuple):
-    """The built-in video decoder, or why it is unavailable (without the ``nvdec`` extra or CUDA)"""
+    """The built-in video decoder (None if unavailable), and its availability: why it is unavailable (without the
+    ``nvdec`` extra or CUDA)"""
 
     decoder: Optional[VideoDecoder]
-    unavailable_reason: str = ""
+    availability: Support
 
 
 @functools.lru_cache(maxsize=None)
 def _builtin_video_decoder() -> _BuiltinVideoDecoder:
     """Returns the built-in video decoder, created once (also failing once: the failed import isn't retried per read)"""
     try:
-        return _BuiltinVideoDecoder(PyNvVideoCodecDecoder())
+        return _BuiltinVideoDecoder(PyNvVideoCodecDecoder(), Support.yes())
     except (ImportError, RuntimeError) as error:
-        return _BuiltinVideoDecoder(None, str(error))
+        return _BuiltinVideoDecoder(None, Support.no(str(error)))
 
 
 def video_decoder(encoding: VideoEncoding, decoders: Optional[CameraDecoders]) -> VideoDecoder:
@@ -66,7 +68,7 @@ def video_decoder(encoding: VideoEncoding, decoders: Optional[CameraDecoders]) -
         builtin = _builtin_video_decoder()
         if builtin.decoder is None:
             raise UndecodableError(
-                f"No video decoder (the built-in one is unavailable: {builtin.unavailable_reason}): pass one as "
+                f"No video decoder (the built-in one is unavailable: {builtin.availability.reason}): pass one as "
                 "decoders={'video': ...}"
             )
         decoder = builtin.decoder

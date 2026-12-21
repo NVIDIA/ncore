@@ -108,6 +108,7 @@ pytest_test(
         "//ncore/data:pylib",
         "//ncore/data/camera_codecs:pylib",
         "//ncore/data/v4:pylib",
+        "//ncore/impl/common:pylib_optional_deps",
         "//ncore/impl/data/camera_codecs:pylib",
         "//ncore/impl/data/camera_codecs:pylib_testing",
         requirement("numpy"),

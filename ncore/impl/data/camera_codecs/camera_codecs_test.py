@@ -25,6 +25,8 @@ import PIL.Image as PILImage
 import pytest
 import torch
 
+from typing_extensions import assert_type
+
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
 from ncore.impl.data.camera_codecs.decoders import DecoderSupport
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageDecoder, ImageEncoding
@@ -291,6 +293,9 @@ def test_decoder_support() -> None:
     from ncore.data.camera_codecs import DecoderSupport
 
     assert DecoderSupport.yes() and DecoderSupport.yes() == DecoderSupport(True)
+    # yes() / no() create DecoderSupports (statically and at runtime), not the private base class
+    assert type(assert_type(DecoderSupport.yes(), DecoderSupport)) is DecoderSupport
+    assert type(assert_type(DecoderSupport.no("why"), DecoderSupport)) is DecoderSupport
     no = DecoderSupport.no("only jpeg")
     assert not no and (no.supported, no.reason) == (False, "only jpeg")
     for reason in (None, ""):

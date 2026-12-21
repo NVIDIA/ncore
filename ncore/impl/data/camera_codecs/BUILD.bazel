@@ -39,12 +39,16 @@ py_library(
     ],
     deps = [
         "//ncore/impl/common:pylib_async_util",
+        "//ncore/impl/common:pylib_optional_deps",
+        "//ncore/impl/common:pylib_support",
         "//ncore/impl/data:pylib_json_types",
         "//ncore/impl/data:pylib_types",
         "//ncore/impl/data:pylib_util",
         requirement("numpy"),
+        # Optional dependencies (extras of the wheel, see ncore/impl/common/optional_deps.py), imported on use: declared
+        # for their typed imports
+        requirement("av"),
         requirement("pillow"),
-        # Imported on use only, by YUV to RGB conversions
         requirement("torch"),
         requirement("typing_extensions"),
         requirement("universal_pathlib"),
@@ -62,6 +66,7 @@ pytest_test(
         requirement("numpy"),
         requirement("pillow"),
         requirement("torch"),
+        requirement("typing_extensions"),
     ],
 )
 
@@ -102,6 +107,7 @@ pytest_test(
     name = "pytest_pyav",
     srcs = ["pyav_test.py"],
     deps = [
+        "//ncore/impl/common:pylib_optional_deps",
         ":pylib",
         ":pylib_testing_fixtures",
         # The optional dependency of the PyAV video decoder, the "pyav" extra
@@ -123,6 +129,7 @@ pytest_test(
         ":pylib",
         ":pylib_testing",
         "//ncore/data/camera_codecs:pylib",
+        "//ncore/impl/common:pylib_optional_deps",
         requirement("numpy"),
         requirement("opencv_python_headless"),
         requirement("pillow"),
@@ -141,6 +148,7 @@ pytest_test(
     # PyNvVideoCodec is locked for python 3.11 only; its demuxer needs no GPU
     python_versions = ["3.11"],
     deps = [
+        "//ncore/impl/common:pylib_optional_deps",
         ":pylib",
         "//ncore/data/camera_codecs:pylib",
         requirement("numpy"),
@@ -161,6 +169,7 @@ pytest_test(
     # PyNvVideoCodec is locked for python 3.11 only
     python_versions = ["3.11"],
     deps = [
+        "//ncore/impl/common:pylib_optional_deps",
         ":pylib",
         ":pylib_testing",
         ":pylib_testing_fixtures",

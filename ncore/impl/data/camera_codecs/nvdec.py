@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import ctypes
 import functools
-import importlib
 import os
 import threading
 
@@ -31,20 +30,13 @@ import numpy as np
 
 from upath import UPath
 
+from ncore.impl.common.optional_deps import NVDEC
 from ncore.impl.data.camera_codecs.cuda import FORK_GUARD
 from ncore.impl.data.camera_codecs.support import DecoderSupport
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoDecoder, VideoEncoding, VideoPacket
 from ncore.impl.data.camera_codecs.yuv import YuvToRgb
 from ncore.impl.data.types import DLPackArray
 from ncore.impl.data.util import local_file_path
-
-
-def _import_pynvvideocodec(user: str) -> Any:
-    """Imports PyNvVideoCodec (a native module without type stubs), raising ImportError naming the extra installing it"""
-    try:
-        return importlib.import_module("PyNvVideoCodec")
-    except ImportError as error:
-        raise ImportError(f"{user} requires PyNvVideoCodec: pip install nvidia-ncore[nvdec]") from error
 
 
 class PyNvVideoCodecDecoder(VideoDecoder):
@@ -93,7 +85,7 @@ class PyNvVideoCodecDecoder(VideoDecoder):
             raise RuntimeError("The NVDEC video decoder requires CUDA (a GPU and torch with CUDA support)")
 
     def _setup(self) -> None:
-        self._pynvvideocodec = _import_pynvvideocodec("The NVDEC video decoder")
+        NVDEC.require("The NVDEC video decoder")
         # NVDEC sessions are limited to the format of their first stream: pools of sessions per GPU and stream format,
         # of idle sessions and a semaphore bounding the sessions in use; the lock guards the pools only. Sessions live
         # as long as the decoder (up to max_sessions per pool, each holding GPU memory of its decode surfaces).
@@ -118,12 +110,11 @@ class PyNvVideoCodecDecoder(VideoDecoder):
         """Returns whether the decoder decodes videos of the encoding on its GPU, else why not. Its YUV to RGB
         conversion takes 4:2:0 video of 8 to 12 bits, and the GPU's NVDEC states the codecs, bit depths and resolutions
         it decodes (e.g., GPUs decoding 10-bit HEVC and AV1, but not 10-bit H.264)."""
-        reason = self._why_unsupported(encoding)
-        return DecoderSupport.yes() if reason is None else DecoderSupport.no(reason)
+        return self._support(encoding)
 
-    def _why_unsupported(self, encoding: VideoEncoding) -> Optional[str]:
+    def _support(self, encoding: VideoEncoding) -> DecoderSupport:
         if encoding.chroma_format is not VideoEncoding.ChromaFormat.YUV420 or encoding.bit_depth not in (8, 10, 12):
-            return "only yuv420 video of 8, 10 or 12 bits"
+            return DecoderSupport.no("only yuv420 video of 8, 10 or 12 bits")
         import torch
 
         gpu = torch.cuda.current_device() if self._gpu is None else self._gpu
@@ -131,25 +122,27 @@ class PyNvVideoCodecDecoder(VideoDecoder):
         with self._lock:
             caps = self._caps.get(key)
         if caps is None:
-            caps = self._pynvvideocodec.GetDecoderCaps(
+            caps = NVDEC.module().GetDecoderCaps(
                 gpuid=gpu,
-                codec=getattr(self._pynvvideocodec.cudaVideoCodec, encoding.codec.name),
+                codec=getattr(NVDEC.module().cudaVideoCodec, encoding.codec.name),
                 bitdepth=encoding.bit_depth,
             )
             with self._lock:
                 self._caps[key] = caps
         if not caps["supported"]:
-            return f"NVDEC of GPU {gpu} doesn't decode {encoding.bit_depth}-bit {encoding.codec.value} video"
+            return DecoderSupport.no(
+                f"NVDEC of GPU {gpu} doesn't decode {encoding.bit_depth}-bit {encoding.codec.value} video"
+            )
         if not (
             caps["width_min"] <= encoding.width <= caps["width_max"]
             and caps["height_min"] <= encoding.height <= caps["height_max"]
             and (encoding.width + 15) // 16 * ((encoding.height + 15) // 16) <= caps["mb_num_max"]
         ):
-            return (
+            return DecoderSupport.no(
                 f"NVDEC of GPU {gpu} decodes {encoding.codec.value} video of {caps['width_min']}x{caps['height_min']} "
                 f"to {caps['width_max']}x{caps['height_max']}, not {encoding.width}x{encoding.height}"
             )
-        return None
+        return DecoderSupport.yes()
 
     def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
         import torch
@@ -165,11 +158,11 @@ class PyNvVideoCodecDecoder(VideoDecoder):
             with self._lock:
                 session = idle_sessions.pop() if idle_sessions else None
             if session is None:
-                session = self._pynvvideocodec.CreateDecoder(
+                session = NVDEC.module().CreateDecoder(
                     gpuid=gpu,
-                    codec=getattr(self._pynvvideocodec.cudaVideoCodec, encoding.codec.name),
+                    codec=getattr(NVDEC.module().cudaVideoCodec, encoding.codec.name),
                     usedevicememory=True,
-                    outputColorType=self._pynvvideocodec.OutputColorType.NATIVE,
+                    outputColorType=NVDEC.module().OutputColorType.NATIVE,
                 )
                 FORK_GUARD.mark_cuda_used()
             # A failed decode leaves state of the clip in its session (e.g., buffered frames): the session is dropped
@@ -207,15 +200,15 @@ class PyNvVideoCodecDecoder(VideoDecoder):
         for index, (_, rank, data) in enumerate(clip.packets):
             buffer = np.frombuffer(clip.codec_config + data if index == 0 else data, dtype=np.uint8)
             buffers.append(buffer)
-            packet = self._pynvvideocodec.PacketData()
+            packet = NVDEC.module().PacketData()
             packet.bsl_data, packet.bsl, packet.pts = buffer.ctypes.data, buffer.size, rank
             convert_wanted(session.Decode(packet))
             ranks_to_feed.discard(rank)
             if not ranks_to_feed or len(images) == len(wanted):
                 break
-        end_of_stream = self._pynvvideocodec.PacketData()
+        end_of_stream = NVDEC.module().PacketData()
         end_of_stream.bsl_data, end_of_stream.bsl = 0, 0
-        end_of_stream.decode_flag = int(self._pynvvideocodec.VideoPacketFlag.ENDOFSTREAM)
+        end_of_stream.decode_flag = int(NVDEC.module().VideoPacketFlag.ENDOFSTREAM)
         convert_wanted(session.Decode(end_of_stream))
         return images
 
@@ -279,10 +272,10 @@ class DemuxedVideo:
 
     def __init__(self, path: str) -> None:
         """Demuxes a local file (see :meth:`create`)"""
-        self._pynvvideocodec = _import_pynvvideocodec("Demuxing videos")
+        NVDEC.require("Demuxing videos")
         self._path = path
         # One pass over the container for the codec, the first packet and the presentation timestamps
-        demuxer = self._pynvvideocodec.CreateDemuxer(path)
+        demuxer = NVDEC.module().CreateDemuxer(path)
         codec_id = demuxer.GetNvCodecId()
         codec = DemuxedVideo._CODECS.get(str(codec_id).split(".")[-1])
         if codec is None:
@@ -313,7 +306,7 @@ class DemuxedVideo:
     def packets(self) -> Iterator[VideoPacket]:
         """Returns the packets of the video in decode order, with their display ranks (read lazily: one packet in
         memory)"""
-        for index, (data, is_keyframe, _) in enumerate(self._demux(self._pynvvideocodec.CreateDemuxer(self._path))):
+        for index, (data, is_keyframe, _) in enumerate(self._demux(NVDEC.module().CreateDemuxer(self._path))):
             packet_data = self._first_packet if index == 0 else data()
             yield VideoPacket(packet_data, is_keyframe, int(self.display_ranks[index]))
 

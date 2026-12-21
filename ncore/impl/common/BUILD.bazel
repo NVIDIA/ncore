@@ -33,6 +33,26 @@ py_library(
 )
 
 py_library(
+    name = "pylib_optional_deps",
+    srcs = [
+        "optional_deps.py",
+    ],
+    deps = [
+        ":pylib_support",
+    ],
+)
+
+py_library(
+    name = "pylib_support",
+    srcs = [
+        "support.py",
+    ],
+    deps = [
+        requirement("typing_extensions"),
+    ],
+)
+
+py_library(
     name = "pylib_util",
     srcs = [
         "util.py",
@@ -55,8 +75,34 @@ py_library(
 )
 
 pytest_test(
+    name = "pytest_optional_deps",
+    srcs = ["optional_deps_test.py"],
+    data = ["//ncore:extras.bzl"],
+    deps = [
+        ":pylib_optional_deps",
+        ":pylib_support",
+        "@rules_python//python/runfiles",
+    ],
+)
+
+pytest_test(
+    name = "pytest_support",
+    srcs = ["support_test.py"],
+    deps = [
+        ":pylib_support",
+        requirement("typing_extensions"),
+    ],
+)
+
+pytest_test(
     name = "test",
-    srcs = glob(["*test.py"]),
+    srcs = glob(
+        ["*test.py"],
+        exclude = [
+            "optional_deps_test.py",
+            "support_test.py",
+        ],
+    ),
     data = [
         "@test-data-v4//:dataset0",
     ],

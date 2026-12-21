@@ -22,18 +22,34 @@ import threading
 import types
 import unittest.mock
 
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pytest
 import torch
 
+from ncore.impl.common import optional_deps
 from ncore.impl.data.camera_codecs import decoders, nvdec
 from ncore.impl.data.camera_codecs.decoders import DecoderSupport, UndecodableError
 from ncore.impl.data.camera_codecs.testing import FakeVideoDecoder
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoDecoder, VideoEncoding
 from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
 from ncore.impl.data.types import DLPackArray
+
+
+def _reset_optional_dependencies() -> None:
+    """Forgets the cached imports of all optional dependencies"""
+    for dependency in vars(optional_deps).values():
+        if isinstance(dependency, optional_deps.OptionalDependency):
+            dependency.reset()
+
+
+@pytest.fixture(autouse=True)
+def _forget_missing_optional_dependencies() -> Iterator[None]:
+    """Tests mock the imports of optional dependencies: forget the ones found missing before and after each test"""
+    _reset_optional_dependencies()
+    yield
+    _reset_optional_dependencies()
 
 
 ENCODING = VideoEncoding(VideoEncoding.Codec.H264, 4, 2)
@@ -309,7 +325,7 @@ def test_video_decoder_resolution() -> None:
         decoders.video_decoder(VideoEncoding(VideoEncoding.Codec.AV1, 4, 2), {"video": decoder})
     decoders._builtin_video_decoder.cache_clear()
     try:
-        with unittest.mock.patch.object(nvdec.importlib, "import_module", side_effect=ImportError) as imported:
+        with unittest.mock.patch.object(optional_deps.importlib, "import_module", side_effect=ImportError) as imported:
             for _ in range(2):
                 with pytest.raises(LookupError, match=r"nvidia-ncore\[nvdec\]"):
                     decoders.video_decoder(ENCODING, {"image": unittest.mock.Mock()})
@@ -330,7 +346,7 @@ def test_builtin_video_decoder_is_imported_lazily() -> None:
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(path)}
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
     assert (result.returncode, result.stdout.strip()) == (0, "[]"), result.stderr
-    with unittest.mock.patch.object(nvdec.importlib, "import_module", side_effect=ImportError):
+    with unittest.mock.patch.object(optional_deps.importlib, "import_module", side_effect=ImportError):
         with pytest.raises(ImportError, match=r"pip install nvidia-ncore\[nvdec\]"):
             nvdec.PyNvVideoCodecDecoder()
 
@@ -347,7 +363,7 @@ def test_builtin_video_decoder_needs_cuda_and_pickles() -> None:
     module = unittest.mock.Mock(CreateDecoder=unittest.mock.Mock(side_effect=create_session))
     module.PacketData = lambda: types.SimpleNamespace(decode_flag=0)
     module.VideoPacketFlag.ENDOFSTREAM = 1
-    with unittest.mock.patch.object(nvdec.importlib, "import_module", return_value=module):
+    with unittest.mock.patch.object(optional_deps.importlib, "import_module", return_value=module):
         with unittest.mock.patch.object(torch.cuda, "is_available", return_value=False):
             with pytest.raises(RuntimeError, match="requires CUDA"):
                 nvdec.PyNvVideoCodecDecoder()
@@ -384,16 +400,16 @@ def test_builtin_video_decoder_decodes_concurrently() -> None:
     module = unittest.mock.Mock(CreateDecoder=unittest.mock.Mock(side_effect=lambda **kwargs: Session()))
     module.PacketData = lambda: types.SimpleNamespace(decode_flag=0)
     module.VideoPacketFlag.ENDOFSTREAM = 1
-    with unittest.mock.patch.object(nvdec.importlib, "import_module", return_value=module):
+    with unittest.mock.patch.object(optional_deps.importlib, "import_module", return_value=module):
         with unittest.mock.patch.object(torch.cuda, "is_available", return_value=True):
             decoder = nvdec.PyNvVideoCodecDecoder(gpu=0, max_sessions=3)
-    clip = EncodedVideoClip(ENCODING, b"", (Packet(0, 0, b"x"),), (0,))
-    with unittest.mock.patch.object(nvdec.FORK_GUARD, "check_not_forked"):
-        with concurrent.futures.ThreadPoolExecutor(6) as pool:
-            futures = [pool.submit(decoder.decode_clip, clip) for _ in range(6)]
-            for future in futures:
-                with pytest.raises(RuntimeError, match="didn't return the wanted frames"):
-                    future.result(timeout=20)  # the fake sessions return no images
+        clip = EncodedVideoClip(ENCODING, b"", (Packet(0, 0, b"x"),), (0,))
+        with unittest.mock.patch.object(nvdec.FORK_GUARD, "check_not_forked"):
+            with concurrent.futures.ThreadPoolExecutor(6) as pool:
+                futures = [pool.submit(decoder.decode_clip, clip) for _ in range(6)]
+                for future in futures:
+                    with pytest.raises(RuntimeError, match="didn't return the wanted frames"):
+                        future.result(timeout=20)  # the fake sessions return no images
     assert module.CreateDecoder.call_count == 3
 
 
@@ -417,12 +433,12 @@ def test_builtin_video_decoder_rejects_other_image_sizes() -> None:
     module = unittest.mock.Mock(CreateDecoder=unittest.mock.Mock(return_value=session))
     module.PacketData = lambda: types.SimpleNamespace(decode_flag=0)
     module.VideoPacketFlag.ENDOFSTREAM = 1
-    with unittest.mock.patch.object(nvdec.importlib, "import_module", return_value=module):
+    with unittest.mock.patch.object(optional_deps.importlib, "import_module", return_value=module):
         with unittest.mock.patch.object(torch.cuda, "is_available", return_value=True):
             decoder = nvdec.PyNvVideoCodecDecoder(gpu=0)
-    with unittest.mock.patch.object(nvdec.FORK_GUARD, "check_not_forked"):
-        with pytest.raises(RuntimeError, match="images of 2 x 2 samples for the 4x2 video .scalable"):
-            decoder.decode_clip(EncodedVideoClip(ENCODING, b"", (Packet(0, 0, b"x"),), (0,)))
+        with unittest.mock.patch.object(nvdec.FORK_GUARD, "check_not_forked"):
+            with pytest.raises(RuntimeError, match="images of 2 x 2 samples for the 4x2 video .scalable"):
+                decoder.decode_clip(EncodedVideoClip(ENCODING, b"", (Packet(0, 0, b"x"),), (0,)))
 
 
 def test_unsupported_video_encodings_name_the_decoders_reason() -> None:
@@ -448,7 +464,7 @@ def test_missing_video_decoder_raises_undecodable_error() -> None:
     """Without a video decoder (no built-in one), reads raise UndecodableError (a LookupError)"""
     decoders._builtin_video_decoder.cache_clear()
     try:
-        with unittest.mock.patch.object(nvdec.importlib, "import_module", side_effect=ImportError):
+        with unittest.mock.patch.object(optional_deps.importlib, "import_module", side_effect=ImportError):
             with pytest.raises(
                 UndecodableError, match="No video decoder .the built-in one is unavailable: .*nvdec"
             ) as raised:

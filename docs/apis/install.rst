@@ -36,6 +36,10 @@ Two extras install the video decoders of video cameras (see :ref:`video_cameras`
    pip install "nvidia-ncore[nvdec]"
    pip install "nvidia-ncore[pyav]"
 
+Uses of an optional dependency that isn't installed raise :class:`~ncore.data.OptionalDependencyError` (an
+``ImportError``) naming the extra installing it, e.g. ``The PyAV video decoder requires av: pip install
+nvidia-ncore[pyav]``.
+
 NCore doesn't ship PyAV or FFmpeg. The PyAV wheels on PyPI bundle FFmpeg built with GPL components: treat them as
 GPL-2.0-or-later. For deployments that can't use GPL software, build PyAV against an LGPL FFmpeg (``--disable-gpl
 --disable-nonfree``, e.g., conda-forge's ``lgpl`` variant): such local builds (e.g., ``av==19.1.0+lgpl1``) satisfy the

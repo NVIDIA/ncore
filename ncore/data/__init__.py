@@ -15,6 +15,7 @@
 
 """Package exposing methods related to NCore's basic data types and abstract APIs"""
 
+from ncore.impl.common.optional_deps import OptionalDependencyError
 from ncore.impl.data.compat import (
     AsyncBaseCameraSensorProtocol,
     AsyncCameraLabelsProtocol,
@@ -123,6 +124,7 @@ __all__ = [
     "FOV",
     "DLPackArray",
     "NCoreDeprecationWarning",
+    "OptionalDependencyError",
     # JSON values of attributes / meta data (as read, and accepted for writing)
     "Json",
     "JsonDocument",

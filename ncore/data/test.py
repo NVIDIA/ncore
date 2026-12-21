@@ -17,6 +17,7 @@ import inspect
 
 import ncore.data as public
 
+from ncore.impl.common import optional_deps
 from ncore.impl.data import compat, deprecation, json_types, types, util
 from ncore.impl.data.testing_cameras import mock_camera_sensor
 
@@ -72,6 +73,7 @@ def test_public_names():
         "FOV": util.FOV,
         "DLPackArray": types.DLPackArray,
         "NCoreDeprecationWarning": deprecation.NCoreDeprecationWarning,
+        "OptionalDependencyError": optional_deps.OptionalDependencyError,
         "Json": json_types.Json,
         "JsonDocument": json_types.JsonDocument,
         "JsonLike": json_types.JsonLike,
