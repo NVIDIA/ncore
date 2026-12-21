@@ -36,8 +36,8 @@ from ncore.data import (
     LabelCategory,
     LabelSource,
 )
+from ncore.data.camera_codecs import UndecodableError
 from ncore.geometry import HalfClosedInterval, transform_point_cloud
-from ncore.impl.data.camera_codecs.decoders import undecodable_reason
 from ncore.impl.data.util import closest_index_sorted
 from ncore.sensors import CameraModel, Rectificator, camera_model_from_parameters
 from tools.colormaps import jet as jet_colormap
@@ -955,15 +955,13 @@ class CameraComponent(VisualizationComponent):
         """
         if camera_id in self._undecodable:
             return None
-        # Checked up front, not by catching read errors: errors of other causes surface
-        if (storage := cam.video_storage) is not None and (
-            reason := undecodable_reason(storage.encoding, self.data_loader.camera_decoders)
-        ):
+        try:
+            image = cam.get_image(frame_idx)
+        except UndecodableError as error:  # (not other LookupErrors, e.g. of missing frames: those surface)
             self._undecodable.add(camera_id)
-            logger.warning("Not showing camera %s, its images can't be decoded: %s", camera_id, reason)
-            self.client.add_notification(f"Camera {camera_id} not shown", f"Its images can't be decoded: {reason}")
+            logger.warning("Not showing camera %s, its images can't be decoded: %s", camera_id, error)
+            self.client.add_notification(f"Camera {camera_id} not shown", f"Its images can't be decoded: {error}")
             return None
-        image = cam.get_image(frame_idx)
         if image.shape[-1] in (1, 3, 4) and str(image.to_numpy().dtype) == "uint8":
             return image.as_rgb().to_numpy()
         # Other images (e.g., 16-bit) via PIL; stored values: palette images show their indices as gray values

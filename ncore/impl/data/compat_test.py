@@ -32,9 +32,9 @@ import PIL.Image as PILImage
 
 from ncore.impl.data import compat
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
-from ncore.impl.data.camera_codecs.decoders import CameraDecoders
+from ncore.impl.data.camera_codecs.decoders import CameraDecoders, DecoderSupport
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
-from ncore.impl.data.camera_codecs.video import VideoEncoding
+from ncore.impl.data.camera_codecs.video import VideoDecoder, VideoEncoding
 
 
 _PNG_BUFFER = io.BytesIO()
@@ -252,11 +252,11 @@ class _VideoStorage(compat.VideoCameraStorageProtocol):
         return VideoEncoding(VideoEncoding.Codec.H264, 8, 4)
 
 
-class _NoVideoDecoder:
+class _NoVideoDecoder(VideoDecoder):
     """A video decoder supporting no encoding"""
 
-    def supports(self, encoding: VideoEncoding) -> bool:
-        return False
+    def supports(self, encoding: VideoEncoding) -> DecoderSupport:
+        return DecoderSupport.no("decodes nothing")
 
     def decode_clip(self, clip: Any) -> List[Any]:
         raise AssertionError("not decoded")

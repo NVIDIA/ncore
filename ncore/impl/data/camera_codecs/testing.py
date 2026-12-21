@@ -28,6 +28,7 @@ from upath import UPath
 
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
+from ncore.impl.data.camera_codecs.support import DecoderSupport
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoDecoder, VideoEncoding, VideoPacket
 from ncore.impl.data.types import DLPackArray, IdealPinholeCameraModelParameters, ShutterType
 
@@ -60,8 +61,10 @@ class FakeVideoDecoder(VideoDecoder):
         self.clips: List[EncodedVideoClip] = []
         self._offset, self._scale, self._shape, self._codecs = offset, scale, tuple(shape), codecs
 
-    def supports(self, encoding: VideoEncoding) -> bool:
-        return self._codecs is None or encoding.codec in self._codecs
+    def supports(self, encoding: VideoEncoding) -> DecoderSupport:
+        if self._codecs is None or encoding.codec in self._codecs:
+            return DecoderSupport.yes()
+        return DecoderSupport.no(f"only {', '.join(codec.value for codec in self._codecs)} video")
 
     def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
         self.clips.append(clip)

@@ -29,6 +29,7 @@ import pytest
 import torch
 
 from ncore.impl.data.camera_codecs import decoders, nvdec
+from ncore.impl.data.camera_codecs.decoders import DecoderSupport, UndecodableError
 from ncore.impl.data.camera_codecs.testing import FakeVideoDecoder
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoDecoder, VideoEncoding
 from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
@@ -280,32 +281,31 @@ def test_decoders_return_one_image_per_wanted_frame() -> None:
 
 
 class _StructuralDecoder:
-    """A video decoder implementing the protocol structurally: supports() and decode_clip() only (H.264)"""
+    """A video decoder implementing the protocol structurally, without subclassing it (H.264)"""
 
-    def supports(self, encoding: VideoEncoding) -> bool:
-        return encoding.codec is VideoEncoding.Codec.H264
+    def supports(self, encoding: VideoEncoding) -> DecoderSupport:
+        return DecoderSupport.yes() if encoding.codec is VideoEncoding.Codec.H264 else DecoderSupport.no("h264 only")
 
     def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
         return [np.full((2, 4, 3), frame, dtype=np.uint8) for frame in clip.wanted_frame_indices]
 
 
 def test_structural_video_decoders() -> None:
-    """Decoders with supports() and decode_clip() only decode, and get a generic error for unsupported encodings"""
+    """Decoders implementing the protocol structurally decode, and reads name their reason for unsupported
+    encodings"""
     decoder = _StructuralDecoder()
     assert _values(_SourceCache(FakeSource()).decode_images([1, 5], decoder)) == {1: 1, 5: 5}
     assert decoders.video_decoder(ENCODING, {"video": decoder}) is decoder
     av1 = VideoEncoding(VideoEncoding.Codec.AV1, 4, 2)
     with pytest.raises(LookupError) as raised:
         decoders.video_decoder(av1, {"video": decoder})
-    assert str(raised.value) == f"The video decoder {decoder!r} doesn't support {av1} video"
-    assert decoders.undecodable_reason(av1, {"video": decoder}) == str(raised.value)
-    assert decoders.undecodable_reason(ENCODING, {"video": decoder}) is None
+    assert str(raised.value) == f"The video decoder {decoder!r} doesn't decode {av1} video: h264 only"
 
 
 def test_video_decoder_resolution() -> None:
     decoder = FakeDecoder()
     assert decoders.video_decoder(ENCODING, {"video": decoder}) is decoder
-    with pytest.raises(LookupError, match="doesn't support av1"):
+    with pytest.raises(LookupError, match="doesn't decode av1"):
         decoders.video_decoder(VideoEncoding(VideoEncoding.Codec.AV1, 4, 2), {"video": decoder})
     decoders._builtin_video_decoder.cache_clear()
     try:
@@ -423,3 +423,36 @@ def test_builtin_video_decoder_rejects_other_image_sizes() -> None:
     with unittest.mock.patch.object(nvdec.FORK_GUARD, "check_not_forked"):
         with pytest.raises(RuntimeError, match="images of 2 x 2 samples for the 4x2 video .scalable"):
             decoder.decode_clip(EncodedVideoClip(ENCODING, b"", (Packet(0, 0, b"x"),), (0,)))
+
+
+def test_unsupported_video_encodings_name_the_decoders_reason() -> None:
+    """Reads with a video decoder not supporting the encoding raise UndecodableError naming its reason"""
+
+    class Decoder(VideoDecoder):
+        def supports(self, encoding: VideoEncoding) -> DecoderSupport:
+            if encoding.codec is VideoEncoding.Codec.H264:
+                return DecoderSupport.yes()
+            return DecoderSupport.no("decodes h264 video only")
+
+        def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
+            raise AssertionError("not decoded")
+
+    av1 = VideoEncoding(VideoEncoding.Codec.AV1, 4, 2)
+    assert Decoder().supports(ENCODING) and not Decoder().supports(av1)
+    with pytest.raises(UndecodableError) as raised:
+        decoders.video_decoder(av1, {"video": Decoder()})
+    assert str(raised.value).endswith(f"doesn't decode {av1} video: decodes h264 video only")
+
+
+def test_missing_video_decoder_raises_undecodable_error() -> None:
+    """Without a video decoder (no built-in one), reads raise UndecodableError (a LookupError)"""
+    decoders._builtin_video_decoder.cache_clear()
+    try:
+        with unittest.mock.patch.object(nvdec.importlib, "import_module", side_effect=ImportError):
+            with pytest.raises(
+                UndecodableError, match="No video decoder .the built-in one is unavailable: .*nvdec"
+            ) as raised:
+                decoders.video_decoder(ENCODING, None)
+        assert isinstance(raised.value, LookupError)
+    finally:
+        decoders._builtin_video_decoder.cache_clear()

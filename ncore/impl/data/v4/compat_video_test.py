@@ -19,7 +19,7 @@ import asyncio
 import io
 
 from pathlib import Path
-from typing import List, Optional, Type, cast
+from typing import List, Optional, Sequence, Type, cast
 from unittest import mock
 
 import numpy as np
@@ -32,8 +32,8 @@ from upath import UPath
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.data import compat
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
-from ncore.impl.data.camera_codecs.decoders import CameraDecoders
-from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
+from ncore.impl.data.camera_codecs.decoders import CameraDecoders, DecoderSupport, UndecodableError
+from ncore.impl.data.camera_codecs.image import EncodedImage, ImageDecoder, ImageEncoding
 from ncore.impl.data.camera_codecs.pil import PILImageDecoder
 from ncore.impl.data.camera_codecs.testing import (
     H264_8X4_CONFIG,
@@ -165,16 +165,33 @@ class TorchDecoder(FakeDecoder):
 
 
 def test_undecodable_reads(loader: SequenceLoaderV4) -> None:
-    """Reads of video cameras with a decoder not supporting the video (the read's, then the sensor's) raise LookupError
-    naming why"""
+    """Reads of video cameras with a decoder not supporting the video (the read's, then the sensor's) raise
+    UndecodableError naming the decoder's reason"""
     unsupporting = FakeVideoDecoder(codecs=[VideoEncoding.Codec.AV1])
     camera = _video_camera(loader, decoders={"video": FakeDecoder()})
-    with pytest.raises(LookupError, match="doesn't support h264 8x4 yuv420 8-bit video$"):
+    reason = f"The video decoder {unsupporting!r} doesn't decode h264 8x4 yuv420 8-bit video: only av1 video"
+    with pytest.raises(UndecodableError) as raised:
         camera.get_image(0, decoders={"video": unsupporting})
+    assert str(raised.value) == reason
     camera.set_decoders({"video": unsupporting})
-    with pytest.raises(LookupError, match="doesn't support h264"):
+    with pytest.raises(UndecodableError, match="only av1 video"):
         camera.get_image(0)
     assert camera.get_image(0, decoders={"video": FakeDecoder()}).shape == (4, 8, 3)
+
+
+def test_undecodable_image_reads(loader: SequenceLoaderV4) -> None:
+    """Reads of image cameras with a decoder not supporting the images raise UndecodableError naming its reason"""
+    camera = loader.get_camera_sensor("image_camera", decoders={"image": _NoImageDecoder()})
+    with pytest.raises(UndecodableError, match="doesn't decode png images: decodes no images$"):
+        camera.get_image(0)
+
+
+class _NoImageDecoder(ImageDecoder):
+    def supports(self, encoding: ImageEncoding) -> DecoderSupport:
+        return DecoderSupport.no("decodes no images")
+
+    def decode_images(self, images: Sequence[EncodedImage]) -> List[DLPackArray]:
+        raise AssertionError("not decoded")
 
 
 @pytest.mark.parametrize(

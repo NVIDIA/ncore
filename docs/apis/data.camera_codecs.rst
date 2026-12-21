@@ -61,9 +61,14 @@ Camera component writers store frames from an :class:`EncodedImage` (storing the
 Decoders
 --------
 
-An :class:`ImageDecoder` decodes encoded images: ``supports(encoding)`` states the encodings it decodes, and
-``decode_images(images)`` returns one array per image, in their order: the stored values ``[H, W, C]`` as DLPack
-arrays (e.g., numpy arrays, torch tensors) in the memory of any device.
+An :class:`ImageDecoder` decodes encoded images: ``supports(encoding)`` states whether it decodes an encoding, as a
+:class:`DecoderSupport` (true if it does, else ``DecoderSupport.no(reason)`` naming why not, for the errors of
+reads), and ``decode_images(images)`` returns one array per image, in their order: the stored values ``[H, W, C]`` as
+DLPack arrays (e.g., numpy arrays, torch tensors) in the memory of any device.
+
+Reads without a decoder of the camera's kind, or with one not supporting the encoding, raise
+:class:`UndecodableError`, a ``LookupError`` naming why (catch it rather than ``LookupError``, which also covers
+unknown frames and ids).
 
 The built-in :class:`PILImageDecoder` decodes with Pillow on the CPU. It returns ``np.asarray`` of the image as Pillow
 opens it: read-only numpy arrays without copies (copy them before modifying them in place), with the values of NCore
@@ -92,7 +97,7 @@ Encoded images held in memory (e.g., read with ``get_encoded_image``) decode the
 Per kind, the read's decoder takes precedence over the sensor's, which takes precedence over the built-in
 :class:`PILImageDecoder`. ``set_decoders`` changes the sensor object it is called on (and the reads of all code
 holding that object); for the choices of one consumer, get a sensor of its own with ``decoders=``. A decoder not
-supporting the camera's encoding makes reads raise LookupError: reads never fall back to other decoders.
+supporting the camera's encoding makes reads raise UndecodableError: reads never fall back to other decoders.
 
 Decoded Images
 --------------
@@ -139,9 +144,9 @@ Writing a Custom Decoder
 ------------------------
 
 A decoder returns the stored values; it must not convert between colour models (e.g., palette images to colours, or
-dropping transparency, as OpenCV's ``imdecode`` does). Since reads raise LookupError for encodings a decoder doesn't
-support, a decoder for the camera images of a sequence handles masks and labels as well: delegate the images it
-doesn't decode to :class:`PILImageDecoder`, the reference of the stored values. E.g., JPEG camera images decoded on
+dropping transparency, as OpenCV's ``imdecode`` does). Since reads raise UndecodableError for encodings a decoder
+doesn't support, a decoder for the camera images of a sequence handles masks and labels as well: delegate the images
+it doesn't decode to :class:`PILImageDecoder`, the reference of the stored values. E.g., JPEG camera images decoded on
 the GPU, everything else with Pillow:
 
 .. code-block:: python
@@ -152,14 +157,16 @@ the GPU, everything else with Pillow:
    import torchvision.io
 
    from ncore.data import DLPackArray
-   from ncore.data.camera_codecs import EncodedImage, ImageEncoding, PILImageDecoder
+   from ncore.data.camera_codecs import DecoderSupport, EncodedImage, ImageDecoder, ImageEncoding, PILImageDecoder
 
-   class GpuJpegDecoder:
+   class GpuJpegDecoder(ImageDecoder):
        def __init__(self) -> None:
            self._pil = PILImageDecoder()
 
-       def supports(self, encoding: ImageEncoding) -> bool:
-           return encoding.codec == ImageEncoding.Codec.JPEG or self._pil.supports(encoding)
+       def supports(self, encoding: ImageEncoding) -> DecoderSupport:
+           if encoding.codec == ImageEncoding.Codec.JPEG:
+               return DecoderSupport.yes()
+           return self._pil.supports(encoding)
 
        def decode_images(self, images: Sequence[EncodedImage]) -> List[DLPackArray]:
            return [self._decode(image) for image in images]
@@ -197,7 +204,6 @@ open (default: both), e.g. one kind of a camera stored both ways.
 
    camera = loader.get_camera_sensor("camera_front")
    images = camera.get_images([0, 1, 2], decoders={"video": PyNvVideoCodecDecoder(device_output=True)})
-   camera.undecodable_reason()  # None, or why reads would raise LookupError (e.g., no video decoder)
    if camera.kind is CameraKind.VIDEO:
        camera.video_storage.encoding  # the camera's VideoEncoding
        camera.video_storage.get_encoded_video_clips([0, 1, 2])  # the clips decoding the frames
@@ -284,8 +290,9 @@ Video Decoders
 ~~~~~~~~~~~~~~
 
 A :class:`VideoDecoder` states the encodings it decodes (``supports``) and decodes the wanted frames of a clip
-(``decode_clip``); decoders may also name why they don't decode an encoding (the optional ``unsupported_reason``,
-used in the LookupError of reads) to new RGB arrays ``[H, W, 3]`` uint8, in the order of ``clip.wanted_frame_indices``.
+(``decode_clip``) to new RGB arrays ``[H, W, 3]`` uint8, in the order of ``clip.wanted_frame_indices``. As image
+decoders, their ``supports`` returns a :class:`DecoderSupport` naming why they don't decode an encoding, used in the
+:class:`UndecodableError` of reads.
 
 Decoders identify the image decoded from each packet by its display rank, never by its frame index: decoders
 reordering to display order assign the timestamps they were given in increasing order, which frame indices (-1) aren't.
@@ -293,7 +300,8 @@ Images of decode-only packets are decoded, but not returned. Decoders may stop o
 built-in ones do).
 
 Without a configured video decoder, reads use :class:`PyNvVideoCodecDecoder` if it is installed. Without a decoder (or
-with one not decoding the camera's video), reads raise LookupError naming why (``undecodable_reason`` tells up front).
+with one not decoding the camera's video), reads raise :class:`UndecodableError` naming why (the unavailable built-in
+decoder's error, or the decoder's reason).
 
 The Built-in Decoders
 ~~~~~~~~~~~~~~~~~~~~~

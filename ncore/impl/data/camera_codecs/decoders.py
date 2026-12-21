@@ -19,13 +19,17 @@ from __future__ import annotations
 
 import functools
 
-from typing import NamedTuple, Optional, cast
+from typing import NamedTuple, Optional
 
 from typing_extensions import TypedDict
 
 from ncore.impl.data.camera_codecs.image import ImageDecoder
 from ncore.impl.data.camera_codecs.nvdec import PyNvVideoCodecDecoder
+from ncore.impl.data.camera_codecs.support import DecoderSupport, UndecodableError
 from ncore.impl.data.camera_codecs.video import VideoDecoder, VideoEncoding
+
+
+__all__ = ["CameraDecoders", "DecoderSupport", "UndecodableError", "merge_decoders", "video_decoder"]
 
 
 class CameraDecoders(TypedDict, total=False):
@@ -54,29 +58,21 @@ def _builtin_video_decoder() -> _BuiltinVideoDecoder:
 
 
 def video_decoder(encoding: VideoEncoding, decoders: Optional[CameraDecoders]) -> VideoDecoder:
-    """Returns the video decoder of ``decoders``, else the built-in one. Raises LookupError if it doesn't support the
-    encoding (or if there is none, see :func:`undecodable_reason`)."""
-    if (reason := undecodable_reason(encoding, decoders)) is not None:
-        raise LookupError(reason)
-    return cast(VideoDecoder, (decoders or {}).get("video") or _builtin_video_decoder().decoder)
-
-
-def undecodable_reason(encoding: VideoEncoding, decoders: Optional[CameraDecoders]) -> Optional[str]:
-    """Returns why videos of an encoding can't be decoded with the video decoder of ``decoders`` (else the built-in
-    one), None if they can"""
+    """Returns the video decoder of ``decoders``, else the built-in one. Raises :class:`UndecodableError` without a
+    decoder (the built-in one unavailable: naming why) or if the decoder doesn't support the encoding (naming its
+    reason)."""
     decoder = (decoders or {}).get("video")
     if decoder is None:
         builtin = _builtin_video_decoder()
         if builtin.decoder is None:
-            return f"No video decoder ({builtin.unavailable_reason}): pass one as decoders={{'video': ...}}"
+            raise UndecodableError(
+                f"No video decoder (the built-in one is unavailable: {builtin.unavailable_reason}): pass one as "
+                "decoders={'video': ...}"
+            )
         decoder = builtin.decoder
-    if decoder.supports(encoding):
-        return None
-    # unsupported_reason() is an optional refinement of the error (see VideoDecoder): the protocol requires supports()
-    # and decode_clip() only, so decoders without it get a generic error
-    unsupported_reason = getattr(decoder, "unsupported_reason", None)
-    reason = unsupported_reason(encoding) if unsupported_reason is not None else None
-    return f"The video decoder {decoder!r} doesn't support {encoding} video" + (f": {reason}" if reason else "")
+    if not (support := decoder.supports(encoding)):
+        raise UndecodableError(f"The video decoder {decoder!r} doesn't decode {encoding} video: {support.reason}")
+    return decoder
 
 
 def merge_decoders(read: Optional[CameraDecoders], sensor: Optional[CameraDecoders]) -> Optional[CameraDecoders]:

@@ -155,9 +155,25 @@ Renamed APIs
    * - ``SequenceLoaderV4.VideoCameraSensor.video_camera_reader``
      - ``camera.video_storage.video_camera_reader`` (``SequenceLoaderV4.VideoCameraStorage``)
 
-``undecodable_reason`` of video cameras is removed: reads raise ``LookupError`` naming why the camera's images can't
-be decoded. The component readers (``ImageCameraSensorComponent.Reader``, ``VideoCameraSensorComponent.Reader``) and writers are
-unchanged.
+``undecodable_reason`` of video cameras is removed: reads raise
+:class:`~ncore.data.camera_codecs.UndecodableError` naming why (see below), and ``decoder.supports(encoding)`` checks a
+decoder up front. The component readers (``ImageCameraSensorComponent.Reader``, ``VideoCameraSensorComponent.Reader``)
+and writers are unchanged.
+
+Decoders
+--------
+
+* Reads without a decoder of the camera's kind, or with one not supporting the encoding, raise
+  :class:`~ncore.data.camera_codecs.UndecodableError`, a ``LookupError`` (as before), so ``except LookupError`` keeps
+  working. Catch ``UndecodableError`` to tell undecodable cameras apart from unknown frames or ids (``KeyError`` /
+  ``IndexError``, also ``LookupError`` s).
+* ``supports(encoding)`` of :class:`~ncore.data.camera_codecs.ImageDecoder` and
+  :class:`~ncore.data.camera_codecs.VideoDecoder` returns a :class:`~ncore.data.camera_codecs.DecoderSupport` (was
+  ``bool``): true if the decoder decodes the encoding, else false with the reason, which reads name in their
+  ``UndecodableError``. ``DecoderSupport.yes()`` / ``DecoderSupport.no(reason)`` create them; the reason of
+  unsupported encodings is required. Checks of its truth (``if decoder.supports(encoding):``) keep working; decoders
+  return ``DecoderSupport.yes()`` instead of True and ``DecoderSupport.no("why")`` instead of False. The optional,
+  duck-typed ``unsupported_reason`` of video decoders is no longer called: fold it into ``supports``.
 
 Removed Deprecated APIs
 -----------------------

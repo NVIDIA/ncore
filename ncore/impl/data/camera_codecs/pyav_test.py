@@ -124,13 +124,14 @@ def test_concurrent_decodes_and_pickles() -> None:
 )
 def test_supported_encodings(encoding: VideoEncoding, reason: str) -> None:
     decoder = PyAVDecoder()
-    assert (decoder.unsupported_reason(encoding), decoder.supports(encoding)) == (reason, reason is None)
+    support = decoder.supports(encoding)
+    assert (support.reason, bool(support)) == (reason, reason is None)
 
 
 def test_codecs_without_ffmpeg_decoders() -> None:
     av = importlib.import_module("av")
     with unittest.mock.patch.object(av, "codecs_available", av.codecs_available - {"libdav1d"}):
-        reason = PyAVDecoder().unsupported_reason(VideoEncoding(VideoEncoding.Codec.AV1, 64, 32))
+        reason = PyAVDecoder().supports(VideoEncoding(VideoEncoding.Codec.AV1, 64, 32)).reason
     assert reason == "the installed FFmpeg has no libdav1d decoder"
 
 

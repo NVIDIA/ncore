@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
+from ncore.impl.data.camera_codecs.support import DecoderSupport
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoDecoder, VideoEncoding
 from ncore.impl.data.camera_codecs.yuv import YuvToRgb
 from ncore.impl.data.types import DLPackArray
@@ -74,18 +75,15 @@ class PyAVDecoder(VideoDecoder):
     def __repr__(self) -> str:
         return "PyAVDecoder()"
 
-    def supports(self, encoding: VideoEncoding) -> bool:
-        return self.unsupported_reason(encoding) is None
-
-    def unsupported_reason(self, encoding: VideoEncoding) -> Optional[str]:
-        """Returns why the decoder doesn't decode videos of the encoding (None: it does): 4:2:0 video of 8 to 12 bits,
-        of codecs the installed FFmpeg has a decoder of"""
+    def supports(self, encoding: VideoEncoding) -> DecoderSupport:
+        """Returns whether the decoder decodes videos of the encoding, else why not: 4:2:0 video of 8 to 12 bits, of
+        codecs the installed FFmpeg has a decoder of"""
         if encoding.chroma_format is not VideoEncoding.ChromaFormat.YUV420 or encoding.bit_depth not in (8, 10, 12):
-            return "only yuv420 video of 8, 10 or 12 bits"
+            return DecoderSupport.no("only yuv420 video of 8, 10 or 12 bits")
         name = PyAVDecoder._DECODER_NAMES[encoding.codec]
         if name not in self._av.codecs_available:
-            return f"the installed FFmpeg has no {name} decoder"
-        return None
+            return DecoderSupport.no(f"the installed FFmpeg has no {name} decoder")
+        return DecoderSupport.yes()
 
     def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
         """Decodes the wanted frames of a clip (see :meth:`VideoDecoder.decode_clip`).

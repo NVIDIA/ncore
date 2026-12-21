@@ -37,8 +37,8 @@ from upath import UPath
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.common.util import unpack_optional
 from ncore.impl.data import nodes, stores
-from ncore.impl.data.camera_codecs.decoders import CameraDecoders
-from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
+from ncore.impl.data.camera_codecs.decoders import CameraDecoders, DecoderSupport
+from ncore.impl.data.camera_codecs.image import EncodedImage, ImageDecoder, ImageEncoding
 from ncore.impl.data.itar import IndexedTarArchive
 from ncore.impl.data.json_types import JsonDocument
 from ncore.impl.data.nodes import BloscCompression
@@ -4336,14 +4336,14 @@ class TestCameraImages(unittest.TestCase):
             reader.get_image(1)
 
 
-class _FixedDecoder:
+class _FixedDecoder(ImageDecoder):
     """An image decoder of one codec, decoding to arrays of 7"""
 
     def __init__(self, codec: ImageEncoding.Codec) -> None:
         self.codec = codec
 
-    def supports(self, encoding: ImageEncoding) -> bool:
-        return encoding.codec == self.codec
+    def supports(self, encoding: ImageEncoding) -> DecoderSupport:
+        return DecoderSupport.yes() if encoding.codec == self.codec else DecoderSupport.no(f"only {self.codec.value}")
 
     def decode_images(self, images: Sequence[EncodedImage]) -> List[DLPackArray]:
         return [np.full((4, 6, 1), 7, dtype=np.uint8) for _ in images]

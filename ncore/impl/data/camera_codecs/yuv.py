@@ -45,7 +45,8 @@ class YuvToRgb:
     sample_range: Optional[VideoEncoding.Color.Range] = None
     #: The rounding of the RGB samples
     rounding: YuvToRgb.Rounding = Rounding.NEAREST
-    #: The bit depth of the RGB samples: 8 (uint8) only, for now
+    #: The bit depth of the RGB samples. Only 8 (uint8) is supported, other values raise ValueError: the parameter is
+    #: the extension point of RGB output of more than 8 bits (e.g., of 10- / 12-bit video)
     output_bit_depth: int = 8
 
     #: (Kr, Kb) luma weights of the matrices

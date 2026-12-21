@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, List, Optional, Protocol, Sequence, Union
 
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
+from ncore.impl.data.camera_codecs.support import DecoderSupport, UndecodableError
 from ncore.impl.data.types import DLPackArray
 
 
@@ -86,7 +87,7 @@ class EncodedImage:
         Args:
             decoders: The image decoder (``"image"``), else the built-in one (:class:`PILImageDecoder`)
 
-        Raises LookupError if the decoder doesn't support the image's encoding.
+        Raises :class:`UndecodableError` if the decoder doesn't support the image's encoding.
         """
         return EncodedImage.decode_all([self], decoders)[0]
 
@@ -98,14 +99,16 @@ class EncodedImage:
             images: The images, of one encoding
             decoders: The image decoder (``"image"``), else the built-in one (:class:`PILImageDecoder`)
 
-        Raises LookupError if the decoder doesn't support the encoding of the images.
+        Raises :class:`UndecodableError` if the decoder doesn't support the encoding of the images.
         """
         if not images:
             return []
         decoder = (decoders or {}).get("image") or EncodedImage._builtin_decoder()
         encoding = images[0].encoding
-        if not decoder.supports(encoding):
-            raise LookupError(f"The image decoder {decoder!r} doesn't support {encoding.codec.value} images")
+        if not (support := decoder.supports(encoding)):
+            raise UndecodableError(
+                f"The image decoder {decoder!r} doesn't decode {encoding.codec.value} images: {support.reason}"
+            )
         return [DecodedImage(array) for array in decoder.decode_images(images)]
 
     @staticmethod
@@ -120,8 +123,9 @@ class EncodedImage:
 class ImageDecoder(Protocol):
     """A decoder of encoded images (see :mod:`ncore.data.camera_codecs`)"""
 
-    def supports(self, encoding: ImageEncoding) -> bool:
-        """Returns true if the decoder decodes images of the encoding"""
+    def supports(self, encoding: ImageEncoding) -> DecoderSupport:
+        """Returns whether the decoder decodes images of the encoding (true if it does), else why not
+        (``DecoderSupport.no(reason)``), the reason of the :class:`UndecodableError` of reads"""
         raise NotImplementedError
 
     def decode_images(self, images: Sequence[EncodedImage]) -> List[DLPackArray]:
