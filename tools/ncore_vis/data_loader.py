@@ -27,8 +27,8 @@ import numpy as np
 import pandas as pd
 
 from ncore.data import (
-    AnyCameraSensorProtocol,
     CameraLabelsProtocol,
+    CameraSensorProtocol,
     CuboidTrackObservation,
     FrameTimepoint,
     LabelCategory,
@@ -89,9 +89,9 @@ class DataLoader:
     # ------------------------------------------------------------------
 
     @property
-    def any_camera_ids(self) -> List[str]:
+    def camera_ids(self) -> List[str]:
         """All camera sensor IDs in the sequence (image cameras, then video cameras)."""
-        return self._loader.any_camera_ids
+        return self._loader.camera_ids
 
     @property
     def lidar_ids(self) -> List[str]:
@@ -176,10 +176,15 @@ class DataLoader:
         points[:, :3] -= offset
         return points
 
+    @property
+    def camera_decoders(self) -> Optional[CameraDecoders]:
+        """The decoders of the camera sensors (None: the built-in decoders)"""
+        return self._decoders
+
     @functools.lru_cache(maxsize=None)
-    def get_any_camera_sensor(self, camera_id: str) -> AnyCameraSensorProtocol:
+    def get_camera_sensor(self, camera_id: str) -> CameraSensorProtocol:
         """Return an image or video camera sensor by ID (cached), decoding with the loader's decoders."""
-        return self._loader.get_any_camera_sensor(camera_id, decoders=self._decoders)
+        return self._loader.get_camera_sensor(camera_id, decoders=self._decoders)
 
     @functools.lru_cache(maxsize=None)
     def get_lidar_sensor(self, lidar_id: str) -> LidarSensorProtocol:
@@ -235,8 +240,8 @@ class DataLoader:
 
     def _get_sensor(self, sensor_id: str) -> SensorProtocol:
         """Return a sensor by ID, looking up cameras first, then lidars, then radars."""
-        if sensor_id in self.any_camera_ids:
-            return self.get_any_camera_sensor(sensor_id)
+        if sensor_id in self.camera_ids:
+            return self.get_camera_sensor(sensor_id)
         if sensor_id in self.lidar_ids:
             return self.get_lidar_sensor(sensor_id)
         return self.get_radar_sensor(sensor_id)

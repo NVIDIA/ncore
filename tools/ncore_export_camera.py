@@ -18,7 +18,7 @@ import logging
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Optional, Tuple, Union, cast
+from typing import Literal, Optional, Tuple, Union
 
 import click
 import cv2
@@ -26,11 +26,9 @@ import numpy as np
 import tqdm
 
 from ncore.data import (
-    AnyCameraSensorProtocol,
-    CameraKind,
+    BaseCameraSensorProtocol,
     CameraModelParameters,
     IdealPinholeCameraModelParameters,
-    ImageCameraSensorProtocol,
     SequenceLoaderProtocol,
 )
 from ncore.data.v4 import SequenceComponentGroupsReader, SequenceLoaderV4
@@ -257,7 +255,9 @@ class _FrameImage:
     """The image of a frame to export: the stored image of image cameras (when not rectified: written as is), else the
     decoded (and rectified) image, decoded once"""
 
-    def __init__(self, sensor: AnyCameraSensorProtocol, rectificator: Optional[Rectificator], frame_index: int) -> None:
+    def __init__(
+        self, sensor: BaseCameraSensorProtocol, rectificator: Optional[Rectificator], frame_index: int
+    ) -> None:
         self._sensor, self._rectificator, self._frame_index = sensor, rectificator, frame_index
         self._rgb: Optional[np.ndarray] = None
 
@@ -273,8 +273,8 @@ class _FrameImage:
     def write(self, path: Path, params: CLIBaseParams) -> None:
         """Writes the image (``path`` without suffix): stored images of image cameras as they are (unless rectified),
         others re-encoded as ``--image-format``"""
-        if self._sensor.kind is CameraKind.IMAGE and self._rectificator is None:
-            stored = cast(ImageCameraSensorProtocol, self._sensor).get_encoded_image(self._frame_index)
+        if (storage := self._sensor.image_storage) is not None and self._rectificator is None:
+            stored = storage.get_encoded_image(self._frame_index)
             path.with_suffix(f".{stored.encoding.codec.value}").write_bytes(stored.data)
             return
         bgr = self.rgb()[..., ::-1]  # cv2 takes BGR
@@ -289,7 +289,7 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
     logging.basicConfig(level=logging.INFO)
     logger = logging.getLogger(__name__)
 
-    any_sensor = loader.get_any_camera_sensor(params.camera_id)
+    sensor = loader.get_camera_sensor(params.camera_id)
 
     # Create output path
     output_path = Path(params.output_dir)
@@ -299,7 +299,7 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
     rectificator: Optional[Rectificator] = None
     rectified_resolution: Optional[Tuple[int, int]] = None
     if params.rectify:
-        rectificator, target_parameters = _build_rectificator(params, any_sensor.model_parameters)
+        rectificator, target_parameters = _build_rectificator(params, sensor.model_parameters)
         rectified_resolution = (int(target_parameters.resolution[0]), int(target_parameters.resolution[1]))
 
         # Persist the rectified (ideal pinhole) intrinsics alongside the images
@@ -313,7 +313,7 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
             f"Rectified intrinsics written to '{intrinsics_path}'"
         )
 
-    indices = any_sensor.get_frame_index_range(params.start_frame, params.stop_frame, params.step_frame)
+    indices = sensor.get_frame_index_range(params.start_frame, params.stop_frame, params.step_frame)
     logger.info(
         f"Starting frame export for '{params.camera_id}' into '{output_path}'. {len(indices)} frames will be exported"
     )
@@ -324,7 +324,7 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
         if rectified_resolution is not None:
             w, h = rectified_resolution
         else:
-            w, h = any_sensor.model_parameters.resolution[:]
+            w, h = sensor.model_parameters.resolution[:]
         video_writer = cv2.VideoWriter(
             str(video_path := (output_path / params.camera_id).with_suffix(".mp4")),
             cv2.VideoWriter_fourcc(*"mp4v"),  # type: ignore
@@ -333,12 +333,12 @@ def run(params: CLIBaseParams, loader: SequenceLoaderProtocol) -> None:
         )
 
     for frame_index in tqdm.tqdm(indices):
-        frame = _FrameImage(any_sensor, rectificator, frame_index)
+        frame = _FrameImage(sensor, rectificator, frame_index)
         if params.encode_images:
             name = (
                 padded_index_string(frame_index)
                 if not params.timestamp_image_names
-                else str(any_sensor.get_frame_timestamp_us(frame_index))
+                else str(sensor.get_frame_timestamp_us(frame_index))
             )
             frame.write(output_path / name, params)
         if video_writer:

@@ -26,7 +26,7 @@ import pytest
 
 from upath import UPath
 
-from ncore.data import AsyncAnyCameraSensorProtocol
+from ncore.data import AsyncCameraSensorProtocol, CameraKind
 from ncore.data.camera_codecs import CameraDecoders
 from ncore.data.v4 import SequenceComponentGroupsReader, SequenceLoaderV4
 from ncore.impl.data.camera_codecs.testing import FakeVideoDecoder, write_image_and_video_camera_sequence
@@ -41,10 +41,10 @@ class _LoaderDecodingWith(SequenceLoaderV4):
         super().__init__(reader, masks_component_group_name=None, cuboids_component_group_name=None)
         self._sensor_decoders = decoders
 
-    def get_any_camera_sensor(
+    def get_camera_sensor(
         self, sensor_id: str, *, decoders: Optional[CameraDecoders] = None
-    ) -> AsyncAnyCameraSensorProtocol:
-        sensor = super().get_any_camera_sensor(sensor_id, decoders=decoders)
+    ) -> AsyncCameraSensorProtocol:
+        sensor = super().get_camera_sensor(sensor_id, decoders=decoders)
         sensor.set_decoders(decoders or self._sensor_decoders)
         return sensor
 
@@ -89,7 +89,9 @@ def test_export_images(camera_id: str, options: dict, suffix: str, stored: bool,
     """Stored images are written as they are, decoded / rectified images re-encoded as --image-format"""
     groups = write_image_and_video_camera_sequence(str(tmp_path / "seq"), image_frames=IMAGES)
     loader = _LoaderDecodingWith(groups, {"video": FakeVideoDecoder()})
-    stored_images = [loader.get_image_camera_sensor("image_camera").get_encoded_image(frame).data for frame in range(3)]
+    image_camera = loader.get_camera_sensor("image_camera")
+    assert image_camera.kind is CameraKind.IMAGE
+    stored_images = [image_camera.image_storage.get_encoded_image(frame).data for frame in range(3)]
     ncore_export_camera.run(_params(tmp_path / "out", camera_id, **options), loader)
     images = sorted(path for path in (tmp_path / "out").iterdir() if path.suffix != ".json")
     assert [path.name for path in images] == [f"00000{frame}{suffix}" for frame in (1, 2)]

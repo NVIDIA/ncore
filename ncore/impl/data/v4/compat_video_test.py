@@ -19,7 +19,8 @@ import asyncio
 import io
 
 from pathlib import Path
-from typing import List, Type, cast
+from typing import List, Optional, Type, cast
+from unittest import mock
 
 import numpy as np
 import PIL.Image as PILImage
@@ -31,6 +32,7 @@ from upath import UPath
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.data import compat
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
+from ncore.impl.data.camera_codecs.decoders import CameraDecoders
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
 from ncore.impl.data.camera_codecs.pil import PILImageDecoder
 from ncore.impl.data.camera_codecs.testing import (
@@ -77,43 +79,81 @@ def _values(images: list) -> List[int]:
     return [int(image.to_numpy()[0, 0, 0]) for image in images]
 
 
+def _video_camera(
+    loader: SequenceLoaderV4, camera_id: str = "video_camera", *, decoders: Optional[CameraDecoders] = None
+) -> compat.AsyncVideoCameraSensorProtocol:
+    """The sensor of a video camera (narrowed by its kind)"""
+    camera = loader.get_camera_sensor(camera_id, decoders=decoders)
+    assert camera.kind is compat.CameraKind.VIDEO
+    return camera
+
+
 def test_camera_kinds(loader: SequenceLoaderV4) -> None:
-    assert [loader.get_any_camera_sensor(camera_id).kind for camera_id in loader.any_camera_ids] == [
+    """All cameras by one id list and one getter: image cameras, then video cameras"""
+    assert loader.camera_ids == ["image_camera", "video_camera"]
+    assert [loader.get_camera_sensor(camera_id).kind for camera_id in loader.camera_ids] == [
+        compat.CameraKind.IMAGE,
+        compat.CameraKind.VIDEO,
+    ]
+    assert [loader.get_camera_kind(camera_id) for camera_id in loader.camera_ids] == [
         compat.CameraKind.IMAGE,
         compat.CameraKind.VIDEO,
     ]
     assert SequenceLoaderV4.CameraKind is compat.CameraKind and compat.CameraKind("video") is compat.CameraKind.VIDEO
-    assert (loader.image_camera_ids, loader.video_camera_ids) == (["image_camera"], ["video_camera"])
-    assert loader.any_camera_ids == ["image_camera", "video_camera"]
-    video = loader.get_any_camera_sensor("video_camera")
+    video = loader.get_camera_sensor("video_camera")
     assert isinstance(video, compat.AsyncVideoCameraSensorProtocol)
-    assert isinstance(loader.get_any_camera_sensor("image_camera"), compat.AsyncImageCameraSensorProtocol)
-    assert not isinstance(video, compat.ImageCameraSensorProtocol)
-    with pytest.raises(KeyError, match="get_video_camera_sensor"):
-        loader.get_image_camera_sensor("video_camera")
-    with pytest.raises(KeyError, match="get_image_camera_sensor"):
-        loader.get_video_camera_sensor("image_camera")
-    with pytest.raises(KeyError):
-        loader.get_any_camera_sensor("unknown")
+    assert isinstance(loader.get_camera_sensor("image_camera"), compat.AsyncImageCameraSensorProtocol)
+    for get in (loader.get_camera_sensor, loader.get_camera_kind):
+        with pytest.raises(KeyError, match="'unknown' not available"):
+            get("unknown")
+
+
+def test_camera_kind_lookup_opens_no_sensor(loader: SequenceLoaderV4) -> None:
+    """get_camera_kind() reads no intrinsics (it doesn't open the sensor)"""
+    with mock.patch.object(
+        loader._intrinsics_reader, "get_camera_model_parameters", side_effect=AssertionError("opened")
+    ):
+        assert loader.get_camera_kind("video_camera") is compat.CameraKind.VIDEO
+        assert loader.get_camera_kind("image_camera") is compat.CameraKind.IMAGE
+
+
+def test_camera_storages(loader: SequenceLoaderV4) -> None:
+    """Each camera has the storage of its kind (the same object on each access) and no storage of the other kind"""
+    image = loader.get_camera_sensor("image_camera")
+    video = loader.get_camera_sensor("video_camera")
+    assert image.video_storage is None and video.image_storage is None
+    assert isinstance(image.image_storage, compat.AsyncImageCameraStorageProtocol)
+    assert isinstance(video.video_storage, compat.AsyncVideoCameraStorageProtocol)
+    assert image.image_storage is image.image_storage and video.video_storage is video.video_storage
+    assert isinstance(image.image_storage, SequenceLoaderV4.ImageCameraStorage)
+    assert isinstance(video.video_storage, SequenceLoaderV4.VideoCameraStorage)
+    assert image.image_storage.image_camera_reader is loader._image_cameras_readers["image_camera"]
+    assert video.video_storage.video_camera_reader is loader._video_cameras_readers["video_camera"]
+    # Storage reads by frame index, as the sensor's
+    encoded = image.image_storage.get_encoded_image(0)
+    assert encoded.encoding == image.image_storage.encoding
+    assert asyncio.run(image.image_storage.get_encoded_image_async(0)) == encoded
+    assert len(video.video_storage.video_data_digest) == 64
+    assert video.video_storage.video_data_digest == loader._video_cameras_readers["video_camera"].video_data_digest
 
 
 def test_video_camera_reads(loader: SequenceLoaderV4) -> None:
     sensor_decoder, read_decoder = FakeDecoder(1), FakeDecoder(2)
-    camera = loader.get_video_camera_sensor("video_camera", decoders={"video": sensor_decoder})
-    assert (camera.video_encoding, camera.frames_count) == (ENCODING, 6)
+    camera = _video_camera(loader, decoders={"video": sensor_decoder})
+    assert (camera.video_storage.encoding, camera.frames_count) == (ENCODING, 6)
     assert camera.get_frame_generic_data_names(0) == []
     # Per-read decoders take precedence over per-sensor ones; "image" decoders don't apply
     assert _values(camera.get_images([4, 1])) == [41, 11]
     assert _values(camera.get_images([4], decoders={"video": read_decoder})) == [42]
     assert _values([camera.get_image(5, decoders={"image": PILImageDecoder()})]) == [51]
-    assert [c.wanted_frame_indices for c in camera.get_encoded_video_clips([5, 0])] == [(0,), (5,)]
+    assert [c.wanted_frame_indices for c in camera.video_storage.get_encoded_video_clips([5, 0])] == [(0,), (5,)]
     assert _values(asyncio.run(camera.get_images_async([2]))) == [21]
-    clips = asyncio.run(camera.get_encoded_video_clips_async([3]))
+    clips = asyncio.run(camera.video_storage.get_encoded_video_clips_async([3]))
     assert [rank for _, rank, _ in clips[0].packets] == [3, 5, 4]
     # Decoded images are read-only
     assert not camera.get_image(0).to_numpy().flags.writeable
     # Image cameras decode with the "image" decoder only
-    image_camera = loader.get_any_camera_sensor("image_camera", decoders={"video": sensor_decoder})
+    image_camera = loader.get_camera_sensor("image_camera", decoders={"video": sensor_decoder})
     assert _values(image_camera.get_images([0])) == [77]
 
 
@@ -124,20 +164,17 @@ class TorchDecoder(FakeDecoder):
         return [cast(DLPackArray, torch.from_numpy(np.asarray(image))) for image in super().decode_clip(clip)]
 
 
-def test_undecodable_reason(loader: SequenceLoaderV4) -> None:
-    """Video cameras state why their images can't be decoded (with the read's, then the sensor's, then the built-in
-    decoder), as their reads raise it"""
+def test_undecodable_reads(loader: SequenceLoaderV4) -> None:
+    """Reads of video cameras with a decoder not supporting the video (the read's, then the sensor's) raise LookupError
+    naming why"""
     unsupporting = FakeVideoDecoder(codecs=[VideoEncoding.Codec.AV1])
-    camera = loader.get_video_camera_sensor("video_camera", decoders={"video": FakeDecoder()})
-    assert camera.undecodable_reason() is None
-    reason = camera.undecodable_reason(decoders={"video": unsupporting})
-    assert reason is not None and reason.endswith("doesn't support h264 8x4 yuv420 8-bit video")
-    with pytest.raises(LookupError) as raised:
+    camera = _video_camera(loader, decoders={"video": FakeDecoder()})
+    with pytest.raises(LookupError, match="doesn't support h264 8x4 yuv420 8-bit video$"):
         camera.get_image(0, decoders={"video": unsupporting})
-    assert str(raised.value) == reason
     camera.set_decoders({"video": unsupporting})
-    assert camera.undecodable_reason() == reason
-    assert camera.undecodable_reason(decoders={"video": FakeDecoder()}) is None
+    with pytest.raises(LookupError, match="doesn't support h264"):
+        camera.get_image(0)
+    assert camera.get_image(0, decoders={"video": FakeDecoder()}).shape == (4, 8, 3)
 
 
 @pytest.mark.parametrize(
@@ -151,7 +188,7 @@ def test_writes_through_dlpack_dont_change_cached_images(
     loader: SequenceLoaderV4, decoder_type: Type[FakeDecoder]
 ) -> None:
     """Reads share cached images: writes through DLPack (e.g., torch ignores numpy's read-only flag) go to a copy"""
-    camera = loader.get_video_camera_sensor("video_camera", decoders={"video": decoder_type(1)})
+    camera = _video_camera(loader, decoders={"video": decoder_type(1)})
     image = camera.get_image(4)
     tensor = torch.from_dlpack(image)
     tensor += 7
@@ -187,7 +224,7 @@ def test_video_cache_parameters(
         video_cache_parameters=parameters,
     )
     decoder = FakeDecoder()
-    camera = configured.get_video_camera_sensor("video_camera", decoders={"video": decoder})
+    camera = _video_camera(configured, decoders={"video": decoder})
     assert _values([camera.get_image(i) for i in (0, 1, 2)]) == [0, 10, 20]
     assert [clip.wanted_frame_indices for clip in decoder.clips] == decoded
 
@@ -228,16 +265,14 @@ CameraKind = SequenceLoaderV4.CameraKind
 
 
 @pytest.mark.parametrize(
-    "camera_kinds, image_cameras, video_cameras",
+    "camera_kinds, kind",
     [
-        ([CameraKind.IMAGE], ["camera"], []),
-        ([CameraKind.VIDEO], [], ["camera"]),
-        (["image"], ["camera"], []),
+        ([CameraKind.IMAGE], CameraKind.IMAGE),
+        ([CameraKind.VIDEO], CameraKind.VIDEO),
+        (["image"], CameraKind.IMAGE),
     ],
 )
-def test_camera_kind_selection(
-    camera_kinds: list, image_cameras: List[str], video_cameras: List[str], tmp_path: Path
-) -> None:
+def test_camera_kind_selection(camera_kinds: list, kind: CameraKind, tmp_path: Path) -> None:
     """Only the selected camera kinds are opened: a camera stored both ways opens as the selected kind"""
     loader = SequenceLoaderV4(
         _store_camera_both_ways(tmp_path),
@@ -245,11 +280,9 @@ def test_camera_kind_selection(
         cuboids_component_group_name=None,
         camera_kinds=camera_kinds,
     )
-    assert (loader.image_camera_ids, loader.video_camera_ids, loader.any_camera_ids) == (
-        image_cameras,
-        video_cameras,
-        ["camera"],
-    )
+    assert loader.camera_ids == ["camera"]
+    assert loader.get_camera_kind("camera") is kind
+    assert loader.get_camera_sensor("camera").kind is loader.get_camera_kind("camera")
 
 
 @pytest.mark.parametrize(

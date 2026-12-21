@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+load("@ncore_pip_deps//:requirements.bzl", "requirement")
 load("@rules_python//python:defs.bzl", "py_library")
 load("//bazel/pytest:defs.bzl", "pytest_test")
 
@@ -37,5 +38,17 @@ pytest_test(
     srcs = ["test.py"],
     deps = [
         ":pylib",
+        "//ncore/impl/data:pylib_testing_cameras",
+    ],
+)
+
+pytest_test(
+    name = "narrowing_test",
+    srcs = ["narrowing_test.py"],
+    deps = [
+        ":pylib",
+        "//ncore/data/camera_codecs:pylib",
+        "//ncore/impl/data:pylib_testing_cameras",
+        requirement("typing_extensions"),
     ],
 )

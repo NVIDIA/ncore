@@ -18,6 +18,7 @@ import inspect
 import ncore.data as public
 
 from ncore.impl.data import compat, deprecation, json_types, types, util
+from ncore.impl.data.testing_cameras import mock_camera_sensor
 
 
 def test_import_package():
@@ -77,10 +78,13 @@ def test_public_names():
         "JsonDocumentLike": json_types.JsonDocumentLike,
         "SequenceLoaderProtocol": compat.SequenceLoaderProtocol,
         "SensorProtocol": compat.SensorProtocol,
-        "AnyCameraSensorProtocol": compat.AnyCameraSensorProtocol,
         "CameraKind": compat.CameraKind,
+        "BaseCameraSensorProtocol": compat.BaseCameraSensorProtocol,
         "ImageCameraSensorProtocol": compat.ImageCameraSensorProtocol,
         "VideoCameraSensorProtocol": compat.VideoCameraSensorProtocol,
+        "CameraSensorProtocol": compat.CameraSensorProtocol,
+        "ImageCameraStorageProtocol": compat.ImageCameraStorageProtocol,
+        "VideoCameraStorageProtocol": compat.VideoCameraStorageProtocol,
         "LidarSensorProtocol": compat.LidarSensorProtocol,
         "RadarSensorProtocol": compat.RadarSensorProtocol,
         "RayBundleSensorProtocol": compat.RayBundleSensorProtocol,
@@ -89,9 +93,12 @@ def test_public_names():
         "CameraLabelsProtocol": compat.CameraLabelsProtocol,
         "AsyncSequenceLoaderProtocol": compat.AsyncSequenceLoaderProtocol,
         "AsyncSensorProtocol": compat.AsyncSensorProtocol,
-        "AsyncAnyCameraSensorProtocol": compat.AsyncAnyCameraSensorProtocol,
+        "AsyncBaseCameraSensorProtocol": compat.AsyncBaseCameraSensorProtocol,
         "AsyncImageCameraSensorProtocol": compat.AsyncImageCameraSensorProtocol,
         "AsyncVideoCameraSensorProtocol": compat.AsyncVideoCameraSensorProtocol,
+        "AsyncCameraSensorProtocol": compat.AsyncCameraSensorProtocol,
+        "AsyncImageCameraStorageProtocol": compat.AsyncImageCameraStorageProtocol,
+        "AsyncVideoCameraStorageProtocol": compat.AsyncVideoCameraStorageProtocol,
         "AsyncRayBundleSensorProtocol": compat.AsyncRayBundleSensorProtocol,
         "AsyncLidarSensorProtocol": compat.AsyncLidarSensorProtocol,
         "AsyncRadarSensorProtocol": compat.AsyncRadarSensorProtocol,
@@ -113,3 +120,85 @@ def test_point_clouds_source_adapter_keyword_only_parameters():
     ):
         parameters = inspect.signature(adapter.__init__).parameters.values()
         assert [p.name for p in parameters if p.kind is p.KEYWORD_ONLY] == ["return_index", "promote_generic_data"]
+
+
+def test_removed_camera_names():
+    """The camera API names of NCore 20.x replaced in 21.0 are gone (no aliases)"""
+    for name in (
+        "AnyCameraSensorProtocol",
+        "AsyncAnyCameraSensorProtocol",
+        "CameraSensor",
+        "AsyncCameraSensor",
+        "ImageStorageProtocol",
+        "VideoStorageProtocol",
+        "EncodedImageData",
+        "EncodedImageHandle",
+    ):
+        assert not hasattr(public, name), name
+        assert not hasattr(compat, name), name
+
+
+def test_camera_sensor_protocol_is_the_union_of_the_kinds():
+    """CameraSensorProtocol is the union of the kinds' protocols (a type alias: isinstance uses the base protocol)"""
+    import typing
+
+    assert typing.get_args(public.CameraSensorProtocol) == (
+        public.ImageCameraSensorProtocol,
+        public.VideoCameraSensorProtocol,
+    )
+    assert typing.get_args(public.AsyncCameraSensorProtocol) == (
+        public.AsyncImageCameraSensorProtocol,
+        public.AsyncVideoCameraSensorProtocol,
+    )
+    for kind_protocol in (public.ImageCameraSensorProtocol, public.VideoCameraSensorProtocol):
+        assert public.BaseCameraSensorProtocol in kind_protocol.__mro__
+
+
+def test_mock_camera_sensor():
+    """The camera mocks have their kind set, a spec'd storage of their kind and no storage of the other kind"""
+    image_camera = mock_camera_sensor(public.CameraKind.IMAGE)
+    assert image_camera.kind is public.CameraKind.IMAGE
+    assert image_camera.video_storage is None
+    assert isinstance(image_camera.image_storage, public.AsyncImageCameraStorageProtocol)
+    image_camera.image_storage.get_encoded_image.return_value = "encoded"
+    assert image_camera.image_storage.get_encoded_image(0) == "encoded"
+    assert image_camera.sensor_id == "camera"
+
+    video_camera = mock_camera_sensor(public.CameraKind.VIDEO, sensor_id="video")
+    assert video_camera.kind is public.CameraKind.VIDEO
+    assert video_camera.image_storage is None
+    assert isinstance(video_camera.video_storage, public.AsyncVideoCameraStorageProtocol)
+    assert video_camera.sensor_id == "video"
+
+    # spec'd: members of the other kind's storage don't exist
+    for storage, missing in (
+        (image_camera.image_storage, "get_encoded_video_clips"),
+        (video_camera.video_storage, "get_encoded_image"),
+    ):
+        try:
+            getattr(storage, missing)
+        except AttributeError:
+            pass
+        else:
+            raise AssertionError(f"{missing} exists")
+
+
+def test_mock_camera_sensor_takes_the_branch_of_its_kind():
+    """Code branching on the kind / storages takes the branch of the mock's kind"""
+
+    def branch(camera: public.CameraSensorProtocol) -> str:
+        if camera.kind is public.CameraKind.IMAGE:
+            return "image"
+        return "video"
+
+    def storage_branch(camera: public.BaseCameraSensorProtocol) -> str:
+        if camera.image_storage is not None:
+            return "image"
+        if camera.video_storage is not None:
+            return "video"
+        return "none"
+
+    for kind in public.CameraKind:
+        camera = mock_camera_sensor(kind)
+        assert branch(camera) == kind.value
+        assert storage_branch(camera) == kind.value

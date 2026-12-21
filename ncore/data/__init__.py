@@ -16,10 +16,11 @@
 """Package exposing methods related to NCore's basic data types and abstract APIs"""
 
 from ncore.impl.data.compat import (
-    AnyCameraSensorProtocol,
-    AsyncAnyCameraSensorProtocol,
+    AsyncBaseCameraSensorProtocol,
     AsyncCameraLabelsProtocol,
+    AsyncCameraSensorProtocol,
     AsyncImageCameraSensorProtocol,
+    AsyncImageCameraStorageProtocol,
     AsyncLidarSensorProtocol,
     AsyncPointCloudsSourceProtocol,
     AsyncRadarSensorProtocol,
@@ -28,9 +29,13 @@ from ncore.impl.data.compat import (
     AsyncSensorProtocol,
     AsyncSequenceLoaderProtocol,
     AsyncVideoCameraSensorProtocol,
+    AsyncVideoCameraStorageProtocol,
+    BaseCameraSensorProtocol,
     CameraKind,
     CameraLabelsProtocol,
+    CameraSensorProtocol,
     ImageCameraSensorProtocol,
+    ImageCameraStorageProtocol,
     LidarSensorProtocol,
     PointCloudsSourceProtocol,
     RadarSensorProtocol,
@@ -39,6 +44,7 @@ from ncore.impl.data.compat import (
     SensorProtocol,
     SequenceLoaderProtocol,
     VideoCameraSensorProtocol,
+    VideoCameraStorageProtocol,
 )
 from ncore.impl.data.deprecation import NCoreDeprecationWarning
 from ncore.impl.data.json_types import Json, JsonDocument, JsonDocumentLike, JsonLike
@@ -125,10 +131,13 @@ __all__ = [
     # compat protocols
     "SequenceLoaderProtocol",
     "SensorProtocol",
-    "AnyCameraSensorProtocol",
     "CameraKind",
+    "BaseCameraSensorProtocol",
     "ImageCameraSensorProtocol",
     "VideoCameraSensorProtocol",
+    "CameraSensorProtocol",
+    "ImageCameraStorageProtocol",
+    "VideoCameraStorageProtocol",
     "LidarSensorProtocol",
     "RadarSensorProtocol",
     "RayBundleSensorProtocol",
@@ -138,9 +147,12 @@ __all__ = [
     # asynchronous compat protocols
     "AsyncSequenceLoaderProtocol",
     "AsyncSensorProtocol",
-    "AsyncAnyCameraSensorProtocol",
+    "AsyncBaseCameraSensorProtocol",
     "AsyncImageCameraSensorProtocol",
     "AsyncVideoCameraSensorProtocol",
+    "AsyncCameraSensorProtocol",
+    "AsyncImageCameraStorageProtocol",
+    "AsyncVideoCameraStorageProtocol",
     "AsyncRayBundleSensorProtocol",
     "AsyncLidarSensorProtocol",
     "AsyncRadarSensorProtocol",
