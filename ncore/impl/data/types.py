@@ -16,7 +16,6 @@
 from __future__ import annotations
 
 import dataclasses
-import io
 import math
 import sys
 
@@ -47,18 +46,15 @@ import numpy as np
 
 from dataclasses_json.core import Json
 from numpy.polynomial import polynomial as np_polynomial
-from typing_extensions import deprecated
 
 
 if TYPE_CHECKING:
     import numpy.typing as npt
-    import PIL.Image as PILImage
 
     from typing_extensions import CapsuleType
 
 from ncore.impl.common.transformations import PoseGraphInterpolator, transform_bbox, transform_point_cloud
 from ncore.impl.data import util
-from ncore.impl.data.deprecation import NCoreDeprecationWarning
 
 
 if sys.version_info >= (3, 11):
@@ -1955,55 +1951,6 @@ class DLPackArray(Protocol):
     def __dlpack_device__(self) -> Tuple[int, int]:
         """Returns the DLPack device type (e.g., 1 for the CPU, 2 for CUDA) and the device index of the array"""
         ...
-
-
-@deprecated(
-    "EncodedImageData is deprecated, use ncore.data.camera_codecs.EncodedImage instead",
-    category=NCoreDeprecationWarning,
-)
-class EncodedImageData:
-    """Represents encoded image data of a specific format in memory (deprecated: use
-    :class:`ncore.data.camera_codecs.EncodedImage`)"""
-
-    def __init__(self, encoded_image_data: bytes, encoded_image_format: str) -> None:
-        self._encoded_image_data = encoded_image_data
-        self._encoded_image_format = encoded_image_format
-        self._decoded_image: Optional[PILImage.Image] = None
-
-    @classmethod
-    def _create(cls, encoded_image_data: bytes, encoded_image_format: str) -> Self:
-        """Constructs without a deprecation warning (for NCore's deprecated reads, which warn themselves)"""
-        instance = object.__new__(cls)
-        instance.__init__(encoded_image_data, encoded_image_format)
-        return instance
-
-    def __reduce__(self) -> Tuple[Callable[[bytes, str], Self], Tuple[bytes, str]]:
-        # Unpickling via the deprecated constructor would warn again
-        return (type(self)._create, (self._encoded_image_data, self._encoded_image_format))
-
-    def get_encoded_image_data(self) -> bytes:
-        """Returns encoded image data"""
-        return self._encoded_image_data
-
-    def get_encoded_image_format(self) -> str:
-        """Returns encoded image format"""
-        return self._encoded_image_format
-
-    def get_decoded_image(self) -> PILImage.Image:
-        """Returns decoded image from image data.
-
-        The result is memoized per instance. (Using ``functools.lru_cache`` on a
-        method is avoided here: it keys the cache on ``self`` and keeps a global,
-        process-wide strong reference to the instance, which both leaks memory and
-        survives ``fork()`` into DataLoader workers in whatever state it held.)
-        """
-        if self._decoded_image is None:
-            import PIL.Image as PILImage  # Pillow is imported on use
-
-            self._decoded_image = PILImage.open(
-                io.BytesIO(self.get_encoded_image_data()), formats=[self.get_encoded_image_format()]
-            )
-        return self._decoded_image
 
 
 class LabelTypeDict(TypedDict):

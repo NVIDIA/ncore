@@ -39,7 +39,6 @@ from ncore.impl.common.util import unpack_optional
 from ncore.impl.data import nodes, stores
 from ncore.impl.data.camera_codecs.decoders import CameraDecoders
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
-from ncore.impl.data.deprecation import NCoreDeprecationWarning
 from ncore.impl.data.itar import IndexedTarArchive
 from ncore.impl.data.json_types import JsonDocument
 from ncore.impl.data.nodes import BloscCompression
@@ -4274,19 +4273,14 @@ class TestCameraImages(unittest.TestCase):
         return readers.open_component_readers(ImageCameraSensorComponent.Reader)["camera"]
 
     def test_store_image(self) -> None:
-        """Frames store the normalized codec, which is constant per camera; the deprecated store_frame stores the
-        same (validating the codec too)"""
+        """Frames store the normalized codec, which is constant per camera"""
         self._store("PNG", 0)
         timestamps = np.array([1_000, 1_001], dtype=np.uint64)
-        with self.assertWarnsRegex(NCoreDeprecationWarning, r"use store_image\(EncodedImage\("):
-            self.camera_writer.store_frame(self._png(), "png", timestamps, {}, {})  # ty: ignore[deprecated]
+        self.camera_writer.store_image(EncodedImage(self._png(), "png"), timestamps, {}, {})
         with self.assertRaisesRegex(ValueError, "image format"):
             self._store("jpg", 2)
         with self.assertRaisesRegex(ValueError, "Unsupported image codec 'ppm'"):
             self._store("ppm", 2)
-        with self.assertWarns(NCoreDeprecationWarning):  # nested: python 3.8 doesn't parse parenthesized managers
-            with self.assertRaisesRegex(ValueError, "Unsupported image codec 'ppm'"):
-                self.camera_writer.store_frame(self._png(), "ppm", timestamps, {}, {})  # ty: ignore[deprecated]
         with self.assertRaisesRegex(TypeError, "takes an EncodedImage, got bytes"):
             self.camera_writer.store_image(cast(EncodedImage, self._png()), timestamps, {}, {})
 
@@ -4331,41 +4325,15 @@ class TestCameraImages(unittest.TestCase):
         self.assertEqual([image.shape for image in images], [(4, 6, 3)] * 2)
         np.testing.assert_array_equal(images[1].to_numpy(), rgb)
 
-    def test_deprecated_reads_of_other_formats(self) -> None:
-        """The deprecated reads decode formats outside ImageEncoding.Codec (as ncore 20.1), the new reads raise"""
+    def test_reads_of_other_formats(self) -> None:
+        """Reads of formats outside ImageEncoding.Codec raise"""
         PILImage.fromarray(np.zeros((4, 6), dtype=np.uint8)).save(buffer := io.BytesIO(), format="gif")
         frame = self.camera_writer._store_base_frame(np.array([0, 1], dtype=np.uint64), {}, {})
         frame.create_bytes_array("image", buffer.getvalue(), attributes={"format": "gif"})
         self.camera_writer._image_format = "gif"
         reader = self._reader()
-        with self.assertWarns(NCoreDeprecationWarning):
-            self.assertEqual(reader.get_frame_image(1).size, (6, 4))  # ty: ignore[deprecated]
         with self.assertRaisesRegex(ValueError, "Unsupported image codec 'gif'"):
             reader.get_image(1)
-
-    def test_deprecated_reads(self) -> None:
-        """The deprecated reads warn and return as ncore 20.1"""
-        self._store("png", 0)
-        reader = self._reader()
-        encoded = reader.get_encoded_image(1)
-        with self.assertWarnsRegex(NCoreDeprecationWarning, "use image_encoding"):
-            self.assertEqual(reader.image_format, "png")  # ty: ignore[deprecated]
-        with self.assertWarnsRegex(NCoreDeprecationWarning, "use get_encoded_image"):
-            handle = reader.get_frame_handle(1)  # ty: ignore[deprecated]
-        with self.assertWarns(NCoreDeprecationWarning):
-            self.assertEqual(handle.get_data().get_encoded_image_data(), encoded.data)  # ty: ignore[deprecated]
-        with self.assertWarns(NCoreDeprecationWarning):
-            data = asyncio.run(handle.get_data_async())  # ty: ignore[deprecated]
-            self.assertEqual(data.get_encoded_image_data(), encoded.data)
-        with self.assertWarns(NCoreDeprecationWarning):
-            self.assertEqual(reader.get_frame_data(1).get_encoded_image_format(), "png")  # ty: ignore[deprecated]
-        with self.assertWarns(NCoreDeprecationWarning):
-            data = asyncio.run(reader.get_frame_data_async(1))  # ty: ignore[deprecated]
-            self.assertEqual(data.get_encoded_image_data(), encoded.data)
-        with self.assertWarnsRegex(NCoreDeprecationWarning, "get_image"):
-            self.assertEqual(reader.get_frame_image(1).size, (6, 4))  # ty: ignore[deprecated]
-        with self.assertWarns(NCoreDeprecationWarning):
-            ImageCameraSensorComponent.Reader.EncodedImageDataHandle(reader._image_array(1))  # ty: ignore[deprecated]
 
 
 class _FixedDecoder:
@@ -4466,20 +4434,6 @@ class TestMasksAndImageLabels(unittest.TestCase):
             "camera", "palette", decoders={"image": _FixedDecoder(ImageEncoding.Codec.PNG)}
         )
         self.assertEqual(decoded.to_numpy()[0, 0, 0], 7)
-
-    def test_deprecated_mask_images(self) -> None:
-        """As stored (palette images keep their palette)"""
-        with self.assertWarnsRegex(NCoreDeprecationWarning, "get_camera_mask"):
-            image = self.masks_reader.get_camera_mask_image("camera", "palette")  # ty: ignore[deprecated]
-        self.assertEqual((image.mode, unpack_optional(image.getpalette())[:6]), ("P", [0, 0, 0, 255, 0, 0]))
-        with self.assertWarns(NCoreDeprecationWarning):
-            image = asyncio.run(
-                self.masks_reader.get_camera_mask_image_async("camera", "bilevel")  # ty: ignore[deprecated]
-            )
-        self.assertEqual(image.mode, "1")
-        with self.assertWarns(NCoreDeprecationWarning):
-            masks = self.masks_reader.get_camera_mask_images("camera")  # ty: ignore[deprecated]
-            self.assertEqual(list(dict(masks)), list(self.images))
 
     def test_labels(self) -> None:
         for timestamp_us, image in zip((1, 2), self.images.values()):

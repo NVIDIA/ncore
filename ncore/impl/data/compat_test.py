@@ -24,7 +24,6 @@ import io
 import re
 import textwrap
 import unittest
-import warnings
 
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple, Type
 
@@ -35,7 +34,6 @@ from ncore.impl.data import compat
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
 from ncore.impl.data.camera_codecs.decoders import CameraDecoders
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
-from ncore.impl.data.deprecation import NCoreDeprecationWarning
 
 
 _PNG_BUFFER = io.BytesIO()
@@ -50,10 +48,6 @@ ASYNC_PROTOCOLS: Dict[Type[Any], Type[Any]] = {
     compat.AsyncAnyCameraSensorProtocol: compat.AnyCameraSensorProtocol,
     compat.AsyncImageCameraSensorProtocol: compat.ImageCameraSensorProtocol,
     compat.AsyncVideoCameraSensorProtocol: compat.VideoCameraSensorProtocol,
-    # The deprecated handle protocols share a base: subclasses of deprecated classes warn when defined
-    compat.AsyncImageCameraSensorProtocol.EncodedImageDataHandleProtocol: (  # ty: ignore[deprecated]
-        compat._EncodedImageDataHandleProtocol
-    ),
     compat.AsyncRayBundleSensorProtocol: compat.RayBundleSensorProtocol,
     compat.AsyncLidarSensorProtocol: compat.LidarSensorProtocol,
     compat.AsyncRadarSensorProtocol: compat.RadarSensorProtocol,
@@ -66,9 +60,8 @@ ASYNC_PROTOCOLS: Dict[Type[Any], Type[Any]] = {
 SYNC_READS: Dict[Type[Any], List[str]] = {
     compat.SensorProtocol: ["get_frame_generic_data"],
     compat.AnyCameraSensorProtocol: ["get_images", "get_image", "get_masks", "get_encoded_masks"],
-    compat.ImageCameraSensorProtocol: ["get_encoded_image", "get_frame_data", "get_mask_images"],
+    compat.ImageCameraSensorProtocol: ["get_encoded_image"],
     compat.VideoCameraSensorProtocol: ["get_encoded_video_clips"],
-    compat._EncodedImageDataHandleProtocol: ["get_data"],
     compat.RayBundleSensorProtocol: [
         "get_frame_ray_bundle_direction",
         "get_frame_ray_bundle_timestamp_us",
@@ -94,10 +87,6 @@ NARROWED_ACCESSORS: Dict[Tuple[Type[Any], str], str] = {
     (compat.AsyncSequenceLoaderProtocol, "get_point_clouds_source"): "AsyncPointCloudsSourceProtocol",
     (compat.AsyncSequenceLoaderProtocol, "get_camera_labels"): "AsyncCameraLabelsProtocol",
     (compat.AsyncSequenceLoaderProtocol, "query_camera_labels"): "Sequence[AsyncCameraLabelsProtocol]",
-    (
-        compat.AsyncImageCameraSensorProtocol,
-        "get_frame_handle",
-    ): "AsyncImageCameraSensorProtocol.EncodedImageDataHandleProtocol",
     (compat.AsyncCameraLabelsProtocol, "get_label"): "AsyncCameraLabelsProtocol.CameraLabelHandleProtocol",
 }
 
@@ -114,7 +103,7 @@ def _protocol_members(cls: Type[Any]) -> Set[str]:
 
 
 def _is_coroutine_function(function: Callable[..., Any]) -> bool:
-    """True for coroutine functions, also deprecated ones (their wrappers are marked only with python >= 3.12)"""
+    """True for coroutine functions (also wrapped ones)"""
     return inspect.iscoroutinefunction(inspect.unwrap(function))
 
 
@@ -238,8 +227,8 @@ class _Camera(compat.ImageCameraSensorProtocol):
         return {"ego": EncodedImage(_PNG, ImageEncoding(ImageEncoding.Codec.PNG))}
 
 
-class _NewNamesLoader(compat.SequenceLoaderProtocol):
-    """A loader implementing the image camera APIs by their current names"""
+class _Loader(compat.SequenceLoaderProtocol):
+    """A loader implementing the image camera APIs"""
 
     @property
     def video_camera_ids(self) -> List[str]:
@@ -255,53 +244,23 @@ class _NewNamesLoader(compat.SequenceLoaderProtocol):
         return _Camera()  # ty: ignore[abstract-class-instantiation]
 
 
-class _OldNamesLoader(compat.SequenceLoaderProtocol):
-    """A loader implementing the image camera APIs by their names of NCore 20.1"""
+class TestLoaderProtocolCameraMembers(unittest.TestCase):
+    def test_loader_implementing_the_image_camera_apis(self) -> None:
+        loader = _Loader()  # ty: ignore[abstract-class-instantiation]
+        self.assertEqual(loader.image_camera_ids, ["camera"])
+        self.assertIsInstance(loader.get_image_camera_sensor("camera"), _Camera)
+        self.assertEqual(loader.any_camera_ids, ["camera"])
+        self.assertIsInstance(loader.get_any_camera_sensor("camera"), _Camera)
 
-    @property
-    def video_camera_ids(self) -> List[str]:
-        return []
-
-    @property
-    def camera_ids(self) -> List[str]:
-        return ["camera"]
-
-    def get_camera_sensor(
-        self, sensor_id: str, *, decoders: Optional[CameraDecoders] = None
-    ) -> compat.ImageCameraSensorProtocol:
-        return _Camera()  # ty: ignore[abstract-class-instantiation]
-
-
-class TestRenamedLoaderProtocolMembers(unittest.TestCase):
-    """Loaders implementing the image camera APIs by either names work by both (the old names warn)"""
-
-    def test_loaders_of_either_names(self) -> None:
-        for loader_type in (_NewNamesLoader, _OldNamesLoader):
-            loader = loader_type()
-            with self.subTest(loader_type.__name__):
-                self.assertEqual(loader.image_camera_ids, ["camera"])
-                self.assertIsInstance(loader.get_image_camera_sensor("camera"), _Camera)
-                self.assertEqual(loader.any_camera_ids, ["camera"])
-                self.assertIsInstance(loader.get_any_camera_sensor("camera"), _Camera)
-                # The old names: the protocol's deprecated defaults (warning), or the old loader's own members
-                with warnings.catch_warnings(record=True) as caught:
-                    warnings.simplefilter("always")
-                    self.assertEqual(loader.camera_ids, ["camera"])  # ty: ignore[deprecated]
-                    self.assertIsInstance(loader.get_camera_sensor("camera"), _Camera)  # ty: ignore[deprecated]
-                warns = loader_type is _NewNamesLoader
-                self.assertEqual([warning.category for warning in caught], [NCoreDeprecationWarning] * 2 * warns)
-
-    def test_loaders_of_neither_name(self) -> None:
-        """Loaders implementing neither name raise NotImplementedError (no recursion between the names)"""
-
+    def test_loader_without_camera_apis(self) -> None:
         class Loader(compat.SequenceLoaderProtocol):
             pass
 
         loader = Loader()  # ty: ignore[abstract-class-instantiation]
         with self.assertRaises(NotImplementedError):
             loader.image_camera_ids
-        with self.assertRaises(NotImplementedError), self.assertWarns(NCoreDeprecationWarning):
-            loader.get_camera_sensor("camera")  # ty: ignore[deprecated]
+        with self.assertRaises(NotImplementedError):
+            loader.get_image_camera_sensor("camera")
 
 
 class TestCameraProtocolDefaults(unittest.TestCase):
@@ -310,21 +269,6 @@ class TestCameraProtocolDefaults(unittest.TestCase):
 
     def test_get_image(self) -> None:
         self.assertEqual(_Camera().get_image(3).to_numpy()[0, 0, 0], 3)  # ty: ignore[abstract-class-instantiation]
-
-    def test_deprecated_reads_warn_and_wrap(self) -> None:
-        camera = _Camera()  # ty: ignore[abstract-class-instantiation]
-        with self.assertWarnsRegex(
-            NCoreDeprecationWarning, "get_frame_data\\(\\) is deprecated, use get_encoded_image"
-        ):
-            data = camera.get_frame_data(0)  # ty: ignore[deprecated]
-        self.assertEqual((data.get_encoded_image_data(), data.get_encoded_image_format()), (_PNG, "png"))
-        with self.assertWarnsRegex(NCoreDeprecationWarning, "to_numpy"):
-            self.assertEqual(camera.get_frame_image_array(0).shape, (1, 2))  # ty: ignore[deprecated]
-        with self.assertWarnsRegex(NCoreDeprecationWarning, "to_pil_image"):
-            self.assertEqual(camera.get_frame_image(0).size, (2, 1))  # ty: ignore[deprecated]
-        with self.assertWarnsRegex(NCoreDeprecationWarning, "get_masks"):
-            (name, mask_image), *others = camera.get_mask_images().items()  # ty: ignore[deprecated]
-        self.assertEqual((name, others, mask_image.format, mask_image.size), ("ego", [], "PNG", (2, 1)))
 
 
 if __name__ == "__main__":

@@ -15,9 +15,6 @@
 
 """Package exposing methods related to NCore's basic data types and abstract APIs"""
 
-from typing import TYPE_CHECKING, Any
-
-from ncore.impl.data import compat
 from ncore.impl.data.compat import (
     AnyCameraSensorProtocol,
     AsyncAnyCameraSensorProtocol,
@@ -33,7 +30,6 @@ from ncore.impl.data.compat import (
     AsyncVideoCameraSensorProtocol,
     CameraKind,
     CameraLabelsProtocol,
-    EncodedImageHandle,  # ty: ignore[deprecated]
     ImageCameraSensorProtocol,
     LidarSensorProtocol,
     PointCloudsSourceProtocol,
@@ -44,7 +40,7 @@ from ncore.impl.data.compat import (
     SequenceLoaderProtocol,
     VideoCameraSensorProtocol,
 )
-from ncore.impl.data.deprecation import NCoreDeprecationWarning, deprecated_alias
+from ncore.impl.data.deprecation import NCoreDeprecationWarning
 from ncore.impl.data.json_types import Json, JsonDocument, JsonDocumentLike, JsonLike
 from ncore.impl.data.types import (
     BBox3,
@@ -56,7 +52,6 @@ from ncore.impl.data.types import (
     ConcreteLidarModelParametersUnion,
     CuboidTrackObservation,
     DLPackArray,
-    EncodedImageData,  # ty: ignore[deprecated]
     ExternalDistortionParameters,
     FrameTimepoint,
     FThetaCameraModelParameters,
@@ -103,8 +98,6 @@ __all__ = [
     "ParaxialPinholeGeometry",
     "SpinningLidarModelParameters",
     "StructuredSpinningLidarModelParameters",
-    "EncodedImageData",
-    "EncodedImageHandle",
     "CameraModelParameters",
     "ConcreteCameraModelParametersUnion",
     "ConcreteExternalDistortionParametersUnion",
@@ -155,12 +148,3 @@ __all__ = [
     "AsyncRayBundleSensorPointCloudsSourceAdapter",
     "AsyncCameraLabelsProtocol",
 ]
-
-
-if TYPE_CHECKING:
-    from ncore.impl.data.compat import AsyncCameraSensorProtocol, CameraSensorProtocol  # ty: ignore[deprecated]
-
-
-def __getattr__(name: str) -> Any:
-    # Deprecated names of renamed protocols (the protocols themselves, warning on use)
-    return deprecated_alias(__name__, compat._DEPRECATED_ALIASES, name)
