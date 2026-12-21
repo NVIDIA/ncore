@@ -30,9 +30,10 @@ palette (e.g., masks)                       ``[H, W, 1]`` uint8 palette indices
 
 .. code-block:: python
 
-   camera = loader.get_image_camera_sensor("camera_front")
-   encoded = camera.get_encoded_image(0)  # EncodedImage: data and encoding
-   image = camera.get_image(0)  # DecodedImage [H, W, C]
+   camera = loader.get_camera_sensor("camera_front")
+   image = camera.get_image(0)  # DecodedImage [H, W, C], cameras of all kinds
+   if camera.kind is CameraKind.IMAGE:  # image cameras store encoded images
+       encoded = camera.image_storage.get_encoded_image(0)  # EncodedImage: data and encoding
    rgb = image.as_rgb().to_numpy()  # [H, W, 3] uint8, read-only
 
 Encodings and Encoded Images
@@ -48,8 +49,8 @@ codec or codec name:
    from ncore.data.camera_codecs import EncodedImage, ImageEncoding
 
    image = EncodedImage(jpeg_bytes, "jpg")  # encoding: ImageEncoding(Codec.JPEG)
-   camera.image_encoding  # the camera's ImageEncoding
-   camera.get_encoded_image(0)  # also get_encoded_image_async
+   camera.image_storage.encoding  # an image camera's ImageEncoding
+   camera.image_storage.get_encoded_image(0)  # also get_encoded_image_async
 
 Camera component writers store frames from an :class:`EncodedImage` (storing the normalized codec name):
 
@@ -83,7 +84,7 @@ it as ``decoders=``; sensors take it as default for their reads:
    decoders = {"image": MyJpegDecoder()}
    image = camera.get_image(0, decoders=decoders)  # per read
    camera.set_decoders(decoders)  # per sensor object (also its masks)
-   camera = loader.get_image_camera_sensor("camera_front", decoders=decoders)  # per sensor object, when getting it
+   camera = loader.get_camera_sensor("camera_front", decoders=decoders)  # per sensor object, when getting it
 
 Encoded images held in memory (e.g., read with ``get_encoded_image``) decode the same way:
 ``image.decode(decoders)`` (``EncodedImage.decode_all(images, decoders)`` for several images of one encoding).
@@ -170,7 +171,7 @@ the GPU, everything else with Pillow:
            # [C, H, W] uint8 on the GPU -> [H, W, C]
            return torchvision.io.decode_jpeg(data, device="cuda").permute(1, 2, 0)
 
-   camera = loader.get_image_camera_sensor("camera_front", decoders={"image": GpuJpegDecoder()})
+   camera = loader.get_camera_sensor("camera_front", decoders={"image": GpuJpegDecoder()})
 
 .. _video_cameras:
 
@@ -184,18 +185,22 @@ re-encoding (layout in :ref:`data_formats`). Their decoded reads are the ones of
 Reading
 ~~~~~~~
 
-Loaders list video cameras as ``video_camera_ids`` and return them with ``get_video_camera_sensor``;
-``any_camera_ids`` / ``get_any_camera_sensor`` return cameras of both kinds. ``camera.kind`` (a :class:`CameraKind`,
-``"image"`` or ``"video"``) tells them apart, also for mocks (prefer it to ``isinstance`` checks of protocols).
-``SequenceLoaderV4(..., camera_kinds=...)`` selects the kinds of cameras to open (default: both), e.g. one kind of a
-camera stored both ways.
+Loaders list cameras of all kinds as ``camera_ids`` (image cameras, then video cameras) and return them with
+``get_camera_sensor``. ``camera.kind`` (a :class:`~ncore.data.CameraKind`, ``"image"`` or ``"video"``) tells them
+apart and narrows the camera's type; ``loader.get_camera_kind(camera_id)`` returns it without opening the camera. The
+encoded data of a camera is read via the storage of its kind: ``camera.video_storage``
+(:class:`~ncore.data.VideoCameraStorageProtocol`) for video cameras, ``camera.image_storage`` for image cameras, None
+for the other kind (see :ref:`upgrading_21`). ``SequenceLoaderV4(..., camera_kinds=...)`` selects the kinds of cameras to
+open (default: both), e.g. one kind of a camera stored both ways.
 
 .. code-block:: python
 
-   camera = loader.get_video_camera_sensor("camera_front")
+   camera = loader.get_camera_sensor("camera_front")
    images = camera.get_images([0, 1, 2], decoders={"video": PyNvVideoCodecDecoder(device_output=True)})
-   camera.get_encoded_video_clips([0, 1, 2])  # the clips decoding the frames
    camera.undecodable_reason()  # None, or why reads would raise LookupError (e.g., no video decoder)
+   if camera.kind is CameraKind.VIDEO:
+       camera.video_storage.encoding  # the camera's VideoEncoding
+       camera.video_storage.get_encoded_video_clips([0, 1, 2])  # the clips decoding the frames
 
 Writing
 ~~~~~~~
@@ -303,7 +308,7 @@ NCore has two video decoders:
 
 .. code-block:: python
 
-   camera = loader.get_video_camera_sensor("camera_front", decoders={"video": PyAVDecoder()})
+   camera = loader.get_camera_sensor("camera_front", decoders={"video": PyAVDecoder()})
 
 :class:`PyNvVideoCodecDecoder` decodes on the current CUDA device (``gpu=`` for a fixed one) to RGB images in CPU
 memory (``device_output=True``: GPU memory). Threads sharing it decode concurrently, in up to ``max_sessions`` NVDEC
@@ -355,7 +360,8 @@ cached so far).
 
 Consumers opening readers anew for each read keep the cache across reads by assigning one cache to the readers of a
 video (``VideoFrameCache(parameters)``, ``set_video_frame_cache``): the readers then share its cached images and
-decodes in flight. A cache is bound to the first video it is assigned to by its ``video_data_digest`` (see
+decodes in flight. A cache is bound to the first video it is assigned to by its ``video_data_digest`` (also
+``camera.video_storage.video_data_digest``, see
 :ref:`data_formats`): readers of stores of the same video data (also other stores of it) share it, and assigning it to
 a reader of another video raises ValueError:
 
@@ -364,8 +370,9 @@ a reader of another video raises ValueError:
    caches = {}  # by the consumer's sequence and camera ids
 
    loader = SequenceLoaderV4(SequenceComponentGroupsReader(paths))  # opened anew for each read
-   reader = loader.get_video_camera_sensor(camera_id).video_camera_reader
-   reader.set_video_frame_cache(caches.setdefault((sequence_id, camera_id), VideoFrameCache()))
+   storage = loader.get_camera_sensor(camera_id).video_storage
+   assert isinstance(storage, SequenceLoaderV4.VideoCameraStorage)  # holds the camera's component reader
+   storage.video_camera_reader.set_video_frame_cache(caches.setdefault((sequence_id, camera_id), VideoFrameCache()))
 
 Reads decode concurrently (also of the same GOP); reads of frames being decoded for the cache wait for that decode.
 Custom decoders get the same clips as the built-in ones. Reuse decoder instances across reads. Reads share the cached

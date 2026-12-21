@@ -31,6 +31,7 @@ The project is developed within the `NVIDIA SIL Lab <https://research.nvidia.com
 
    apis/install
    apis/ncore
+   apis/upgrading_21
    apis/upgrading_20
 
 .. toctree::

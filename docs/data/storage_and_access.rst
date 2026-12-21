@@ -236,29 +236,31 @@ step:
 Reading Camera Images
 ~~~~~~~~~~~~~~~~~~~~~
 
-Cameras return the images of frames encoded (``get_encoded_image``) or decoded (``get_image`` / ``get_images``, as
-:class:`~ncore.data.camera_codecs.DecodedImage`), and their masks decoded (``get_masks``); all have ``*_async``
-variants. Decoded images hold the stored values; see :ref:`camera_codecs` for decoders and conversions:
+Cameras of all kinds (``camera_ids``, ``get_camera_sensor``) return the images of frames decoded (``get_image`` /
+``get_images``, as :class:`~ncore.data.camera_codecs.DecodedImage`) and their masks decoded (``get_masks``); image
+cameras return them encoded as well, via their storage (``camera.image_storage.get_encoded_image``); all have
+``*_async`` variants. Decoded images hold the stored values; see :ref:`camera_codecs` for decoders and conversions:
 
 .. code-block:: python
 
    import torch
 
-   camera = loader.get_image_camera_sensor("camera_front")
-   encoded = camera.get_encoded_image(0)  # EncodedImage: data and encoding
+   camera = loader.get_camera_sensor("camera_front")
    image = camera.get_image(0)  # DecodedImage of shape [H, W, C]
    array = image.to_numpy()  # read-only numpy array (CPU images)
    tensor = torch.from_dlpack(image)  # without copies
    rgb = image.as_rgb()  # [H, W, 3] uint8 (grayscale / RGB / RGBA camera images)
+   if (storage := camera.image_storage) is not None:  # image cameras
+       encoded = storage.get_encoded_image(0)  # EncodedImage: data and encoding
 
-Video cameras (``video_camera_ids``, ``get_video_camera_sensor``) decode the same way, with the ``"video"`` decoder;
-their encoded reads return encoded video clips (``get_encoded_video_clips``, see :ref:`video_cameras`).
-``any_camera_ids`` / ``get_any_camera_sensor`` read cameras of either kind:
+Video cameras decode the same way, with the ``"video"`` decoder; their storage (``camera.video_storage``) returns
+encoded video clips (``get_encoded_video_clips``, see :ref:`video_cameras`). ``camera.kind`` tells the kinds apart (see
+:ref:`upgrading_21` for narrowing the camera's type by it):
 
 .. code-block:: python
 
-   for camera_id in loader.any_camera_ids:  # image cameras, then video cameras
-       images = loader.get_any_camera_sensor(camera_id).get_images([0, 1, 2])  # [H, W, 3] RGB for video cameras
+   for camera_id in loader.camera_ids:  # image cameras, then video cameras
+       images = loader.get_camera_sensor(camera_id).get_images([0, 1, 2])  # [H, W, 3] RGB for video cameras
 
 .. _async_reads:
 
@@ -371,15 +373,16 @@ Asynchronous Reads via the Compatibility Layer
 
 The sequence-level compatibility protocols (``SequenceLoaderProtocol`` and its sensor,
 point-clouds and camera-label protocols) have asynchronous counterparts in
-``ncore.data``: ``AsyncSequenceLoaderProtocol``, ``AsyncImageCameraSensorProtocol``,
+``ncore.data``: ``AsyncSequenceLoaderProtocol``, ``AsyncCameraSensorProtocol`` (the union of the asynchronous
+camera protocols, with ``AsyncImageCameraStorageProtocol`` / ``AsyncVideoCameraStorageProtocol``),
 ``AsyncLidarSensorProtocol``, ``AsyncRadarSensorProtocol``,
 ``AsyncPointCloudsSourceProtocol`` and ``AsyncCameraLabelsProtocol``. Each extends its
 synchronous protocol: it provides the complete synchronous API (metadata, poses,
 timestamps, synchronous reads) plus ``*_async`` variants of the methods reading data
 from storage (e.g. ``get_images_async``, ``get_frame_point_cloud_async``,
 ``get_pc_async``). Accessors return the asynchronous protocols (e.g.
-``AsyncSequenceLoaderProtocol.get_image_camera_sensor`` returns an
-``AsyncImageCameraSensorProtocol``), so a single loader reference serves synchronous and
+``AsyncSequenceLoaderProtocol.get_camera_sensor`` returns an
+``AsyncCameraSensorProtocol``), so a single loader reference serves synchronous and
 asynchronous code:
 
 .. code-block:: python
@@ -387,7 +390,7 @@ asynchronous code:
    from ncore.data import AsyncSequenceLoaderProtocol
 
    async def load_frames(loader: AsyncSequenceLoaderProtocol, camera_id: str, frame_indices):
-       camera = loader.get_image_camera_sensor(camera_id)
+       camera = loader.get_camera_sensor(camera_id)
        return await camera.get_images_async(frame_indices)
 
 ``SequenceLoaderV4`` implements the asynchronous protocols: its asynchronous reads use the

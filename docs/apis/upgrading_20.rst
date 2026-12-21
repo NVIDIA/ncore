@@ -24,6 +24,11 @@ check the sections below for the APIs you use. Common changes:
 NCore 20.2: camera images and video cameras
 -------------------------------------------
 
+.. note::
+
+   NCore 21.0 removes the deprecated APIs below and replaces the ``image_`` / ``video_`` / ``any_`` camera APIs of
+   20.2 by one camera API, reusing some of the 20.1 names with a new meaning: see :ref:`upgrading_21`.
+
 Camera images are read via :mod:`ncore.data.camera_codecs` (see :ref:`reading_camera_images`). The previous image
 APIs keep working as in 20.1, but are deprecated (removal in the next major version) and warn with
 :class:`~ncore.data.NCoreDeprecationWarning`:
@@ -68,17 +73,17 @@ previous names are deprecated aliases (removal in the next major version) and wa
 
    * - Deprecated
      - Replacement
-   * - ``SequenceLoaderProtocol.image_camera_ids`` (also ``SequenceLoaderV4``)
+   * - ``SequenceLoaderProtocol.camera_ids`` (also ``SequenceLoaderV4``)
      - ``image_camera_ids``
-   * - ``get_image_camera_sensor(...)`` (synchronous / asynchronous protocols, ``SequenceLoaderV4``)
+   * - ``get_camera_sensor(...)`` (synchronous / asynchronous protocols, ``SequenceLoaderV4``)
      - ``get_image_camera_sensor(...)``
-   * - ``ImageCameraSensorProtocol`` / ``AsyncImageCameraSensorProtocol``
+   * - ``CameraSensorProtocol`` / ``AsyncCameraSensorProtocol``
      - ``ImageCameraSensorProtocol`` / ``AsyncImageCameraSensorProtocol``
-   * - ``ncore.data.v4.ImageCameraSensorComponent``
+   * - ``ncore.data.v4.CameraSensorComponent``
      - ``ImageCameraSensorComponent``
-   * - ``SequenceLoaderV4.ImageCameraSensor`` (flagged by type checkers only, no runtime warning)
+   * - ``SequenceLoaderV4.CameraSensor`` (flagged by type checkers only, no runtime warning)
      - ``SequenceLoaderV4.ImageCameraSensor``
-   * - ``SequenceLoaderV4.ImageCameraSensor.image_camera_reader``
+   * - ``SequenceLoaderV4.CameraSensor.camera_reader``
      - ``image_camera_reader``
 
 The renamed classes are the same objects (``isinstance`` checks and subclasses keep working). Loaders implementing
@@ -107,7 +112,7 @@ Video cameras (new in 20.2) store the video bitstream of their recording (H.264 
 :class:`~ncore.data.v4.VideoCameraSensorComponent`, read via ``video_camera_ids`` / ``get_video_camera_sensor``
 (:class:`~ncore.data.VideoCameraSensorProtocol`). ``image_camera_ids`` / ``get_image_camera_sensor`` return image
 cameras only; ``any_camera_ids`` / ``get_any_camera_sensor`` return cameras of either kind
-(:class:`~ncore.data.AnyCameraSensorProtocol`, the new base of ``ImageCameraSensorProtocol`` holding the decoded reads,
+(``AnyCameraSensorProtocol``, the new base of ``ImageCameraSensorProtocol`` holding the decoded reads,
 masks and ``set_decoders``; ``kind`` tells the kinds apart). Implementations of ``SequenceLoaderProtocol`` add
 ``video_camera_ids`` and ``get_video_camera_sensor`` (``any_camera_ids`` / ``get_any_camera_sensor`` have defaults built
 on them); camera sensor implementations of ``ImageCameraSensorProtocol`` inherit ``kind``. ``SequenceLoaderV4`` opens

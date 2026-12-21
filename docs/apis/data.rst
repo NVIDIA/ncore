@@ -33,3 +33,19 @@ JSON Types
 .. autodata:: ncore.data.JsonDocumentLike
 
    A JSON-like document to write (a mapping at the top level, see :data:`JsonLike`).
+
+Camera Sensor Types
+-------------------
+
+.. autodata:: ncore.data.CameraSensorProtocol
+
+   A camera sensor of any kind, the union of :class:`ImageCameraSensorProtocol` and :class:`VideoCameraSensorProtocol`
+   (returned by :meth:`SequenceLoaderProtocol.get_camera_sensor`). Narrow it by its kind (``camera.kind is
+   CameraKind.IMAGE``), see :ref:`upgrading_21`. A type alias: use :class:`BaseCameraSensorProtocol` (or the kind
+   protocols) with ``isinstance`` and as base class.
+
+.. autodata:: ncore.data.AsyncCameraSensorProtocol
+
+   A camera sensor of any kind with asynchronous reads, the union of :class:`AsyncImageCameraSensorProtocol` and
+   :class:`AsyncVideoCameraSensorProtocol` (returned by :meth:`AsyncSequenceLoaderProtocol.get_camera_sensor`; for
+   ``isinstance`` and as base class: :class:`AsyncBaseCameraSensorProtocol`).
