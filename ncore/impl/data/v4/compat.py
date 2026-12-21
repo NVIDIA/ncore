@@ -37,7 +37,7 @@ from typing import (
 
 import numpy as np
 
-from typing_extensions import deprecated, override
+from typing_extensions import override
 from upath import UPath
 
 from ncore.impl.common.transformations import HalfClosedInterval, MotionCompensator, PoseGraphInterpolator
@@ -62,14 +62,12 @@ from ncore.impl.data.compat import (
     CameraKind,
     RayBundleSensorProtocol,
 )
-from ncore.impl.data.deprecation import NCoreDeprecationWarning
 from ncore.impl.data.itar import DEFAULT_INDEX_TAIL_READ_SIZE, IndexTailRetention
 from ncore.impl.data.json_types import JsonDocument
 from ncore.impl.data.types import (
     CameraLabelDescriptor,
     CameraModelParameters,
     CuboidTrackObservation,
-    EncodedImageData,  # ty: ignore[deprecated]
     FrameTimepoint,
     LabelCategory,
     LabelType,
@@ -95,7 +93,6 @@ from ncore.impl.data.v4.components import (
 
 if TYPE_CHECKING:
     import numpy.typing as npt
-    import PIL.Image as PILImage
 
 CR = TypeVar("CR", bound=ComponentReader)
 
@@ -575,12 +572,6 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
             return cast(ImageCameraSensorComponent.Reader, self._reader)
 
         @property
-        @deprecated("camera_reader is deprecated, use image_camera_reader instead", category=NCoreDeprecationWarning)
-        def camera_reader(self) -> ImageCameraSensorComponent.Reader:
-            """Returns the image camera component reader of the sensor (deprecated: use :attr:`image_camera_reader`)"""
-            return self.image_camera_reader
-
-        @property
         @override
         def image_encoding(self) -> ImageEncoding:
             return self.image_camera_reader.image_encoding
@@ -592,49 +583,6 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         @override
         async def get_encoded_image_async(self, frame_index: int) -> EncodedImage:
             return await self.image_camera_reader.get_encoded_image_async(self._timestamp_us(frame_index))
-
-        # Deprecated APIs (as ncore 20.1)
-
-        @override
-        @deprecated(
-            "get_frame_handle() is deprecated, use get_encoded_image() instead", category=NCoreDeprecationWarning
-        )
-        def get_frame_handle(
-            self,
-            frame_index: int,
-        ) -> AsyncImageCameraSensorProtocol.EncodedImageDataHandleProtocol:  # ty: ignore[deprecated]
-            """Returns the frame's encoded image data (deprecated: use :meth:`get_encoded_image`)"""
-            return self.image_camera_reader._frame_handle(self._timestamp_us(frame_index))
-
-        # The stored format, as ncore 20.1: also of codecs unsupported by the new reads
-
-        @override
-        @deprecated("get_frame_data() is deprecated, use get_encoded_image() instead", category=NCoreDeprecationWarning)
-        def get_frame_data(self, frame_index: int) -> EncodedImageData:  # ty: ignore[deprecated]
-            return self.image_camera_reader._frame_data(self._timestamp_us(frame_index))
-
-        @override
-        @deprecated(
-            "get_frame_data_async() is deprecated, use get_encoded_image_async() instead",
-            category=NCoreDeprecationWarning,
-        )
-        async def get_frame_data_async(self, frame_index: int) -> EncodedImageData:  # ty: ignore[deprecated]
-            return await self.image_camera_reader._frame_data_async(self._timestamp_us(frame_index))
-
-        @override
-        @deprecated(
-            "get_frame_image() is deprecated, use get_image().to_pil_image() instead", category=NCoreDeprecationWarning
-        )
-        def get_frame_image(self, frame_index: int) -> PILImage.Image:
-            return self.image_camera_reader._frame_data(self._timestamp_us(frame_index)).get_decoded_image()
-
-        @override
-        @deprecated(
-            "get_frame_image_array() is deprecated, use get_image().to_numpy() instead",
-            category=NCoreDeprecationWarning,
-        )
-        def get_frame_image_array(self, frame_index: int) -> npt.NDArray[np.uint8]:
-            return np.asarray(self.image_camera_reader._frame_data(self._timestamp_us(frame_index)).get_decoded_image())
 
     @staticmethod
     def _sensor_reader(readers: Mapping[str, CR], sensor_id: str, sensor_type: str) -> CR:
@@ -696,17 +644,6 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
             model_parameters=self._intrinsics_reader.get_camera_model_parameters(sensor_id),
             decoders=decoders,
         )
-
-    if TYPE_CHECKING:
-
-        @deprecated("SequenceLoaderV4.CameraSensor is deprecated, use SequenceLoaderV4.ImageCameraSensor instead")
-        class CameraSensor(ImageCameraSensor):
-            """Deprecated: use :class:`ImageCameraSensor`"""
-
-    else:
-        # The deprecated name of ImageCameraSensor: the class itself (isinstance checks and subclasses keep working),
-        # flagged by type checkers only (a class attribute can't warn on access)
-        CameraSensor = ImageCameraSensor
 
     class RayBundleSensor(Sensor, AsyncRayBundleSensorProtocol):
         """Base ray bundle sensor implementation for V4 data (lidar/radar).

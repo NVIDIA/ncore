@@ -52,8 +52,6 @@ def test_public_names():
         "ParaxialPinholeGeometry": types.ParaxialPinholeGeometry,
         "SpinningLidarModelParameters": types.SpinningLidarModelParameters,
         "StructuredSpinningLidarModelParameters": types.StructuredSpinningLidarModelParameters,
-        "EncodedImageData": types.EncodedImageData,  # ty: ignore[deprecated]
-        "EncodedImageHandle": compat.ImageCameraSensorProtocol.EncodedImageDataHandleProtocol,  # ty: ignore[deprecated]
         "CameraModelParameters": types.CameraModelParameters,
         "ConcreteCameraModelParametersUnion": types.ConcreteCameraModelParametersUnion,
         "ConcreteExternalDistortionParametersUnion": types.ConcreteExternalDistortionParametersUnion,

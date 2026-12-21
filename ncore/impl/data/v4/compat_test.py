@@ -37,11 +37,9 @@ from ncore.impl.data import compat
 from ncore.impl.data.camera_codecs.decoders import CameraDecoders
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
 from ncore.impl.data.compat import RayBundleSensorPointCloudsSourceAdapter, SensorProtocol
-from ncore.impl.data.deprecation import NCoreDeprecationWarning
 from ncore.impl.data.types import (
     CameraLabelDescriptor,
     DLPackArray,
-    EncodedImageData,  # ty: ignore[deprecated]
     LabelCategory,
     LabelEncoding,
     LabelSchema,
@@ -79,44 +77,33 @@ class _ValueDecoder:
         return [np.full((2, 3, 1), self.value, dtype=np.uint8) for _ in images]
 
 
-#: The deprecated APIs (removed in the next major version)
-_DEPRECATED_APIS: List[Any] = [
-    EncodedImageData,  # ty: ignore[deprecated]
-    compat.ImageCameraSensorProtocol.EncodedImageDataHandleProtocol,  # ty: ignore[deprecated]
-    compat.AsyncImageCameraSensorProtocol.EncodedImageDataHandleProtocol,  # ty: ignore[deprecated]
-    compat._EncodedImageDataHandleProtocol.get_data,  # ty: ignore[deprecated]
-    compat.AsyncImageCameraSensorProtocol.EncodedImageDataHandleProtocol.get_data_async,  # ty: ignore[deprecated]
-    compat.ImageCameraSensorProtocol.get_mask_images,  # ty: ignore[deprecated]
-    compat.ImageCameraSensorProtocol.get_frame_handle,  # ty: ignore[deprecated]
-    compat.ImageCameraSensorProtocol.get_frame_data,  # ty: ignore[deprecated]
-    compat.ImageCameraSensorProtocol.get_frame_image,  # ty: ignore[deprecated]
-    compat.ImageCameraSensorProtocol.get_frame_image_array,  # ty: ignore[deprecated]
-    compat.AsyncImageCameraSensorProtocol.get_frame_handle,  # ty: ignore[deprecated]
-    compat.AsyncImageCameraSensorProtocol.get_frame_data_async,  # ty: ignore[deprecated]
-    compat.AsyncImageCameraSensorProtocol.get_mask_images_async,  # ty: ignore[deprecated]
-    SequenceLoaderV4.ImageCameraSensor.get_frame_handle,  # ty: ignore[deprecated]
-    SequenceLoaderV4.ImageCameraSensor.get_frame_data,  # ty: ignore[deprecated]
-    SequenceLoaderV4.ImageCameraSensor.get_frame_data_async,  # ty: ignore[deprecated]
-    SequenceLoaderV4.ImageCameraSensor.get_frame_image,  # ty: ignore[deprecated]
-    SequenceLoaderV4.ImageCameraSensor.get_frame_image_array,  # ty: ignore[deprecated]
-    MasksComponent.Reader.get_camera_mask_image,  # ty: ignore[deprecated]
-    MasksComponent.Reader.get_camera_mask_image_async,  # ty: ignore[deprecated]
-    MasksComponent.Reader.get_camera_mask_images,  # ty: ignore[deprecated]
-    ImageCameraSensorComponent.Reader.image_format.fget,  # ty: ignore[deprecated]
-    ImageCameraSensorComponent.Reader.EncodedImageDataHandle,  # ty: ignore[deprecated]
-    ImageCameraSensorComponent.Reader.EncodedImageDataHandle.get_data,  # ty: ignore[deprecated]
-    ImageCameraSensorComponent.Reader.EncodedImageDataHandle.get_data_async,  # ty: ignore[deprecated]
-    ImageCameraSensorComponent.Reader.get_frame_handle,  # ty: ignore[deprecated]
-    ImageCameraSensorComponent.Reader.get_frame_data,  # ty: ignore[deprecated]
-    ImageCameraSensorComponent.Reader.get_frame_data_async,  # ty: ignore[deprecated]
-    ImageCameraSensorComponent.Reader.get_frame_image,  # ty: ignore[deprecated]
-    ImageCameraSensorComponent.Writer.store_frame,  # ty: ignore[deprecated]
-    # Renamed for image cameras (the image_ names)
-    compat.SequenceLoaderProtocol.camera_ids.fget,  # ty: ignore[deprecated]
-    compat.SequenceLoaderProtocol.get_camera_sensor,  # ty: ignore[deprecated]
-    compat.AsyncSequenceLoaderProtocol.get_camera_sensor,  # ty: ignore[deprecated]
-    SequenceLoaderV4.ImageCameraSensor.camera_reader.fget,  # ty: ignore[deprecated]
-    # (SequenceLoaderV4.ImageCameraSensor: marked for type checkers only, see test_renamed_image_camera_apis)
+#: The APIs deprecated in NCore 20.x, removed in 21.0: (owner, name)
+_REMOVED_APIS: List[Tuple[Any, str]] = [
+    (ncore_data, "EncodedImageData"),
+    (ncore_data, "EncodedImageHandle"),
+    (ncore_data_v4, "CameraSensorComponent"),
+    (components, "CameraSensorComponent"),
+    (compat, "_EncodedImageDataHandleProtocol"),
+    (compat.ImageCameraSensorProtocol, "EncodedImageDataHandleProtocol"),
+    (compat.ImageCameraSensorProtocol, "get_mask_images"),
+    (compat.ImageCameraSensorProtocol, "get_frame_handle"),
+    (compat.ImageCameraSensorProtocol, "get_frame_data"),
+    (compat.ImageCameraSensorProtocol, "get_frame_image"),
+    (compat.ImageCameraSensorProtocol, "get_frame_image_array"),
+    (compat.AsyncImageCameraSensorProtocol, "get_frame_data_async"),
+    (compat.AsyncImageCameraSensorProtocol, "get_mask_images_async"),
+    (SequenceLoaderV4, "CameraSensor"),
+    (SequenceLoaderV4.ImageCameraSensor, "camera_reader"),
+    (MasksComponent.Reader, "get_camera_mask_image"),
+    (MasksComponent.Reader, "get_camera_mask_image_async"),
+    (MasksComponent.Reader, "get_camera_mask_images"),
+    (ImageCameraSensorComponent.Reader, "image_format"),
+    (ImageCameraSensorComponent.Reader, "EncodedImageDataHandle"),
+    (ImageCameraSensorComponent.Reader, "get_frame_handle"),
+    (ImageCameraSensorComponent.Reader, "get_frame_data"),
+    (ImageCameraSensorComponent.Reader, "get_frame_data_async"),
+    (ImageCameraSensorComponent.Reader, "get_frame_image"),
+    (ImageCameraSensorComponent.Writer, "store_frame"),
 ]
 
 _RUNFILES = Runfiles.Create()
@@ -253,67 +240,11 @@ class TestCompatV4(unittest.TestCase):
         self.assertEqual(list(encoded), list(expected))
         self.assertEqual({mask.encoding.codec for mask in encoded.values()}, {ImageEncoding.Codec.PNG})
 
-    def test_camera_sensor_deprecated_reads(self) -> None:
-        """The deprecated reads warn and return as ncore 20.1 (masks as stored)"""
-        camera = self.loader.get_image_camera_sensor("camera_front_wide_120fov")
-        encoded = camera.get_encoded_image(0)
-        with self.assertWarnsRegex(NCoreDeprecationWarning, "use get_encoded_image"):
-            handle = camera.get_frame_handle(0)  # ty: ignore[deprecated]
-        with self.assertWarns(NCoreDeprecationWarning):
-            self.assertEqual(handle.get_data().get_encoded_image_data(), encoded.data)  # ty: ignore[deprecated]
-        with self.assertWarnsRegex(NCoreDeprecationWarning, "use get_encoded_image"):
-            self.assertEqual(camera.get_frame_data(0).get_encoded_image_data(), encoded.data)  # ty: ignore[deprecated]
-        with self.assertWarnsRegex(NCoreDeprecationWarning, "use get_encoded_image_async"):
-            data = asyncio.run(camera.get_frame_data_async(0))  # ty: ignore[deprecated]
-            self.assertEqual(data.get_encoded_image_data(), encoded.data)
-        with self.assertWarnsRegex(NCoreDeprecationWarning, "to_pil_image"):
-            image = camera.get_frame_image(0)  # ty: ignore[deprecated]
-        with self.assertWarnsRegex(NCoreDeprecationWarning, "to_numpy"):
-            np.testing.assert_array_equal(camera.get_frame_image_array(0), np.asarray(image))  # ty: ignore[deprecated]
-        masks = camera.get_masks()
-        read_async = camera.get_mask_images_async  # ty: ignore[deprecated]
-        for read in (camera.get_mask_images, lambda: asyncio.run(read_async())):  # ty: ignore[deprecated]
-            with self.assertWarnsRegex(NCoreDeprecationWarning, "get_masks"):
-                images = read()  # ty: ignore[deprecated]
-            self.assertEqual(list(images), list(masks))
-            for name, mask_image in images.items():
-                np.testing.assert_array_equal(
-                    np.asarray(mask_image), masks[name].to_numpy().reshape(mask_image.size[::-1])
-                )
-
-    def test_renamed_image_camera_apis(self) -> None:
-        """The previous names of the image camera APIs work as the new ones, warning (except the alias nested in the
-        loader, which type checkers flag only)"""
-        loader, camera_id = self.loader, self.loader.image_camera_ids[0]
-        with self.assertWarnsRegex(NCoreDeprecationWarning, "camera_ids is deprecated, use image_camera_ids"):
-            self.assertEqual(loader.camera_ids, loader.image_camera_ids)  # ty: ignore[deprecated]
-        with self.assertWarnsRegex(NCoreDeprecationWarning, "use get_image_camera_sensor"):
-            camera = loader.get_camera_sensor(camera_id)  # ty: ignore[deprecated]
-        assert isinstance(camera, SequenceLoaderV4.ImageCameraSensor)
-        with self.assertWarnsRegex(NCoreDeprecationWarning, "camera_reader is deprecated, use image_camera_reader"):
-            self.assertIs(camera.camera_reader, camera.image_camera_reader)  # ty: ignore[deprecated]
-        self.assertIs(SequenceLoaderV4.CameraSensor, SequenceLoaderV4.ImageCameraSensor)  # ty: ignore[deprecated]
-        for module, name, new in (  # old-name
-            (ncore_data, "CameraSensorProtocol", ncore_data.ImageCameraSensorProtocol),  # old-name
-            (ncore_data, "AsyncCameraSensorProtocol", ncore_data.AsyncImageCameraSensorProtocol),  # old-name
-            (compat, "CameraSensorProtocol", compat.ImageCameraSensorProtocol),  # old-name
-            (compat, "AsyncCameraSensorProtocol", compat.AsyncImageCameraSensorProtocol),  # old-name
-            (ncore_data_v4, "CameraSensorComponent", ncore_data_v4.ImageCameraSensorComponent),  # old-name
-            (components, "CameraSensorComponent", components.ImageCameraSensorComponent),  # old-name
-        ):
-            with self.subTest(f"{module.__name__}.{name}"):
-                with self.assertWarnsRegex(NCoreDeprecationWarning, f"{name} is deprecated, use {new.__name__}"):
-                    self.assertIs(getattr(module, name), new)
-        with self.assertWarns(NCoreDeprecationWarning):
-            self.assertIsInstance(camera, ncore_data.AsyncCameraSensorProtocol)  # ty: ignore[deprecated]
-
-    def test_deprecated_apis_are_marked(self) -> None:
-        """All deprecated APIs are marked for type checkers (PEP 702), naming their replacement"""
-        for api in _DEPRECATED_APIS:
-            with self.subTest(api.__qualname__):
-                message = getattr(api, "__deprecated__", None)
-                self.assertIsNotNone(message)
-                self.assertRegex(str(message), "is deprecated, use .+ instead")
+    def test_removed_apis(self) -> None:
+        """The APIs deprecated in NCore 20.x are removed"""
+        for owner, name in _REMOVED_APIS:
+            with self.subTest(f"{getattr(owner, '__name__', owner)}.{name}"):
+                self.assertFalse(hasattr(owner, name))
 
     def test_sequence_paths(self) -> None:
         """Test sequence_paths property"""

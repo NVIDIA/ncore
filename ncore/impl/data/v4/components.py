@@ -56,7 +56,7 @@ from typing import (
 import dataclasses_json
 import numpy as np
 
-from typing_extensions import Concatenate, ParamSpec, TypedDict, deprecated
+from typing_extensions import Concatenate, ParamSpec, TypedDict
 from upath import UPath
 
 from ncore.impl.common.async_util import run_in_thread
@@ -68,7 +68,6 @@ from ncore.impl.data.camera_codecs.decoders import CameraDecoders, video_decoder
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoEncoding, VideoPacket
 from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
-from ncore.impl.data.deprecation import NCoreDeprecationWarning, deprecated_alias
 from ncore.impl.data.itar import DEFAULT_INDEX_TAIL_READ_SIZE, IndexTailRetention, check_index_tail_retention
 from ncore.impl.data.json_types import JsonDocument, JsonDocumentLike, to_json_document
 from ncore.impl.data.types import PointCloud
@@ -1354,46 +1353,6 @@ class MasksComponent:
             )
             return dict(zip(names, masks))
 
-        # The deprecated reads of mask images, as NCore 20.1
-
-        def _mask_image(self, camera_id: str, mask_name: str) -> PILImage.Image:
-            mask_array = self._mask_array(camera_id, mask_name)
-            import PIL.Image as PILImage  # Pillow is imported on use
-
-            return PILImage.open(io.BytesIO(mask_array.read_bytes()), formats=[mask_array.attr_str("format")])
-
-        async def _mask_image_async(self, camera_id: str, mask_name: str) -> PILImage.Image:
-            mask_array = self._mask_array(camera_id, mask_name)
-            data = await mask_array.read_bytes_async()
-            import PIL.Image as PILImage  # Pillow is imported on use
-
-            return PILImage.open(io.BytesIO(data), formats=[mask_array.attr_str("format")])
-
-        @deprecated(
-            "get_camera_mask_image() is deprecated, use get_camera_mask(...).to_pil_image() instead",
-            category=NCoreDeprecationWarning,
-        )
-        def get_camera_mask_image(self, camera_id: str, mask_name: str) -> PILImage.Image:
-            """Returns constant named camera mask image (deprecated: use :meth:`get_camera_mask`)"""
-            return self._mask_image(camera_id, mask_name)
-
-        @deprecated(
-            "get_camera_mask_image_async() is deprecated, use get_camera_mask_async(...).to_pil_image() instead",
-            category=NCoreDeprecationWarning,
-        )
-        async def get_camera_mask_image_async(self, camera_id: str, mask_name: str) -> PILImage.Image:
-            """Asynchronous :meth:`get_camera_mask_image` (deprecated: use :meth:`get_camera_mask_async`)"""
-            return await self._mask_image_async(camera_id, mask_name)
-
-        @deprecated(
-            "get_camera_mask_images() is deprecated, use get_camera_masks(...) (each .to_pil_image()) instead",
-            category=NCoreDeprecationWarning,
-        )
-        def get_camera_mask_images(self, camera_id: str) -> Generator[Tuple[str, PILImage.Image]]:
-            """Returns all constant named camera mask images (deprecated: use :meth:`get_camera_masks`)"""
-            for mask_name in self.get_camera_mask_names(camera_id):
-                yield mask_name, self._mask_image(camera_id, mask_name)
-
 
 class BaseSensorComponentWriter(ComponentWriter):
     """Base class for all sensor component writers"""
@@ -1819,22 +1778,6 @@ class ImageCameraSensorComponent:
 
             return self
 
-        @deprecated(
-            "store_frame() is deprecated, use store_image(EncodedImage(image_binary_data, image_format), ...) instead",
-            category=NCoreDeprecationWarning,
-        )
-        def store_frame(
-            self,
-            image_binary_data: bytes,
-            image_format: str,
-            frame_timestamps_us: npt.NDArray[np.uint64],
-            generic_data: Dict[str, npt.NDArray[Any]],
-            generic_meta_data: JsonDocumentLike,
-        ) -> "Self":
-            """Stores a frame with its encoded image data of a codec name (deprecated: use :meth:`store_image`)"""
-            image = EncodedImage(image_binary_data, image_format)
-            return self.store_image(image, frame_timestamps_us, generic_data, generic_meta_data)
-
     class Reader(BaseSensorComponentReader):
         """Image camera sensor data component reader (frames by their end-of-frame timestamps)"""
 
@@ -1901,86 +1844,6 @@ class ImageCameraSensorComponent:
         ) -> DecodedImage:
             """Asynchronous :meth:`get_image`"""
             return (await self.get_images_async([timestamp_us], decoders=decoders))[0]
-
-        # Deprecated APIs (as ncore 20.1)
-
-        @property
-        @deprecated("image_format is deprecated, use image_encoding instead", category=NCoreDeprecationWarning)
-        def image_format(self) -> Optional[str]:
-            """The stored image format of the camera (deprecated: use :attr:`image_encoding`)"""
-            return self._stored_image_format()
-
-        @deprecated(
-            "EncodedImageDataHandle is deprecated, use get_encoded_image() instead", category=NCoreDeprecationWarning
-        )
-        class EncodedImageDataHandle:
-            """References encoded image data without loading it (deprecated: use
-            :meth:`ImageCameraSensorComponent.Reader.get_encoded_image`)"""
-
-            def __init__(self, image_array: nodes.Array) -> None:
-                self._image_array = image_array
-
-            @deprecated("get_data() is deprecated, use get_encoded_image() instead", category=NCoreDeprecationWarning)
-            def get_data(self) -> types.EncodedImageData:  # ty: ignore[deprecated]
-                """Loads the referenced encoded image data to memory"""
-                data = self._image_array.read_bytes()
-                return types.EncodedImageData._create(data, self._image_array.attr_str("format"))  # ty: ignore[deprecated]
-
-            @deprecated(
-                "get_data_async() is deprecated, use get_encoded_image_async() instead",
-                category=NCoreDeprecationWarning,
-            )
-            async def get_data_async(self) -> types.EncodedImageData:  # ty: ignore[deprecated]
-                """Asynchronous :meth:`get_data`"""
-                data = await self._image_array.read_bytes_async()
-                return types.EncodedImageData._create(data, self._image_array.attr_str("format"))  # ty: ignore[deprecated]
-
-        @deprecated(
-            "get_frame_handle() is deprecated, use get_encoded_image() instead", category=NCoreDeprecationWarning
-        )
-        def get_frame_handle(self, timestamp_us: int) -> EncodedImageDataHandle:  # ty: ignore[deprecated]
-            """Returns a handle of the frame's encoded image data (deprecated: use :meth:`get_encoded_image`)"""
-            return self._frame_handle(timestamp_us)
-
-        @deprecated("get_frame_data() is deprecated, use get_encoded_image() instead", category=NCoreDeprecationWarning)
-        def get_frame_data(self, timestamp_us: int) -> types.EncodedImageData:  # ty: ignore[deprecated]
-            """Returns the frame's encoded image data (deprecated: use :meth:`get_encoded_image`)"""
-            return self._frame_data(timestamp_us)
-
-        @deprecated(
-            "get_frame_data_async() is deprecated, use get_encoded_image_async() instead",
-            category=NCoreDeprecationWarning,
-        )
-        async def get_frame_data_async(self, timestamp_us: int) -> types.EncodedImageData:  # ty: ignore[deprecated]
-            """Asynchronous :meth:`get_frame_data` (deprecated: use :meth:`get_encoded_image_async`)"""
-            return await self._frame_data_async(timestamp_us)
-
-        @deprecated(
-            "get_frame_image() is deprecated, use get_image().to_pil_image() instead", category=NCoreDeprecationWarning
-        )
-        def get_frame_image(self, timestamp_us: int) -> PILImage.Image:
-            """Returns the frame's decoded image data (deprecated: use :meth:`get_image`)"""
-            return self._frame_data(timestamp_us).get_decoded_image()
-
-        # The deprecated reads of encoded image data, as NCore 20.1: of the stored format, without warnings. Private,
-        # but also called by the deprecated sensor APIs of SequenceLoaderV4 (which warn themselves): public methods
-        # would add API only to deprecate it.
-
-        def _frame_handle(self, timestamp_us: int) -> EncodedImageDataHandle:  # ty: ignore[deprecated]
-            # Constructed without the deprecated class's constructor, which warns
-            handle = object.__new__(self.EncodedImageDataHandle)
-            handle.__init__(self._image_array(timestamp_us))
-            return handle
-
-        def _frame_data(self, timestamp_us: int) -> types.EncodedImageData:  # ty: ignore[deprecated]
-            image_array = self._image_array(timestamp_us)
-            data = image_array.read_bytes()
-            return types.EncodedImageData._create(data, image_array.attr_str("format"))  # ty: ignore[deprecated]
-
-        async def _frame_data_async(self, timestamp_us: int) -> types.EncodedImageData:  # ty: ignore[deprecated]
-            image_array = self._image_array(timestamp_us)
-            data = await image_array.read_bytes_async()
-            return types.EncodedImageData._create(data, image_array.attr_str("format"))  # ty: ignore[deprecated]
 
 
 class VideoCameraSensorComponent:
@@ -3319,19 +3182,3 @@ class CameraLabelsComponent:
             return self.CameraLabelHandle(
                 label_group, self._descriptor, timestamp_us, label_group.attr_dict("generic_meta_data")
             )
-
-
-if TYPE_CHECKING:
-
-    @deprecated("CameraSensorComponent is deprecated, use ImageCameraSensorComponent instead")
-    class CameraSensorComponent(ImageCameraSensorComponent):
-        """Deprecated: use :class:`ImageCameraSensorComponent`"""
-
-
-#: The deprecated names of renamed components (removed in the next major version)
-_DEPRECATED_ALIASES = {"CameraSensorComponent": (ImageCameraSensorComponent, "ImageCameraSensorComponent")}
-
-
-def __getattr__(name: str) -> Any:
-    # The deprecated names are the components themselves (isinstance checks keep working), warning on use
-    return deprecated_alias(__name__, _DEPRECATED_ALIASES, name)

@@ -15,11 +15,7 @@
 
 """Package exposing methods related to NCore's V4 data interaction APIs"""
 
-from typing import TYPE_CHECKING, Any
-
-from ncore.impl.data.deprecation import deprecated_alias
 from ncore.impl.data.itar import IndexTailRetention
-from ncore.impl.data.v4 import components
 from ncore.impl.data.v4.compat import SequenceLoaderV4
 from ncore.impl.data.v4.components import (
     BaseRayBundleSensorComponentReader,
@@ -72,12 +68,3 @@ __all__ = [
     # compat APIs
     "SequenceLoaderV4",
 ]
-
-
-if TYPE_CHECKING:
-    from ncore.impl.data.v4.components import CameraSensorComponent  # ty: ignore[deprecated]
-
-
-def __getattr__(name: str) -> Any:
-    # Deprecated names of renamed components (the components themselves, warning on use)
-    return deprecated_alias(__name__, components._DEPRECATED_ALIASES, name)

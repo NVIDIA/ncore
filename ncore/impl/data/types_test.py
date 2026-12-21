@@ -13,9 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import io
 import json
-import pickle
 import unittest
 
 from dataclasses import dataclass
@@ -27,13 +25,11 @@ import dataclasses_json.api
 import dataclasses_json.core
 import numpy as np
 import numpy.testing as np_testing
-import PIL.Image as PILImage
 
 from typing_extensions import Self
 
 from ncore.impl.common.transformations import PoseGraphInterpolator
 from ncore.impl.data import util
-from ncore.impl.data.deprecation import NCoreDeprecationWarning
 from ncore.impl.data.types import (
     _CAMERA_MODEL_PARAMETERS_BY_TYPE,
     _EXTERNAL_DISTORTION_PARAMETERS_BY_TYPE,
@@ -41,7 +37,6 @@ from ncore.impl.data.types import (
     EXTERNAL_DISTORTION_TYPE_KEY,
     CameraLabelDescriptor,
     CameraModelParameters,
-    EncodedImageData,  # ty: ignore[deprecated]
     ExternalDistortionParameters,
     FThetaCameraModelParameters,
     IdealPinholeCameraModelParameters,
@@ -368,55 +363,6 @@ class TestPointCloud(unittest.TestCase):
         # (0,1,0) rotated +90° Z -> (-1,0,0)
         pc_b = pc_world.transform("sensor_b", 0, pg)
         np_testing.assert_allclose(pc_b.get_attribute("normal"), [[-1.0, 0.0, 0.0]], atol=1e-6)
-
-
-def _encode_png(arr: np.ndarray) -> bytes:
-    buf = io.BytesIO()
-    PILImage.fromarray(arr, mode="RGB").save(buf, format="PNG")
-    return buf.getvalue()
-
-
-class TestEncodedImageData(unittest.TestCase):
-    """Tests for EncodedImageData decode (deprecated: constructing it warns)."""
-
-    def _data(self, png: bytes) -> EncodedImageData:  # ty: ignore[deprecated]
-        with self.assertWarnsRegex(NCoreDeprecationWarning, "use ncore.data.camera_codecs.EncodedImage"):
-            return EncodedImageData(png, "PNG")  # ty: ignore[deprecated]
-
-    @staticmethod
-    def _sample_png() -> bytes:
-        rng = np.random.default_rng(0)
-        return _encode_png(rng.integers(0, 256, size=(8, 8, 3), dtype=np.uint8))
-
-    def test_decode_roundtrip(self) -> None:
-        """get_decoded_image() returns a usable image of the expected size."""
-        image = self._data(self._sample_png()).get_decoded_image()
-        self.assertEqual(np.asarray(image.convert("RGB")).shape, (8, 8, 3))
-
-    def test_decode_is_memoized(self) -> None:
-        """Repeated calls return the same decoded object (per-instance memoization)."""
-        image_data = self._data(self._sample_png())
-        self.assertIs(image_data.get_decoded_image(), image_data.get_decoded_image())
-
-    def test_pickle_does_not_warn(self) -> None:
-        data = pickle.loads(pickle.dumps(self._data(self._sample_png())))
-        self.assertEqual(data.get_encoded_image_format(), "PNG")
-
-    def test_memoization_survives_interleaved_instances(self) -> None:
-        """Memoization is stable across interleaved use of other instances.
-
-        Guards against regressing to a method-level ``lru_cache(maxsize=1)``,
-        whose single global slot would be evicted by the intervening
-        ``other`` call, so ``first.get_decoded_image()`` would re-decode and
-        return a different object on the second call.
-        """
-        png = self._sample_png()
-        first = self._data(png)
-        other = self._data(png)
-        a1 = first.get_decoded_image()
-        other.get_decoded_image()  # would evict a method-level maxsize=1 cache
-        a2 = first.get_decoded_image()
-        self.assertIs(a1, a2)
 
 
 def _ftheta(**overrides: Any) -> FThetaCameraModelParameters:
