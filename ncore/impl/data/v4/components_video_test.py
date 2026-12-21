@@ -294,7 +294,7 @@ def test_async_reads() -> None:
     timestamps = [int(_timestamps(rank)[1]) for rank in (0, 8, 14)]
     expected = [image.to_numpy() for image in reader.get_images(timestamps, decoders={"video": _DecoderOfPackets()})]
     decoder = _DecoderOfPackets()
-    reader.set_video_cache_parameters(None)
+    reader.set_video_frame_cache(VideoFrameCache())
 
     async def read() -> Tuple[List[np.ndarray], int]:
         images = await reader.get_images_async(timestamps, decoders={"video": decoder})

@@ -1099,8 +1099,9 @@ class CameraLabelsProtocol(Protocol):
             with ``decoders``, see :mod:`ncore.data.camera_codecs`)."""
             raise NotImplementedError
 
-        def get_encoded_data(self) -> Optional[bytes]:
-            """Return raw encoded bytes for IMAGE_ENCODED labels, or None for RAW labels."""
+        def get_encoded_data(self) -> Optional[EncodedImage]:
+            """Returns the encoded image of IMAGE_ENCODED labels (decode it with ``.decode(decoders)``), None for RAW
+            labels."""
             raise NotImplementedError
 
     def get_label(self, timestamp_us: int) -> CameraLabelHandleProtocol:
@@ -1305,8 +1306,8 @@ class AsyncCameraLabelsProtocol(CameraLabelsProtocol, Protocol):
             """Loads and returns the label data as a numpy array, read asynchronously (see :meth:`get_data`)"""
             raise NotImplementedError
 
-        async def get_encoded_data_async(self) -> Optional[bytes]:
-            """Returns raw encoded bytes for IMAGE_ENCODED labels (None for RAW labels), read asynchronously"""
+        async def get_encoded_data_async(self) -> Optional[EncodedImage]:
+            """Returns the encoded image of IMAGE_ENCODED labels (None for RAW labels), read asynchronously"""
             raise NotImplementedError
 
     def get_label(self, timestamp_us: int) -> AsyncCameraLabelsProtocol.CameraLabelHandleProtocol:

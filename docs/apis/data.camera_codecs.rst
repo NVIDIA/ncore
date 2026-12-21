@@ -363,8 +363,8 @@ Reads decode each GOP of their frames once, and cache decoded images per camera 
   :attr:`~VideoFrameCache.Parameters.Mode.ALWAYS` also caches the images random reads decode.
 
 ``SequenceLoaderV4(..., video_cache_parameters=...)`` applies parameters to all its video cameras, and
-``VideoCameraSensorComponent.Reader.set_video_cache_parameters(...)`` changes them on a reader (dropping the images
-cached so far).
+``VideoCameraSensorComponent.Reader.set_video_frame_cache(VideoFrameCache(parameters))`` changes them on a reader
+(dropping the images cached so far).
 
 Consumers opening readers anew for each read keep the cache across reads by assigning one cache to the readers of a
 video (``VideoFrameCache(parameters)``, ``set_video_frame_cache``): the readers then share its cached images and

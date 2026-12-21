@@ -309,3 +309,14 @@ def test_unsupported_image_encodings_name_the_decoders_reason() -> None:
     with pytest.raises(LookupError) as raised:
         image.decode({"image": decoder})
     assert str(raised.value) == f"The image decoder {decoder!r} doesn't decode png images: only jpeg"
+
+
+def test_decoder_parameters_are_keyword_only() -> None:
+    """The parameters of the built-in video decoders are keyword-only"""
+    import inspect
+
+    from ncore.data.camera_codecs import PyAVDecoder, PyNvVideoCodecDecoder
+
+    for decoder in (PyNvVideoCodecDecoder, PyAVDecoder):
+        parameters = list(inspect.signature(decoder.__init__).parameters.values())[1:]
+        assert parameters and all(p.kind is p.KEYWORD_ONLY for p in parameters), decoder

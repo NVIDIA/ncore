@@ -93,17 +93,17 @@ def test_encoding_attrs() -> None:
         "bit_depth": 8,
         "color": {"matrix": "bt601", "range": "full"},
     }
-    assert encoding.to_attrs() == attrs
-    assert VideoEncoding.from_attrs(attrs) == encoding
-    encoding.check_supported()
-    dataclasses.replace(encoding, bit_depth=10).check_supported()
+    assert encoding._to_attrs() == attrs
+    assert VideoEncoding._from_attrs(attrs) == encoding
+    encoding._check_supported()
+    dataclasses.replace(encoding, bit_depth=10)._check_supported()
     for invalid in (
         dataclasses.replace(encoding, width=63),
         dataclasses.replace(encoding, chroma_format=VideoEncoding.ChromaFormat.YUV422),
         dataclasses.replace(encoding, bit_depth=9),
     ):
         with pytest.raises(ValueError):
-            invalid.check_supported()
+            invalid._check_supported()
 
 
 def test_clip_wanted_frames() -> None:

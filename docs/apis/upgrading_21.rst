@@ -189,6 +189,21 @@ Writers
 * ``store_image`` no longer checks its ``image`` argument's type at runtime (a migration aid of NCore 20.2): pass an
   ``EncodedImage``, as its annotation states.
 
+Other Changes
+-------------
+
+* ``CameraLabelHandle.get_encoded_data()`` (``_async``) returns the :class:`~ncore.data.camera_codecs.EncodedImage` of
+  image-encoded labels (was its bytes: ``.data``), as the encoded reads of images and masks; decode it with
+  ``.decode(decoders)``.
+* ``SequenceLoaderV4.CameraKind`` is removed: use :class:`ncore.data.CameraKind` (the same class).
+* ``VideoCameraSensorComponent.Reader.set_video_cache_parameters(parameters)`` is removed: use
+  ``set_video_frame_cache(VideoFrameCache(parameters))``.
+* The parameters of :class:`~ncore.data.camera_codecs.PyNvVideoCodecDecoder` and
+  :class:`~ncore.data.camera_codecs.PyAVDecoder` are keyword-only (e.g., ``PyAVDecoder(conversion=...)``).
+* Internals of the stored format and of the frame cache are private: ``VideoEncoding.to_attrs`` / ``from_attrs`` /
+  ``in_band_encodings`` / ``check_supported`` and ``VideoFrameCache.decode_images`` (``_async``), which only the
+  component readers / writers use. Writers check the encodings they store, as before.
+
 Removed Deprecated APIs
 -----------------------
 

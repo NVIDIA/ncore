@@ -446,8 +446,8 @@ Encoding
   Transparent quantization of raw labels is supported optionally
   (e.g., float32 depth quantized to uint16 with scale/offset).
 * ``IMAGE_ENCODED`` -- Pre-encoded image bytes (PNG, JPEG) stored as a 1-D
-  uint8 array with no compression. Consumers can call ``get_encoded_data()`` for raw
-  bytes (GPU-based decoding) or ``get_data()`` for Pillow-decoded numpy arrays.
+  uint8 array with no compression. Consumers can call ``get_encoded_data()`` for the encoded
+  image (an ``EncodedImage``, e.g. for GPU-based decoding) or ``get_data()`` for decoded numpy arrays.
 
 Instance naming convention
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^

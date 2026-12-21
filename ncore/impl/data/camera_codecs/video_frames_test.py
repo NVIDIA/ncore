@@ -81,8 +81,8 @@ class _SourceCache:
     def __init__(self, source: FakeSource, parameters: Optional[VideoFrameCache.Parameters] = None) -> None:
         self._source, self.cache = source, VideoFrameCache(parameters)
 
-    def decode_images(self, frame_indices: Sequence[int], decoder: VideoDecoder) -> Dict[int, DLPackArray]:
-        return self.cache.decode_images(self._source, frame_indices, decoder)
+    def _decode_images(self, frame_indices: Sequence[int], decoder: VideoDecoder) -> Dict[int, DLPackArray]:
+        return self.cache._decode_images(self._source, frame_indices, decoder)
 
 
 AUTO, ALWAYS = VideoFrameCache.Parameters(), VideoFrameCache.Parameters(mode=VideoFrameCache.Parameters.Mode.ALWAYS)
@@ -90,7 +90,7 @@ AUTO, ALWAYS = VideoFrameCache.Parameters(), VideoFrameCache.Parameters(mode=Vid
 
 def test_batch_decodes_each_gop_once() -> None:
     decoder = FakeDecoder()
-    images = _SourceCache(FakeSource()).decode_images([9, 1, 2, 10, 5], decoder)
+    images = _SourceCache(FakeSource())._decode_images([9, 1, 2, 10, 5], decoder)
     assert list(images) == [9, 1, 2, 10, 5]
     assert _values(images) == {f: f for f in images}
     assert decoder.wanted() == [[1, 2], [5], [9, 10]]
@@ -136,7 +136,7 @@ def test_caching(
         decoder = FakeDecoder()
         frame_cache = _SourceCache(FakeSource(), cache)
         for frames in reads:
-            assert _values(frame_cache.decode_images(frames, decoder)) == {frame: frame for frame in frames}
+            assert _values(frame_cache._decode_images(frames, decoder)) == {frame: frame for frame in frames}
         return frame_cache, decoder
 
     assert replay()[1].wanted() == decoded
@@ -148,7 +148,7 @@ def test_caching(
         last_decoded = max((frame for frames in decoded for frame in frames if frame // 4 == gop), default=None)
         decodes_before = len(decoder.clips)
         if last_decoded is not None:
-            frame_cache.decode_images([last_decoded], decoder)
+            frame_cache._decode_images([last_decoded], decoder)
             if len(decoder.clips) == decodes_before:
                 probed_cached.append(gop)
     assert probed_cached == cached
@@ -172,7 +172,7 @@ def test_read_history_per_thread() -> None:
     def read(start: int) -> None:
         for frame, step in zip(range(start, start + 4), steps):
             step.wait()  # the threads read alternately
-            frame_cache.decode_images([frame], decoder)
+            frame_cache._decode_images([frame], decoder)
 
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
         list(pool.map(read, (0, 8)))
@@ -187,8 +187,8 @@ def test_concurrent_random_and_sequential_reads() -> None:
     frame_cache = _SourceCache(FakeSource())
     frames = [frame for _ in range(20) for frame in (7, 2, 11, 0, 5)]
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
-        randoms = pool.map(lambda frame: _values(frame_cache.decode_images([frame], shared)), frames)
-        sequence = pool.submit(lambda: [_values(frame_cache.decode_images([f], sequential)) for f in range(12)])
+        randoms = pool.map(lambda frame: _values(frame_cache._decode_images([frame], shared)), frames)
+        sequence = pool.submit(lambda: [_values(frame_cache._decode_images([f], sequential)) for f in range(12)])
         assert list(randoms) == [{frame: frame} for frame in frames]
         assert sequence.result() == [{frame: frame} for frame in range(12)]
     assert sequential.wanted() == [[0], [1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]]
@@ -198,8 +198,8 @@ def test_cache_never_serves_images_of_another_decoder_with_the_same_id() -> None
     first, second = FakeDecoder(), FakeDecoder()
     with unittest.mock.patch(f"{VideoFrameCache.__module__}.id", create=True, side_effect=lambda o: 42):
         cache = _SourceCache(FakeSource(), ALWAYS)
-        cache.decode_images([0], first)
-        cache.decode_images([0], second)
+        cache._decode_images([0], first)
+        cache._decode_images([0], second)
     assert len(second.clips) == 1
 
 
@@ -217,14 +217,14 @@ def test_reads_of_frames_being_decoded_wait_for_the_decode() -> None:
     decoder = BlockingDecoder()
     frame_cache = _SourceCache(FakeSource(), ALWAYS)
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
-        first = pool.submit(frame_cache.decode_images, [1], decoder)
+        first = pool.submit(frame_cache._decode_images, [1], decoder)
         assert decoding.wait(timeout=10)
-        second = pool.submit(frame_cache.decode_images, [1], decoder)
+        second = pool.submit(frame_cache._decode_images, [1], decoder)
         release.set()
         assert _values(first.result(timeout=10)) == _values(second.result(timeout=10)) == {1: 1}
     # One decode; the frame stays cached once the decode is done
     assert decoder.wanted() == [[1]]
-    assert _values(frame_cache.decode_images([1], decoder)) == {1: 1} and decoder.wanted() == [[1]]
+    assert _values(frame_cache._decode_images([1], decoder)) == {1: 1} and decoder.wanted() == [[1]]
 
 
 @pytest.mark.parametrize("cache", [AUTO, ALWAYS, VideoFrameCache.Parameters(gops=0)])
@@ -241,7 +241,7 @@ def test_reads_decode_concurrently(cache: VideoFrameCache.Parameters, frames: Tu
 
     frame_cache, decoder = _SourceCache(FakeSource(), cache), MeetingDecoder()
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
-        results = list(pool.map(lambda frame: _values(frame_cache.decode_images([frame], decoder)), frames))
+        results = list(pool.map(lambda frame: _values(frame_cache._decode_images([frame], decoder)), frames))
     assert results == [{frame: frame} for frame in frames]
 
 
@@ -258,16 +258,16 @@ def test_shared_decoder_reads_clips_concurrently() -> None:
 
     frame_cache, decoder = _SourceCache(MeetingSource(), VideoFrameCache.Parameters(gops=0)), FakeDecoder()
     with concurrent.futures.ThreadPoolExecutor(len(reads)) as pool:
-        results = list(pool.map(lambda frame: _values(frame_cache.decode_images([frame], decoder)), reads))
+        results = list(pool.map(lambda frame: _values(frame_cache._decode_images([frame], decoder)), reads))
     assert results == [{frame: frame} for frame in reads]
 
 
 def test_forked_processes_reset_the_cache() -> None:
     decoder = FakeDecoder()
     cache = _SourceCache(FakeSource(), ALWAYS)
-    cache.decode_images([0], decoder)
+    cache._decode_images([0], decoder)
     with unittest.mock.patch.object(os, "getpid", return_value=os.getpid() + 1):
-        cache.decode_images([0], decoder)
+        cache._decode_images([0], decoder)
     assert len(decoder.clips) == 2
 
 
@@ -277,7 +277,7 @@ def test_decoders_return_one_image_per_wanted_frame() -> None:
             return super().decode_clip(clip)[:-1]
 
     with pytest.raises(RuntimeError, match="returned 1 images for 2 wanted frames"):
-        _SourceCache(FakeSource()).decode_images([1, 2], DroppingDecoder())
+        _SourceCache(FakeSource())._decode_images([1, 2], DroppingDecoder())
 
 
 class _StructuralDecoder:
@@ -294,7 +294,7 @@ def test_structural_video_decoders() -> None:
     """Decoders implementing the protocol structurally decode, and reads name their reason for unsupported
     encodings"""
     decoder = _StructuralDecoder()
-    assert _values(_SourceCache(FakeSource()).decode_images([1, 5], decoder)) == {1: 1, 5: 5}
+    assert _values(_SourceCache(FakeSource())._decode_images([1, 5], decoder)) == {1: 1, 5: 5}
     assert decoders.video_decoder(ENCODING, {"video": decoder}) is decoder
     av1 = VideoEncoding(VideoEncoding.Codec.AV1, 4, 2)
     with pytest.raises(LookupError) as raised:

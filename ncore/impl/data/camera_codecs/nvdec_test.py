@@ -213,7 +213,7 @@ def test_automatic_caching_reads(name: str) -> None:
     def read(
         frames: Sequence[int], cache: VideoFrameCache.Parameters = VideoFrameCache.Parameters()
     ) -> List[Tuple[int, ...]]:
-        reader.set_video_cache_parameters(cache)
+        reader.set_video_frame_cache(VideoFrameCache(cache))
         decoder = _RecordingDecoder()
         for frame in frames:
             (image,) = reader.get_images([int(reader.frames_timestamps_us[frame, 1])], decoders={"video": decoder})
@@ -430,7 +430,7 @@ def test_containers_to_images(container: str) -> None:
     decoder = _decoder()
     timestamps = [int(t) for t in reader.frames_timestamps_us[:, 1]]
     batch = [md5(image) for image in reader.get_images(timestamps, decoders={"video": decoder})]
-    reader.set_video_cache_parameters(VideoFrameCache.Parameters(gops=0))
+    reader.set_video_frame_cache(VideoFrameCache(VideoFrameCache.Parameters(gops=0)))
     backwards = [md5(reader.get_image(t, decoders={"video": decoder})) for t in reversed(timestamps)]
     assert batch == backwards[::-1] == list(fixture["yuv_md5"])
 
