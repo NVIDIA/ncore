@@ -56,7 +56,7 @@ Camera component writers store frames from an :class:`EncodedImage` (storing the
 
 .. code-block:: python
 
-   writer.store_image(EncodedImage(data, "jpeg"), frame_timestamps_us, generic_data={}, generic_meta_data={})
+   writer.store_image(EncodedImage(data, "jpeg"), frame_timestamps_us)  # optional: generic_data, generic_meta_data
 
 Decoders
 --------
@@ -130,8 +130,8 @@ with the ``"image"`` decoder to their stored values, and never need ``as_rgb()``
 
 Masks are stored encoded, as frames: ``get_encoded_masks()`` (sensors) / ``get_camera_encoded_mask(s)(...)``
 (``MasksComponent.Reader``) return them as stored, and ``MasksComponent.Writer.store_camera_masks`` stores
-:class:`EncodedImage` values as they are (PIL images: encoded as PNG), so copies are byte-identical (palettes
-included):
+:class:`EncodedImage` values as they are (encode PIL images first, e.g. as PNG), so copies are byte-identical
+(palettes included):
 
 .. code-block:: python
 

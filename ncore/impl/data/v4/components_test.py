@@ -113,6 +113,13 @@ def _record_store_reads(store_type: Literal["itar", "directory"], read_keys: Lis
 
 #: Store types and zarr formats of the component tests (zarr formats unsupported by the installed zarr-python version are
 #: skipped)
+def _png_mask(image: PILImage.Image) -> EncodedImage:
+    """A mask image encoded as PNG"""
+    with io.BytesIO() as buffer:
+        image.save(buffer, format="png", optimize=True)
+        return EncodedImage(buffer.getvalue(), "png")
+
+
 STORE_TYPES_AND_ZARR_FORMATS = [
     (store_type, zarr_format)
     for store_type in ("itar", "directory")
@@ -413,7 +420,7 @@ class TestData4Reload(unittest.TestCase):
         masks_writer.store_camera_masks(
             ref_camera_id,
             {
-                (ref_camera_mask_name := "default"): (
+                (ref_camera_mask_name := "default"): _png_mask(
                     ref_camera_mask_image := PILImage.fromarray(
                         np.random.default_rng().random((3840, 2160)) > 0.5
                     ).resize((480, 270))
@@ -4281,8 +4288,6 @@ class TestCameraImages(unittest.TestCase):
             self._store("jpg", 2)
         with self.assertRaisesRegex(ValueError, "Unsupported image codec 'ppm'"):
             self._store("ppm", 2)
-        with self.assertRaisesRegex(TypeError, "takes an EncodedImage, got bytes"):
-            self.camera_writer.store_image(cast(EncodedImage, self._png()), timestamps, {}, {})
 
         camera_reader = self._reader()
         self.assertEqual(camera_reader.image_encoding, ImageEncoding(ImageEncoding.Codec.PNG))
@@ -4379,7 +4384,7 @@ class TestMasksAndImageLabels(unittest.TestCase):
         )
         self.images = _palette_and_bilevel_images()
         masks_writer = writer.register_component_writer(MasksComponent.Writer, "default", "masks")
-        masks_writer.store_camera_masks("camera", self.images)
+        masks_writer.store_camera_masks("camera", {name: _png_mask(image) for name, image in self.images.items()})
         descriptor = CameraLabelDescriptor(
             camera_id="camera",
             label_type=LabelType.SEGMENTATION_SEMANTIC,
@@ -4447,3 +4452,50 @@ class TestMasksAndImageLabels(unittest.TestCase):
         for data in (label.get_data(decoders=decoders), asyncio.run(label.get_data_async(decoders=decoders))):
             self.assertEqual(data.shape, (4, 6))
             self.assertTrue((data == 7).all())
+
+
+class TestOptionalGenericData(unittest.TestCase):
+    """Omitting the generic (meta) data of writers stores exactly what empty generic (meta) data stores"""
+
+    @staticmethod
+    def _write(directory: str, explicit: bool) -> Dict[str, bytes]:
+        """Writes a sequence of an image camera, a lidar and a radar frame (with empty generic data and meta-data, or
+        omitting them), returning the stored files' contents by relative path"""
+        import pathlib
+
+        data: Optional[Dict[str, np.ndarray]] = {} if explicit else None
+        meta: Optional[JsonDocument] = {} if explicit else None
+        writer = SequenceComponentGroupsWriter(
+            output_dir_path=UPath(directory),
+            store_base_name="seq",
+            sequence_id="seq",
+            sequence_timestamp_interval_us=HalfClosedInterval(0, 10_001),
+            generic_meta_data=meta,
+            store_type="directory",
+        )
+        timestamps = np.array([1_000, 1_001], dtype=np.uint64)
+        png = io.BytesIO()
+        PILImage.fromarray(np.zeros((4, 6, 3), dtype=np.uint8)).save(png, format="png")
+        camera = writer.register_component_writer(ImageCameraSensorComponent.Writer, "camera")
+        lidar = writer.register_component_writer(LidarSensorComponent.Writer, "lidar")
+        radar = writer.register_component_writer(RadarSensorComponent.Writer, "radar")
+        direction = np.array([[1.0, 0.0, 0.0]] * 2, dtype=np.float32)
+        distance = np.ones((1, 2), dtype=np.float32)
+        ray_timestamps = np.array([1_000, 1_001], dtype=np.uint64)
+        if explicit:
+            camera.store_image(EncodedImage(png.getvalue(), "png"), timestamps, data, meta)
+            lidar.store_frame(direction, ray_timestamps, None, distance, distance, timestamps, data, meta)
+            radar.store_frame(direction, ray_timestamps, distance, timestamps, data, meta)
+        else:  # (omitted)
+            camera.store_image(EncodedImage(png.getvalue(), "png"), timestamps)
+            lidar.store_frame(direction, ray_timestamps, None, distance, distance, timestamps)
+            radar.store_frame(direction, ray_timestamps, distance, timestamps)
+        writer.finalize()
+        root = pathlib.Path(directory)
+        return {str(path.relative_to(root)): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
+
+    def test_none_stores_as_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as explicit, tempfile.TemporaryDirectory() as omitted:
+            stored = self._write(explicit, explicit=True)
+            self.assertTrue(any("generic_data" in path for path in stored))
+            self.assertEqual(self._write(omitted, explicit=False), stored)

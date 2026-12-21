@@ -15,17 +15,17 @@
 
 """Utility functions for Physical AI data processing."""
 
-import io
 import json
 
 from typing import Any, Dict, Tuple, cast
 
 import numpy as np
 import pandas as pd
-import PIL.Image as PILImage
 
 from scipy.spatial.transform import Rotation
 from upath import UPath
+
+from ncore.data.camera_codecs import EncodedImage
 
 
 def filter_ego_vehicle_points(
@@ -262,12 +262,12 @@ def parse_camera_intrinsics(df: pd.DataFrame, clip_id: str, sensor_presence: pd.
         intrinsics[sensor_name] = {
             "model_type": row["model_type"].iloc[0],
             "model_parameters": json.loads(row["model_parameters"].iloc[0]),
-            "ego_mask_image": None,  # Placeholder for ego mask image
+            "ego_mask_image": None,  # Placeholder for the ego mask (an encoded PNG image)
         }
 
         # Load ego mask image if available
         if len(ego_mask_image_png := row["ego_mask_image_png"].iloc[0]) > 0:
-            intrinsics[sensor_name]["ego_mask_image"] = PILImage.open(io.BytesIO(ego_mask_image_png), formats=["PNG"])
+            intrinsics[sensor_name]["ego_mask_image"] = EncodedImage(bytes(ego_mask_image_png), "png")
 
     return intrinsics
 
