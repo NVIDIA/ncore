@@ -47,10 +47,9 @@ types:
 * :class:`~ncore.data.v4.IntrinsicsComponent` - Camera and lidar intrinsic
   calibration parameters
 * :class:`~ncore.data.v4.MasksComponent` - Static masks associated with sensors
-* :class:`~ncore.data.v4.ImageCameraSensorComponent` - Camera frame data including
-  images
-* :class:`~ncore.data.v4.VideoCameraSensorComponent` - Camera frame data of
-  video cameras (the recorded H.264 / HEVC / AV1 bitstream)
+* :class:`~ncore.data.v4.CameraSensorComponent` - Camera frame data: image cameras
+  (an encoded image per frame, component version v1) and video cameras (the
+  recorded H.264 / HEVC / AV1 bitstream, component version v2)
 * :class:`~ncore.data.v4.LidarSensorComponent` - Lidar frame data including
   point clouds
 * :class:`~ncore.data.v4.RadarSensorComponent` - Radar frame data including
@@ -219,7 +218,12 @@ Sensor components (cameras, lidars, radars) share a common frame-based structure
                    ├── {attrs: generic_meta_data}
                    └── {named datasets}...
 
-*Camera Sensor Frames*:
+*Camera Sensor Frames*: the ``cameras`` component stores cameras of both kinds, told apart by their component
+version: *image cameras* (v1) store an encoded image per frame, *video cameras* (v2) the video of their frames. A
+component attribute ``storage`` states the layout of v2 cameras (``"video"``): readers reject v2 cameras of other
+layouts, and skip cameras of versions they don't know (logged), e.g. written by newer versions of NCore.
+
+Image cameras (v1):
 
 .. code-block:: text
 
@@ -227,13 +231,15 @@ Sensor components (cameras, lidars, radars) share a common frame-based structure
    ├── image () |Sx  (encoded image, attrs: format: str)
    └── generic_data/...
 
-*Video Camera Sensor Frames* (see :ref:`video_cameras`): frames as above without images; the video is stored GOP-wise,
-its index in the attributes of the ``video`` group (part of the consolidated metadata: opening a camera reads no
-arrays). Index integers are int64, as frame index -1 marks decode-only packets. Video cameras require NCore 20.2.
+Video cameras (v2, see :ref:`video_cameras`): frames as above without images; the video is stored GOP-wise, its index
+in the attributes of the ``video`` group (part of the consolidated metadata: opening a camera reads no arrays). Index
+integers are int64, as frame index -1 marks decode-only packets. Video cameras require NCore 21 (NCore 20.1 skips
+them).
 
 .. code-block:: text
 
-   video_cameras/{camera_id}/
+   cameras/{camera_id}/
+   ├── {component_meta_data: component_version: "v2", storage: "video"}
    ├── frames/...  (timestamps / generic data, as for image cameras)
    └── video/
        ├── {attrs}

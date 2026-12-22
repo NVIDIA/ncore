@@ -37,8 +37,8 @@ from upath import UPath
 from ncore.impl.data import nodes, types
 from ncore.impl.data.json_types import JsonDocument
 from ncore.impl.data.v4.components import (
+    CameraSensorComponent,
     CuboidsComponent,
-    ImageCameraSensorComponent,
     IntrinsicsComponent,
     LidarSensorComponent,
     MasksComponent,
@@ -47,6 +47,12 @@ from ncore.impl.data.v4.components import (
     SequenceComponentGroupsReader,
     SequenceComponentGroupsWriter,
 )
+
+
+def _image(reader: CameraSensorComponent.Reader) -> CameraSensorComponent.ImageStorageReader:
+    """The image storage of an image camera's reader"""
+    assert reader.image_storage is not None
+    return reader.image_storage
 
 
 _RUNFILES = Runfiles.Create()
@@ -120,8 +126,8 @@ class SequenceSummary:
     sensors: Dict[str, List[SensorFrame]] = dataclasses.field(default_factory=dict)
 
 
-def _camera_frame(cameras: ImageCameraSensorComponent.Reader, ts: int) -> CameraFrame:
-    image = cameras.get_encoded_image(ts)
+def _camera_frame(cameras: CameraSensorComponent.Reader, ts: int) -> CameraFrame:
+    image = _image(cameras).get_encoded_image(ts)
     return CameraFrame(
         ts,
         image.encoding.codec.value,
@@ -200,7 +206,7 @@ def _summary(reader: SequenceComponentGroupsReader, subsampled: bool = False, fr
             for camera_id in masks._group.group("cameras").keys()
         }
 
-    for name, cameras in sorted(reader.open_component_readers(ImageCameraSensorComponent.Reader).items()):
+    for name, cameras in sorted(reader.open_component_readers(CameraSensorComponent.Reader).items()):
         out.cameras[name] = [_camera_frame(cameras, int(ts)) for ts in selected(cameras.frames_timestamps_us)[:, 1]]
 
     for name, sensor in _sensor_readers(reader):
@@ -222,10 +228,10 @@ async def _summary_async(reader: SequenceComponentGroupsReader) -> SequenceSumma
                 images[camera_id][mask_name] = mask.to_numpy().tobytes()
         return images
 
-    async def camera_frame(cameras: ImageCameraSensorComponent.Reader, ts: int) -> CameraFrame:
+    async def camera_frame(cameras: CameraSensorComponent.Reader, ts: int) -> CameraFrame:
         names = sorted(cameras.get_frame_generic_data_names(ts))
         image, generic = await asyncio.gather(
-            cameras.get_encoded_image_async(ts),
+            _image(cameras).get_encoded_image_async(ts),
             asyncio.gather(*(cameras.get_frame_generic_data_async(ts, n) for n in names)),
         )
         return CameraFrame(
@@ -259,7 +265,7 @@ async def _summary_async(reader: SequenceComponentGroupsReader) -> SequenceSumma
 
     for name, masks_reader in sorted(reader.open_component_readers(MasksComponent.Reader).items()):
         out.masks[name] = await masks(masks_reader)
-    for name, cameras in sorted(reader.open_component_readers(ImageCameraSensorComponent.Reader).items()):
+    for name, cameras in sorted(reader.open_component_readers(CameraSensorComponent.Reader).items()):
         out.cameras[name] = list(
             await asyncio.gather(*(camera_frame(cameras, int(ts)) for ts in cameras.frames_timestamps_us[:, 1]))
         )
@@ -386,14 +392,14 @@ def _copy_components(reader: SequenceComponentGroupsReader, writer: SequenceComp
             # The masks as stored, e.g., with their palettes
             masks_writer.store_camera_masks(camera_id, masks.get_camera_encoded_masks(camera_id))
 
-    for name, cameras in reader.open_component_readers(ImageCameraSensorComponent.Reader).items():
+    for name, cameras in reader.open_component_readers(CameraSensorComponent.Reader).items():
         camera_writer = writer.register_component_writer(
-            ImageCameraSensorComponent.Writer, name, name, cameras.generic_meta_data
+            CameraSensorComponent.ImageWriter, name, name, cameras.generic_meta_data
         )
         for frame_timestamps_us in _subsampled(cameras.frames_timestamps_us):
             ts = int(frame_timestamps_us[1])
             camera_writer.store_image(
-                image=cameras.get_encoded_image(ts),
+                image=_image(cameras).get_encoded_image(ts),
                 frame_timestamps_us=frame_timestamps_us,
                 generic_data={
                     n: cameras.get_frame_generic_data(ts, n) for n in cameras.get_frame_generic_data_names(ts)

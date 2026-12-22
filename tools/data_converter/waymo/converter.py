@@ -47,9 +47,9 @@ from ncore.data import (
 from ncore.data.camera_codecs import EncodedImage
 from ncore.data.v4 import (
     CameraLabelsComponent,
+    CameraSensorComponent,
     ComponentGroupAssignments,
     CuboidsComponent,
-    ImageCameraSensorComponent,
     IntrinsicsComponent,
     LidarSensorComponent,
     MasksComponent,
@@ -913,7 +913,7 @@ class WaymoConverter4(FileBasedDataConverter):
 
             # Create camera sensor writer
             camera_writer = self.store_writer.register_component_writer(
-                ImageCameraSensorComponent.Writer,
+                CameraSensorComponent.ImageWriter,
                 component_instance_name=camera_ncore_id,
                 group_name=self.component_groups.camera_component_groups.get(camera_ncore_id),
                 generic_meta_data={},

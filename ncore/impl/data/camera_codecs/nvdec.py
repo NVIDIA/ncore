@@ -264,7 +264,7 @@ class DemuxedVideo:
 
             video = DemuxedVideo.create("camera_front.mp4")
             frames = (
-                VideoCameraSensorComponent.Writer.Frame(packet, timestamps_of_rank(packet.display_rank))
+                CameraSensorComponent.VideoWriter.Frame(packet, timestamps_of_rank(packet.display_rank))
                 for packet in video.packets()
             )
             writer.store_video(video.encoding, video.codec_config, frames)

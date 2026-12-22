@@ -31,17 +31,16 @@ import pytest
 from python.runfiles import Runfiles
 from upath import UPath
 
-from ncore.data import OpenCVPinholeCameraModelParameters, ShutterType
+from ncore.data import CameraKind, OpenCVPinholeCameraModelParameters, ShutterType
 from ncore.data.camera_codecs import DemuxedVideo, VideoEncoding
 from ncore.data.v4 import (
+    CameraSensorComponent,
     ComponentGroupAssignments,
-    ImageCameraSensorComponent,
     IntrinsicsComponent,
     MasksComponent,
     PosesComponent,
     SequenceComponentGroupsReader,
     SequenceComponentGroupsWriter,
-    VideoCameraSensorComponent,
 )
 from ncore.geometry import HalfClosedInterval
 from tools.data_converter.pai import converter
@@ -130,11 +129,12 @@ def _convert(
 def test_video_cameras(camera_video_range: Literal["stated", "full"]) -> None:
     with tempfile.TemporaryDirectory() as directory:
         registered, reader = _convert(directory, "video", camera_video_range)
-        assert registered == [VideoCameraSensorComponent.Writer]
-        assert reader.open_component_readers(ImageCameraSensorComponent.Reader) == {}
-        camera = reader.open_component_readers(VideoCameraSensorComponent.Reader)[CAMERA_ID]
+        assert registered == [CameraSensorComponent.VideoWriter]
+        camera = reader.open_component_readers(CameraSensorComponent.Reader)[CAMERA_ID]
+        assert camera.kind is CameraKind.VIDEO
         np.testing.assert_array_equal(camera.frames_timestamps_us, np.stack([IN_RANGE - SHUTTER_DELAY_US, IN_RANGE], 1))
-        assert camera.video_encoding.color == VideoEncoding.Color(
+        assert camera.video_storage is not None
+        assert camera.video_storage.encoding.color == VideoEncoding.Color(
             VideoEncoding.Color.Matrix.BT709,
             VideoEncoding.Color.Range.LIMITED if camera_video_range == "stated" else VideoEncoding.Color.Range.FULL,
         )
@@ -149,9 +149,9 @@ def test_video_cameras(camera_video_range: Literal["stated", "full"]) -> None:
 def test_image_cameras() -> None:
     with tempfile.TemporaryDirectory() as directory:
         registered, reader = _convert(directory, "image")
-        assert registered == [ImageCameraSensorComponent.Writer]
-        assert reader.open_component_readers(VideoCameraSensorComponent.Reader) == {}
-        camera = reader.open_component_readers(ImageCameraSensorComponent.Reader)[CAMERA_ID]
+        assert registered == [CameraSensorComponent.ImageWriter]
+        camera = reader.open_component_readers(CameraSensorComponent.Reader)[CAMERA_ID]
+        assert camera.kind is CameraKind.IMAGE
         np.testing.assert_array_equal(camera.frames_timestamps_us[:, 1], IN_RANGE)
 
 
@@ -165,10 +165,9 @@ def test_formats_store_the_same_frames() -> None:
     for camera_format in ("image", "video"):
         with tempfile.TemporaryDirectory() as directory:
             _, reader = _convert(directory, camera_format, end_timestamps_us=end_timestamps_us)
-            reader_type = (
-                ImageCameraSensorComponent.Reader if camera_format == "image" else VideoCameraSensorComponent.Reader
-            )
-            timestamps.append(reader.open_component_readers(reader_type)[CAMERA_ID].frames_timestamps_us)
+            camera = reader.open_component_readers(CameraSensorComponent.Reader)[CAMERA_ID]
+            assert camera.kind.value == camera_format
+            timestamps.append(camera.frames_timestamps_us)
     in_range = end_timestamps_us[3:22]
     np.testing.assert_array_equal(timestamps[0], np.stack([in_range - SHUTTER_DELAY_US, in_range], 1))
     np.testing.assert_array_equal(timestamps[1], timestamps[0])

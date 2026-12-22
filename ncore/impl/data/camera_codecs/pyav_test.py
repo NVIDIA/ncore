@@ -32,12 +32,19 @@ from ncore.impl.data.camera_codecs.testing_fixtures import (
     FIXTURES,
     FIXTURES_BEYOND_NVDEC,
     NV12,
+    VideoByFrameIndex,
     md5,
     reference_p016,
     write_fixture,
 )
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoEncoding
 from ncore.impl.data.camera_codecs.yuv import YuvToRgb
+from ncore.impl.data.v4.components import CameraSensorComponent
+
+
+def _video(reader: CameraSensorComponent.Reader) -> VideoByFrameIndex:
+    """The video storage of a video camera's reader, by frame index"""
+    return VideoByFrameIndex(reader)
 
 
 def _reset_optional_dependencies() -> None:
@@ -70,11 +77,13 @@ def test_bit_exact_yuv(name: str) -> None:
     reader, reference = write_fixture(name)
     decoder = PyAVDecoder(conversion=NV12())
     count = reader.frames_count
-    assert count == len(reference) and decoder.supports(reader.video_encoding)
+    assert count == len(reference) and decoder.supports(_video(reader).encoding)
     for wanted in (list(range(count)), list(range(1, count, 3)), [count - 1, 2, 1, 5]):
-        assert _decode(decoder, reader.get_encoded_video_clips(wanted)) == {frame: reference[frame] for frame in wanted}
+        assert _decode(decoder, _video(reader).get_encoded_video_clips(wanted)) == {
+            frame: reference[frame] for frame in wanted
+        }
     for frame in range(count):
-        assert _decode(decoder, reader.get_encoded_video_clips([frame])) == {frame: reference[frame]}
+        assert _decode(decoder, _video(reader).get_encoded_video_clips([frame])) == {frame: reference[frame]}
 
 
 @pytest.mark.parametrize("name", ["h264_bframes", "hevc_open_gop", "av1", "hevc_10bit"])
@@ -84,7 +93,7 @@ def test_decode_only_packets(name: str) -> None:
     reader, reference = write_fixture(name, [0, count // 2, count - 1])
     decoder = PyAVDecoder(conversion=NV12())
     wanted = list(range(reader.frames_count))
-    assert _decode(decoder, reader.get_encoded_video_clips(wanted)) == dict(enumerate(reference))
+    assert _decode(decoder, _video(reader).get_encoded_video_clips(wanted)) == dict(enumerate(reference))
 
 
 @pytest.mark.parametrize("name", ["h264_bframes", "hevc_open_gop", "av1_10bit"])
@@ -95,7 +104,7 @@ def test_decoding_stops_at_the_wanted_frames(name: str) -> None:
     decoder = PyAVDecoder(conversion=NV12())
     av = importlib.import_module("av")
     for frame, stops_early in ((0, True), (reader.frames_count - 1, False)):
-        (clip,) = reader.get_encoded_video_clips([frame])
+        (clip,) = _video(reader).get_encoded_video_clips([frame])
         with unittest.mock.patch.object(av, "Packet", side_effect=av.Packet) as packets:
             assert _decode(decoder, [clip]) == {frame: reference[frame]}
         assert (packets.call_count < len(clip.packets)) is stops_early, (frame, packets.call_count)
@@ -109,7 +118,7 @@ def test_rgb_images() -> None:
     p016 = torch.from_numpy(np.concatenate([last_y, last_uv.reshape(last_y.shape[0] // 2, -1)]))
     full = YuvToRgb(sample_range=VideoEncoding.Color.Range.FULL)
     for conversion in (None, full):
-        expected = (conversion or YuvToRgb()).p016(p016, 10, reader.video_encoding.color).numpy()
+        expected = (conversion or YuvToRgb()).p016(p016, 10, _video(reader).encoding.color).numpy()
         last = int(reader.frames_timestamps_us[-1, 1])
         image = reader.get_image(last, decoders={"video": PyAVDecoder(conversion=conversion)})
         assert isinstance(image.to_numpy(), np.ndarray) and np.array_equal(image.to_numpy(), expected)
@@ -119,7 +128,7 @@ def test_concurrent_decodes_and_pickles() -> None:
     """Threads sharing a decoder decode concurrently with the right images; pickled decoders decode as well"""
     reader, reference = write_fixture("hevc_open_gop")
     decoder = pickle.loads(pickle.dumps(PyAVDecoder(conversion=NV12())))
-    clips = [clip for frame in range(reader.frames_count) for clip in reader.get_encoded_video_clips([frame])]
+    clips = [clip for frame in range(reader.frames_count) for clip in _video(reader).get_encoded_video_clips([frame])]
     with concurrent.futures.ThreadPoolExecutor(8) as pool:
         decoded = list(pool.map(lambda clip: _decode(decoder, [clip]), clips * 2))
     assert decoded == [{frame: reference[frame]} for frame in range(reader.frames_count)] * 2

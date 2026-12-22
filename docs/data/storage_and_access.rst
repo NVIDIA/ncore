@@ -203,7 +203,7 @@ V4 sequences are loaded by specifying one or more component store paths:
 
    from pathlib import Path
 
-   from ncore.data.v4 import ImageCameraSensorComponent, PosesComponent, SequenceComponentGroupsReader
+   from ncore.data.v4 import CameraSensorComponent, PosesComponent, SequenceComponentGroupsReader
 
    # Load sequence from multiple component stores
    reader = SequenceComponentGroupsReader([
@@ -213,7 +213,7 @@ V4 sequences are loaded by specifying one or more component store paths:
 
    # Access specific components
    poses_readers = reader.open_component_readers(PosesComponent.Reader)
-   camera_readers = reader.open_component_readers(ImageCameraSensorComponent.Reader)
+   camera_readers = reader.open_component_readers(CameraSensorComponent.Reader)  # image and video cameras
 
 Arrays returned by component readers are read-only views of the stored data (e.g., frame
 timestamps, ray bundles, poses): copy them (``np.array(data)``) before modifying them in place.
@@ -259,7 +259,7 @@ encoded video clips (``get_encoded_video_clips``, see :ref:`video_cameras`). ``c
 
 .. code-block:: python
 
-   for camera_id in loader.camera_ids:  # image cameras, then video cameras
+   for camera_id in loader.camera_ids:  # cameras of all kinds
        images = loader.get_camera_sensor(camera_id).get_images([0, 1, 2])  # [H, W, 3] RGB for video cameras
 
 .. _async_reads:

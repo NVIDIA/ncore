@@ -33,7 +33,7 @@ from upath import UPath
 from ncore.data import IdealPinholeCameraModelParameters, PointCloud, ShutterType
 from ncore.data.camera_codecs import EncodedImage
 from ncore.data.v4 import (
-    ImageCameraSensorComponent,
+    CameraSensorComponent,
     IntrinsicsComponent,
     PointCloudsComponent,
     PosesComponent,
@@ -64,7 +64,7 @@ def _write_sequence(directory: str) -> List[UPath]:
     )
     png = io.BytesIO()
     PILImage.fromarray(np.full((48, 64), GRAY, dtype=np.uint8), mode="L").save(png, format="png")
-    writer.register_component_writer(ImageCameraSensorComponent.Writer, "camera").store_image(
+    writer.register_component_writer(CameraSensorComponent.ImageWriter, "camera").store_image(
         image=EncodedImage(png.getvalue(), "png"),
         frame_timestamps_us=np.array([1_000, 2_000], dtype=np.uint64),
         generic_data={},

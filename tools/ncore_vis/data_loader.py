@@ -90,7 +90,7 @@ class DataLoader:
 
     @property
     def camera_ids(self) -> List[str]:
-        """All camera sensor IDs in the sequence (image cameras, then video cameras)."""
+        """All camera sensor IDs in the sequence, of all kinds."""
         return self._loader.camera_ids
 
     @property

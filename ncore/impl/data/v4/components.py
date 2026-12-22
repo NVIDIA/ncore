@@ -68,6 +68,7 @@ from ncore.impl.data.camera_codecs.decoders import CameraDecoders, video_decoder
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoEncoding, VideoPacket
 from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
+from ncore.impl.data.compat import CameraKind
 from ncore.impl.data.itar import DEFAULT_INDEX_TAIL_READ_SIZE, IndexTailRetention, check_index_tail_retention
 from ncore.impl.data.json_types import JsonDocument, JsonDocumentLike, to_json_document
 from ncore.impl.data.types import PointCloud
@@ -1725,133 +1726,6 @@ class BaseRayBundleSensorComponentReader(BaseSensorComponentReader):
         return await return_array.read_async((return_index, Ellipsis))
 
 
-class ImageCameraSensorComponent:
-    """Image camera sensor data component: cameras storing each frame as an encoded image"""
-
-    COMPONENT_NAME: str = "cameras"
-
-    class Writer(BaseSensorComponentWriter):
-        """Image camera sensor data component writer"""
-
-        @staticmethod
-        def get_component_name() -> str:
-            """Returns the base name of the current image camera sensor component"""
-            return ImageCameraSensorComponent.COMPONENT_NAME
-
-        @staticmethod
-        def get_component_version() -> str:
-            """Returns the version of the current image camera sensor component"""
-            return "v1"
-
-        def __init__(self, component_group: nodes.Group, sequence_timestamp_interval_us: HalfClosedInterval) -> None:
-            super().__init__(component_group, sequence_timestamp_interval_us)
-
-            # The image format of all frames (constant per component, set by the first frame)
-            self._image_format: Optional[str] = None
-
-        def finalize(self) -> None:
-            super().finalize()
-
-            if self._image_format is not None:
-                self._frames_group.update_attrs({"image_format": self._image_format})
-
-        def store_image(
-            self,
-            image: EncodedImage,
-            # start-of-frame / end-of-frame timestamps
-            frame_timestamps_us: npt.NDArray[np.uint64],
-            # generic per-frame data (key-value pairs, *not* dimension / dtype validated) and meta-data (None: empty)
-            generic_data: Optional[Dict[str, npt.NDArray[Any]]] = None,
-            generic_meta_data: Optional[JsonDocumentLike] = None,
-        ) -> "Self":
-            """Stores a frame with its encoded image (all frames of a camera share their image encoding)"""
-            image_format = image.encoding.codec.value
-
-            # All frames of a camera share their image format
-            if self._image_format is None:
-                self._image_format = image_format
-            elif image_format != self._image_format:
-                raise ValueError(
-                    f"All frames of a camera must share their image format, got image format {image_format!r} for a "
-                    f"camera with frames of image format {self._image_format!r}"
-                )
-
-            # Initialize frame
-            frame_group = self._store_base_frame(frame_timestamps_us, generic_data, generic_meta_data)
-
-            # Store image data (uncompressed, as already encoded)
-            frame_group.create_bytes_array("image", image.data, attributes={"format": image_format})
-
-            return self
-
-    class Reader(BaseSensorComponentReader):
-        """Image camera sensor data component reader (frames by their end-of-frame timestamps)"""
-
-        @staticmethod
-        def get_component_name() -> str:
-            """Returns the base name of the current component"""
-            return ImageCameraSensorComponent.COMPONENT_NAME
-
-        @staticmethod
-        def supports_component_version(version: str) -> bool:
-            """Returns true if the component version is supported by the reader"""
-            return version == "v1"
-
-        def _stored_image_format(self) -> Optional[str]:
-            frames_attrs = self._group.group("frames").attrs
-            return cast(str, frames_attrs["image_format"]) if "image_format" in frames_attrs else None
-
-        @functools.cached_property
-        def image_encoding(self) -> ImageEncoding:
-            """The encoding of the camera's images. Raises ValueError for cameras without frames and unsupported
-            codecs."""
-            image_format = self._stored_image_format()
-            if image_format is None:
-                # ncore <= 20.0 stores the format per frame only
-                if not self.frames_count:
-                    raise ValueError(f"The camera {self.instance_name!r} has no frames and no image encoding")
-                image_format = self._image_array(int(self._frames_timestamps_us[0, 1])).attr_str("format")
-            return ImageEncoding.parse(image_format)
-
-        def _image_array(self, timestamp_us: int) -> nodes.Array:
-            return self._group.array(self._frame_path(timestamp_us, "image"))
-
-        def get_encoded_image(self, timestamp_us: int) -> EncodedImage:
-            """Returns the frame's encoded image"""
-            return EncodedImage(self._image_array(timestamp_us).read_bytes(), self.image_encoding)
-
-        async def get_encoded_image_async(self, timestamp_us: int) -> EncodedImage:
-            """Asynchronous :meth:`get_encoded_image`"""
-            return EncodedImage(await self._image_array(timestamp_us).read_bytes_async(), self.image_encoding)
-
-        def get_images(
-            self, timestamps_us: Sequence[int], *, decoders: Optional[CameraDecoders] = None
-        ) -> List[DecodedImage]:
-            """Returns the decoded images of frames, in their order (see :mod:`ncore.data.camera_codecs`)"""
-            return EncodedImage.decode_all(
-                [self.get_encoded_image(timestamp_us) for timestamp_us in timestamps_us], decoders
-            )
-
-        async def get_images_async(
-            self, timestamps_us: Sequence[int], *, decoders: Optional[CameraDecoders] = None
-        ) -> List[DecodedImage]:
-            """Asynchronous :meth:`get_images` (read concurrently, decoded on a worker thread)"""
-            images = await asyncio.gather(
-                *(self.get_encoded_image_async(timestamp_us) for timestamp_us in timestamps_us)
-            )
-            return await run_in_thread(EncodedImage.decode_all, list(images), decoders)
-
-        def get_image(self, timestamp_us: int, *, decoders: Optional[CameraDecoders] = None) -> DecodedImage:
-            """Returns the decoded image of a frame (see :meth:`get_images`)"""
-            return self.get_images([timestamp_us], decoders=decoders)[0]
-
-        async def get_image_async(
-            self, timestamp_us: int, *, decoders: Optional[CameraDecoders] = None
-        ) -> DecodedImage:
-            """Asynchronous :meth:`get_image`"""
-            return (await self.get_images_async([timestamp_us], decoders=decoders))[0]
-
-
 class _VideoStreamFrame(Protocol):
     """A packet of a video to store, and the frame of its component it is (None, or timestamps outside of the sequence
     time range: a decode-only packet)"""
@@ -2282,15 +2156,78 @@ class _VideoStream:
             return [DecodedImage.shared(images[frame_index]) for frame_index in frame_indices]
 
 
-class VideoCameraSensorComponent:
-    """Camera sensor data component of video cameras: the camera's video bitstream as recorded (H.264 / HEVC / AV1,
-    without re-encoding), stored GOP-wise, with its packet index in the store's consolidated metadata (see
-    :ref:`data_formats` and :mod:`ncore.data.camera_codecs`)"""
+class CameraSensorComponent:
+    """Camera sensor data component: cameras storing each frame as an encoded image (*image cameras*, component
+    version v1) or the video bitstream of their recording as is (*video cameras*, component version v2: H.264 / HEVC /
+    AV1, without re-encoding, stored GOP-wise with its packet index in the store's consolidated metadata), see
+    :ref:`data_formats` and :mod:`ncore.data.camera_codecs`.
 
-    COMPONENT_NAME: str = "video_cameras"
+    :class:`ImageWriter` and :class:`VideoWriter` write the kinds; :class:`Reader` reads both.
+    """
 
-    class Writer(BaseSensorComponentWriter):
-        """Video camera sensor data component writer (see :meth:`store_video`)"""
+    COMPONENT_NAME: str = "cameras"
+
+    #: The component version of image cameras (private: the reader's kind tells the kinds apart)
+    _IMAGE_VERSION: str = "v1"
+    #: The component version of video cameras
+    _VIDEO_VERSION: str = "v2"
+
+    class ImageWriter(BaseSensorComponentWriter):
+        """Writer of image cameras: each frame as an encoded image (see :meth:`store_image`)"""
+
+        @staticmethod
+        def get_component_name() -> str:
+            """Returns the base name of the current camera sensor component"""
+            return CameraSensorComponent.COMPONENT_NAME
+
+        @staticmethod
+        def get_component_version() -> str:
+            """Returns the version of the image camera sensor component"""
+            return CameraSensorComponent._IMAGE_VERSION
+
+        def __init__(self, component_group: nodes.Group, sequence_timestamp_interval_us: HalfClosedInterval) -> None:
+            super().__init__(component_group, sequence_timestamp_interval_us)
+
+            # The image format of all frames (constant per component, set by the first frame)
+            self._image_format: Optional[str] = None
+
+        def finalize(self) -> None:
+            super().finalize()
+
+            if self._image_format is not None:
+                self._frames_group.update_attrs({"image_format": self._image_format})
+
+        def store_image(
+            self,
+            image: EncodedImage,
+            # start-of-frame / end-of-frame timestamps
+            frame_timestamps_us: npt.NDArray[np.uint64],
+            # generic per-frame data (key-value pairs, *not* dimension / dtype validated) and meta-data (None: empty)
+            generic_data: Optional[Dict[str, npt.NDArray[Any]]] = None,
+            generic_meta_data: Optional[JsonDocumentLike] = None,
+        ) -> "Self":
+            """Stores a frame with its encoded image (all frames of a camera share their image encoding)"""
+            image_format = image.encoding.codec.value
+
+            # All frames of a camera share their image format
+            if self._image_format is None:
+                self._image_format = image_format
+            elif image_format != self._image_format:
+                raise ValueError(
+                    f"All frames of a camera must share their image format, got image format {image_format!r} for a "
+                    f"camera with frames of image format {self._image_format!r}"
+                )
+
+            # Initialize frame
+            frame_group = self._store_base_frame(frame_timestamps_us, generic_data, generic_meta_data)
+
+            # Store image data (uncompressed, as already encoded)
+            frame_group.create_bytes_array("image", image.data, attributes={"format": image_format})
+
+            return self
+
+    class VideoWriter(BaseSensorComponentWriter):
+        """Writer of video cameras: the camera's video bitstream as recorded (see :meth:`store_video`)"""
 
         @dataclass(frozen=True)
         class Frame:
@@ -2306,13 +2243,13 @@ class VideoCameraSensorComponent:
 
         @staticmethod
         def get_component_name() -> str:
-            """Returns the base name of the current video camera sensor component"""
-            return VideoCameraSensorComponent.COMPONENT_NAME
+            """Returns the base name of the current camera sensor component"""
+            return CameraSensorComponent.COMPONENT_NAME
 
         @staticmethod
         def get_component_version() -> str:
-            """Returns the version of the current video camera sensor component"""
-            return "v1"
+            """Returns the version of the video camera sensor component"""
+            return CameraSensorComponent._VIDEO_VERSION
 
         def __init__(self, component_group: nodes.Group, sequence_timestamp_interval_us: HalfClosedInterval) -> None:
             super().__init__(component_group, sequence_timestamp_interval_us)
@@ -2322,7 +2259,7 @@ class VideoCameraSensorComponent:
             self,
             encoding: VideoEncoding,
             codec_config: bytes,
-            frames: Iterable[VideoCameraSensorComponent.Writer.Frame],
+            frames: Iterable[CameraSensorComponent.VideoWriter.Frame],
         ) -> "Self":
             """Stores the camera's video: its packets in decode order, starting with a keyframe, each with the camera
             frame it is (consumed lazily, holding two GOPs in memory at a time).
@@ -2337,7 +2274,7 @@ class VideoCameraSensorComponent:
                 frames: The packets of the video in decode order, each with the camera frame it is (if any: see above)
             """
 
-            def store_frame(frame: VideoCameraSensorComponent.Writer.Frame, timestamps: npt.NDArray[np.uint64]) -> None:
+            def store_frame(frame: CameraSensorComponent.VideoWriter.Frame, timestamps: npt.NDArray[np.uint64]) -> None:
                 self._store_base_frame(timestamps, frame.generic_data, frame.generic_meta_data)
 
             self._video_stream.store(encoding, codec_config, frames, store_frame)
@@ -2346,96 +2283,134 @@ class VideoCameraSensorComponent:
         def finalize(self) -> None:
             self._video_stream.finalize()
             super().finalize()
+            # The layout of the frames' data: the discriminator of the storage layouts of a component version
+            self._component_meta_data["storage"] = CameraKind.VIDEO.value
 
-    class Reader(BaseSensorComponentReader):
-        """Video camera sensor data component reader (frames by their end-of-frame timestamps).
+    class ImageStorageReader:
+        """The storage of an image camera: an encoded image per frame (by its end-of-frame timestamp), see
+        :attr:`CameraSensorComponent.Reader.image_storage`"""
+
+        def __init__(self, reader: CameraSensorComponent.Reader) -> None:
+            self._reader = reader
+
+        @functools.cached_property
+        def encoding(self) -> ImageEncoding:
+            """The encoding of the camera's images. Raises ValueError for cameras without frames and unsupported
+            codecs."""
+            frames_attrs = self._reader._group.group("frames").attrs
+            if "image_format" in frames_attrs:
+                image_format = cast(str, frames_attrs["image_format"])
+            else:
+                # ncore <= 20.0 stores the format per frame only
+                if not self._reader.frames_count:
+                    raise ValueError(f"The camera {self._reader.instance_name!r} has no frames and no image encoding")
+                image_format = self._image_array(int(self._reader.frames_timestamps_us[0, 1])).attr_str("format")
+            return ImageEncoding.parse(image_format)
+
+        def _image_array(self, timestamp_us: int) -> nodes.Array:
+            return self._reader._group.array(self._reader._frame_path(timestamp_us, "image"))
+
+        def get_encoded_image(self, timestamp_us: int) -> EncodedImage:
+            """Returns the frame's encoded image"""
+            return EncodedImage(self._image_array(timestamp_us).read_bytes(), self.encoding)
+
+        async def get_encoded_image_async(self, timestamp_us: int) -> EncodedImage:
+            """Asynchronous :meth:`get_encoded_image`"""
+            return EncodedImage(await self._image_array(timestamp_us).read_bytes_async(), self.encoding)
+
+    class VideoStorageReader(_VideoStream.Reader):
+        """The storage of a video camera: its video, read as encoded clips of frames by their end-of-frame timestamps,
+        see :attr:`CameraSensorComponent.Reader.video_storage` (decoded reads: :meth:`CameraSensorComponent.Reader.get_images`).
 
         Readers cache decoded images with the default :class:`~ncore.data.camera_codecs.VideoFrameCache.Parameters`
         (readers are created generically, by :meth:`SequenceComponentGroupsReader.open_component_readers`):
         :class:`~ncore.data.v4.SequenceLoaderV4` applies its ``video_cache_parameters`` to all its video cameras, and
-        ``set_video_frame_cache(VideoFrameCache(parameters))`` changes them on a reader.
+        :meth:`set_video_frame_cache` changes them on a reader. Readers opened anew for each read (e.g., in data
+        loaders) keep cached images across reads by reusing a cache: caches are bound to the video of the first reader
+        they are set on (its :attr:`video_data_digest`), readers of stores of the same video data share caches, also
+        of other stores (the images are the same), and caches of another video raise ValueError.
+        """
+
+    class Reader(BaseSensorComponentReader):
+        """Camera sensor data component reader of cameras of all kinds (frames by their end-of-frame timestamps).
+
+        :attr:`kind` tells the kinds apart; their encoded data is read via the storage of the camera's kind,
+        :attr:`image_storage` or :attr:`video_storage` (None for the other kind). Decoded reads (:meth:`get_images`)
+        read cameras of all kinds.
         """
 
         @staticmethod
         def get_component_name() -> str:
             """Returns the base name of the current component"""
-            return VideoCameraSensorComponent.COMPONENT_NAME
+            return CameraSensorComponent.COMPONENT_NAME
 
         @staticmethod
         def supports_component_version(version: str) -> bool:
             """Returns true if the component version is supported by the reader"""
-            return version == "v1"
+            return version in (CameraSensorComponent._IMAGE_VERSION, CameraSensorComponent._VIDEO_VERSION)
 
         def __init__(self, component_instance_name: str, component_group: nodes.Group) -> None:
             super().__init__(component_instance_name, component_group)
-            self._video_stream = _VideoStream.Reader(
-                self._group,
-                self._frames_timestamps_us[:, 1],
-                self._frame_end_to_frame_index,
-                f"camera {component_instance_name!r}",
-            )
+            self._image_storage: Optional[CameraSensorComponent.ImageStorageReader] = None
+            self._video_storage: Optional[CameraSensorComponent.VideoStorageReader] = None
+            if self.component_version == CameraSensorComponent._IMAGE_VERSION:
+                self._kind = CameraKind.IMAGE
+                self._image_storage = CameraSensorComponent.ImageStorageReader(self)
+            else:
+                storage = self._component_meta_data.get("storage")
+                if storage != CameraKind.VIDEO.value:
+                    raise ValueError(
+                        f"The camera {component_instance_name!r} (component version {self.component_version}) stores "
+                        f"its frames as {storage!r}, not as 'video' (written by another version of NCore?)"
+                    )
+                self._kind = CameraKind.VIDEO
+                self._video_storage = CameraSensorComponent.VideoStorageReader(
+                    self._group,
+                    self._frames_timestamps_us[:, 1],
+                    self._frame_end_to_frame_index,
+                    f"camera {component_instance_name!r}",
+                )
 
         @property
-        def video_encoding(self) -> VideoEncoding:
-            """The encoding of the camera's video"""
-            return self._video_stream.encoding
+        def kind(self) -> CameraKind:
+            """The kind of the camera: image cameras (component version v1) or video cameras (v2)"""
+            return self._kind
 
         @property
-        def video_data_digest(self) -> str:
-            """Returns the SHA-256 digest (hex) of the camera's video data (see :ref:`data_formats`)"""
-            return self._video_stream.video_data_digest
+        def image_storage(self) -> Optional[CameraSensorComponent.ImageStorageReader]:
+            """The storage of image cameras (None for video cameras)"""
+            return self._image_storage
 
         @property
-        def video_frame_cache(self) -> VideoFrameCache:
-            """Returns the cache of decoded images of the reader (see :meth:`set_video_frame_cache`)"""
-            return self._video_stream.video_frame_cache
-
-        def set_video_frame_cache(self, cache: VideoFrameCache) -> None:
-            """Sets the cache of decoded images of the reader, e.g., the cache of another reader of the same video, which
-            then share their cached images (also images being decoded).
-
-            Readers opened anew for each read (e.g., in data loaders) keep cached images across reads by reusing a
-            cache. Caches are bound to the video of the first reader they are set on (its :attr:`video_data_digest`):
-            readers of stores of the same video data share caches, also of other stores (the images are the same).
-
-            Raises ValueError for caches of another video.
-            """
-            self._video_stream.set_video_frame_cache(cache)
-
-        def get_frame_index(self, timestamp_us: int) -> int:
-            """Returns the index of a frame by its end-of-frame timestamp (KeyError for other timestamps)"""
-            return self._frame_index(timestamp_us)
-
-        def gop_of_frame(self, frame_index: int) -> int:
-            """Returns the GOP of a frame (see :ref:`video_cameras`)"""
-            return self._video_stream._gop_of_frame_index(frame_index)
-
-        def frames_of_gop(self, gop: int) -> List[int]:
-            """Returns the frames of a GOP (not its decode-only packets), ascending"""
-            return self._video_stream._frame_indices_of_gop(gop)
-
-        def get_encoded_video_clips(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
-            """Returns the encoded video clips of frames by frame index (frames sharing GOPs share their clip)"""
-            return self._video_stream._clips(frame_indices)
-
-        async def get_encoded_video_clips_async(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
-            """Asynchronous :meth:`get_encoded_video_clips` (reads the GOPs concurrently)"""
-            return await self._video_stream._clips_async(frame_indices)
+        def video_storage(self) -> Optional[CameraSensorComponent.VideoStorageReader]:
+            """The storage of video cameras (None for image cameras)"""
+            return self._video_storage
 
         def get_images(
             self, timestamps_us: Sequence[int], *, decoders: Optional[CameraDecoders] = None
         ) -> List[DecodedImage]:
             """Returns the decoded images of frames, in their order (see :mod:`ncore.data.camera_codecs`)"""
-            frame_indices = [self.get_frame_index(timestamp_us) for timestamp_us in timestamps_us]
-            return self._video_stream._get_images(frame_indices, decoders)
+            if self._video_storage is not None:
+                frame_indices = [self._frame_index(timestamp_us) for timestamp_us in timestamps_us]
+                return self._video_storage._get_images(frame_indices, decoders)
+            image_storage = cast(CameraSensorComponent.ImageStorageReader, self._image_storage)
+            return EncodedImage.decode_all(
+                [image_storage.get_encoded_image(timestamp_us) for timestamp_us in timestamps_us], decoders
+            )
 
         async def get_images_async(
             self, timestamps_us: Sequence[int], *, decoders: Optional[CameraDecoders] = None
         ) -> List[DecodedImage]:
-            """Asynchronous :meth:`get_images`: reads the clips asynchronously (exact byte ranges), decodes on worker
-            threads"""
-            frame_indices = [self.get_frame_index(timestamp_us) for timestamp_us in timestamps_us]
-            return await self._video_stream._get_images_async(frame_indices, decoders)
+            """Asynchronous :meth:`get_images`: reads concurrently (video cameras: their clips, exact byte ranges),
+            decodes on worker threads"""
+            if self._video_storage is not None:
+                frame_indices = [self._frame_index(timestamp_us) for timestamp_us in timestamps_us]
+                return await self._video_storage._get_images_async(frame_indices, decoders)
+            image_storage = cast(CameraSensorComponent.ImageStorageReader, self._image_storage)
+            images = await asyncio.gather(
+                *(image_storage.get_encoded_image_async(timestamp_us) for timestamp_us in timestamps_us)
+            )
+            return await run_in_thread(EncodedImage.decode_all, list(images), decoders)
 
         def get_image(self, timestamp_us: int, *, decoders: Optional[CameraDecoders] = None) -> DecodedImage:
             """Returns the decoded image of a frame (see :meth:`get_images`)"""

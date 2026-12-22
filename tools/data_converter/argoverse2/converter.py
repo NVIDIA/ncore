@@ -33,9 +33,9 @@ from upath import UPath
 from ncore.data import BBox3, CuboidTrackObservation, LabelSource, RowOffsetStructuredSpinningLidarModelParameters
 from ncore.data.camera_codecs import EncodedImage
 from ncore.data.v4 import (
+    CameraSensorComponent,
     ComponentGroupAssignments,
     CuboidsComponent,
-    ImageCameraSensorComponent,
     IntrinsicsComponent,
     LidarSensorComponent,
     MasksComponent,
@@ -603,7 +603,7 @@ class Argoverse2Converter4(FileBasedDataConverter):
             # describe the original lens and would otherwise be lost.
             k1, k2, k3 = camera_intrinsics.original_distortion_k1k2k3
             camera_writer = store_writer.register_component_writer(
-                ImageCameraSensorComponent.Writer,
+                CameraSensorComponent.ImageWriter,
                 component_instance_name=camera_id,
                 group_name=component_groups.camera_component_groups.get(camera_id),
                 generic_meta_data={

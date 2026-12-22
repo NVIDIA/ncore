@@ -17,6 +17,7 @@
 
 import asyncio
 import io
+import logging
 
 from pathlib import Path
 from typing import List, Optional, Sequence, Type, cast
@@ -46,12 +47,11 @@ from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
 from ncore.impl.data.types import DLPackArray, IdealPinholeCameraModelParameters, ShutterType
 from ncore.impl.data.v4.compat import SequenceLoaderV4
 from ncore.impl.data.v4.components import (
-    ImageCameraSensorComponent,
+    CameraSensorComponent,
     IntrinsicsComponent,
     PosesComponent,
     SequenceComponentGroupsReader,
     SequenceComponentGroupsWriter,
-    VideoCameraSensorComponent,
 )
 
 
@@ -89,7 +89,7 @@ def _video_camera(
 
 
 def test_camera_kinds(loader: SequenceLoaderV4) -> None:
-    """All cameras by one id list and one getter: image cameras, then video cameras"""
+    """All cameras by one id list and one getter (in store order)"""
     assert loader.camera_ids == ["image_camera", "video_camera"]
     assert [loader.get_camera_sensor(camera_id).kind for camera_id in loader.camera_ids] == [
         compat.CameraKind.IMAGE,
@@ -128,14 +128,16 @@ def test_camera_storages(loader: SequenceLoaderV4) -> None:
     assert image.image_storage is image.image_storage and video.video_storage is video.video_storage
     assert isinstance(image.image_storage, SequenceLoaderV4.ImageCameraStorage)
     assert isinstance(video.video_storage, SequenceLoaderV4.VideoCameraStorage)
-    assert image.image_storage.image_camera_reader is loader._image_cameras_readers["image_camera"]
-    assert video.video_storage.video_camera_reader is loader._video_cameras_readers["video_camera"]
+    assert image.image_storage.camera_reader is loader._cameras_readers["image_camera"]
+    assert video.video_storage.camera_reader is loader._cameras_readers["video_camera"]
     # Storage reads by frame index, as the sensor's
     encoded = image.image_storage.get_encoded_image(0)
     assert encoded.encoding == image.image_storage.encoding
     assert asyncio.run(image.image_storage.get_encoded_image_async(0)) == encoded
     assert len(video.video_storage.video_data_digest) == 64
-    assert video.video_storage.video_data_digest == loader._video_cameras_readers["video_camera"].video_data_digest
+    video_storage_reader = video.video_storage.camera_reader.video_storage
+    assert video_storage_reader is not None
+    assert video.video_storage.video_data_digest == video_storage_reader.video_data_digest
 
 
 def test_video_camera_reads(loader: SequenceLoaderV4) -> None:
@@ -247,74 +249,73 @@ def test_video_cache_parameters(
     assert [clip.wanted_frame_indices for clip in decoder.clips] == decoded
 
 
-def _store_camera_both_ways(directory: Path) -> SequenceComponentGroupsReader:
-    """A sequence with camera "camera" stored as image camera and, in another component store, as video camera"""
-    writer = SequenceComponentGroupsWriter(UPath(directory), "seq", "seq", HalfClosedInterval(0, 10**6), {})
-    poses = writer.register_component_writer(PosesComponent.Writer, "default")
-    poses.store_dynamic_pose("rig", "world", np.stack([np.eye(4)] * 2), np.array([0, 999_999], dtype=np.uint64))
-    poses.store_static_pose("camera", "rig", np.eye(4, dtype=np.float32))
-    writer.register_component_writer(IntrinsicsComponent.Writer, "default").store_camera_intrinsics(
-        "camera",
-        IdealPinholeCameraModelParameters(
-            resolution=np.array([8, 4], dtype=np.uint64),
-            shutter_type=ShutterType.GLOBAL,
-            principal_point=np.array([4.0, 2.0], dtype=np.float32),
-            focal_length=np.array([4.0, 4.0], dtype=np.float32),
-        ),
-    )
-    png = io.BytesIO()
-    PILImage.fromarray(np.full((4, 8, 3), 77, dtype=np.uint8)).save(png, format="png")
-    writer.register_component_writer(ImageCameraSensorComponent.Writer, "camera").store_image(
-        image=EncodedImage(png.getvalue(), ImageEncoding(ImageEncoding.Codec.PNG)),
-        frame_timestamps_us=np.array([0, 1], dtype=np.uint64),
-        generic_data={},
-        generic_meta_data={},
-    )
-    frame = VideoCameraSensorComponent.Writer.Frame(VideoPacket(b"p0", True, 0), np.array([0, 1], dtype=np.uint64))
-    writer.register_component_writer(VideoCameraSensorComponent.Writer, "camera", group_name="videos").store_video(
-        ENCODING, CONFIG, [frame]
-    )
-    paths = writer.finalize()
-    assert len(paths) == 2  # the video camera in a component store of its own
-    return SequenceComponentGroupsReader(paths)
-
-
 CameraKind = compat.CameraKind
 
 
-@pytest.mark.parametrize(
-    "camera_kinds, kind",
-    [
-        ([CameraKind.IMAGE], CameraKind.IMAGE),
-        ([CameraKind.VIDEO], CameraKind.VIDEO),
-        (["image"], CameraKind.IMAGE),
-    ],
-)
-def test_camera_kind_selection(camera_kinds: list, kind: CameraKind, tmp_path: Path) -> None:
-    """Only the selected camera kinds are opened: a camera stored both ways opens as the selected kind"""
-    loader = SequenceLoaderV4(
-        _store_camera_both_ways(tmp_path),
-        masks_component_group_name=None,
-        cuboids_component_group_name=None,
-        camera_kinds=camera_kinds,
-    )
-    assert loader.camera_ids == ["camera"]
-    assert loader.get_camera_kind("camera") is kind
-    assert loader.get_camera_sensor("camera").kind is loader.get_camera_kind("camera")
+def _store_cameras(
+    directory: Path, order: Sequence[CameraKind], same_id: bool = False
+) -> SequenceComponentGroupsReader:
+    """A sequence of an image camera and a video camera, in component stores written in the given order of their kinds
+    (with ``same_id``: both named "camera")"""
+    stores: List[UPath] = []
+    for index, kind in enumerate(order):
+        writer = SequenceComponentGroupsWriter(
+            UPath(directory), f"seq-{index}", "seq", HalfClosedInterval(0, 10**6), {}
+        )
+        camera_id = "camera" if same_id else f"{kind.value}_camera"
+        if index == 0:
+            poses = writer.register_component_writer(PosesComponent.Writer, "default")
+            poses.store_dynamic_pose("rig", "world", np.stack([np.eye(4)] * 2), np.array([0, 999_999], dtype=np.uint64))
+            intrinsics = writer.register_component_writer(IntrinsicsComponent.Writer, "default")
+            for other in {"camera" if same_id else f"{k.value}_camera" for k in order}:
+                poses.store_static_pose(other, "rig", np.eye(4, dtype=np.float32))
+                intrinsics.store_camera_intrinsics(
+                    other,
+                    IdealPinholeCameraModelParameters(
+                        resolution=np.array([8, 4], dtype=np.uint64),
+                        shutter_type=ShutterType.GLOBAL,
+                        principal_point=np.array([4.0, 2.0], dtype=np.float32),
+                        focal_length=np.array([4.0, 4.0], dtype=np.float32),
+                    ),
+                )
+        if kind is CameraKind.IMAGE:
+            png = io.BytesIO()
+            PILImage.fromarray(np.full((4, 8, 3), 77, dtype=np.uint8)).save(png, format="png")
+            writer.register_component_writer(
+                CameraSensorComponent.ImageWriter, camera_id, group_name=f"cameras-{index}"
+            ).store_image(
+                EncodedImage(png.getvalue(), ImageEncoding(ImageEncoding.Codec.PNG)), np.array([0, 1], dtype=np.uint64)
+            )
+        else:
+            frame = CameraSensorComponent.VideoWriter.Frame(
+                VideoPacket(b"p0", True, 0), np.array([0, 1], dtype=np.uint64)
+            )
+            writer.register_component_writer(
+                CameraSensorComponent.VideoWriter, camera_id, group_name=f"cameras-{index}"
+            ).store_video(ENCODING, CONFIG, [frame])
+        stores += writer.finalize()
+    return SequenceComponentGroupsReader(stores)
 
 
-@pytest.mark.parametrize(
-    "camera_kinds, message",
-    [
-        ((CameraKind.IMAGE, CameraKind.VIDEO), "stored both as image cameras and as video cameras: open one of"),
-        ((), "camera_kinds selects no cameras"),
-    ],
-)
-def test_camera_kind_selection_errors(camera_kinds: tuple, message: str, tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match=message):
+@pytest.mark.parametrize("order", [(CameraKind.IMAGE, CameraKind.VIDEO), (CameraKind.VIDEO, CameraKind.IMAGE)])
+def test_camera_ids_in_store_order(
+    order: Sequence[CameraKind], tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Cameras of all kinds are listed in store order (as other sensors), opened without warnings"""
+    with caplog.at_level(logging.WARNING, logger="ncore.impl.data.v4"):
+        loader = SequenceLoaderV4(
+            _store_cameras(tmp_path, order), masks_component_group_name=None, cuboids_component_group_name=None
+        )
+    assert caplog.records == []
+    assert loader.camera_ids == [f"{kind.value}_camera" for kind in order]
+    assert [loader.get_camera_kind(camera_id) for camera_id in loader.camera_ids] == list(order)
+
+
+def test_cameras_of_one_id_in_two_stores(tmp_path: Path) -> None:
+    """A camera id stored twice (also as image camera and as video camera) raises RuntimeError, as other components"""
+    with pytest.raises(RuntimeError, match="Component instance camera encountered multiple times"):
         SequenceLoaderV4(
-            _store_camera_both_ways(tmp_path),
+            _store_cameras(tmp_path, (CameraKind.IMAGE, CameraKind.VIDEO), same_id=True),
             masks_component_group_name=None,
             cuboids_component_group_name=None,
-            camera_kinds=camera_kinds,
         )

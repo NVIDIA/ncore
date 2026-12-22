@@ -84,7 +84,7 @@ class VideoEncoding:
     @staticmethod
     def split_codec_config(codec: VideoEncoding.Codec, first_packet: bytes) -> Tuple[bytes, bytes]:
         """Splits the first packet of a video, as demuxed from containers (e.g., MP4), into (codec configuration,
-        packet), as :meth:`~ncore.data.v4.VideoCameraSensorComponent.Writer.store_video` takes them.
+        packet), as :meth:`~ncore.data.v4.CameraSensorComponent.VideoWriter.store_video` takes them.
 
         H.264 / HEVC (Annex B): the parameter sets, wherever they are in the packet (encoders commonly place access
         unit delimiters or SEI units first, which stay in the packet, in order). AV1: the sequence header OBU (the
