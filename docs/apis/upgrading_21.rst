@@ -258,6 +258,9 @@ Writers
 Other Changes
 -------------
 
+* Label schemas of label encodings unknown to the reader (e.g., written by newer versions of NCore) decode to
+  ``LabelEncoding.UNKNOWN`` (NCore 20.1 raised ``KeyError``): sequences with such labels open, and reading their data
+  raises ``ValueError`` naming the encoding.
 * ``CameraLabelHandle.get_encoded_data()`` (``_async``) returns the :class:`~ncore.data.camera_codecs.EncodedImage` of
   image-encoded labels (was their bytes: ``.data``), as the encoded reads of images and masks; decode it with
   ``.decode(decoders)``. ``get_data()`` (``_async``) takes ``decoders=``.

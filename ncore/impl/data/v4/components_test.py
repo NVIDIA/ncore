@@ -2909,6 +2909,51 @@ class TestCameraLabelsComponent(unittest.TestCase):
 
         tmpdir.cleanup()
 
+    def test_forward_compat_unknown_encoding(self) -> None:
+        """Labels of encodings of newer versions of NCore open: their schema's encoding is LabelEncoding.UNKNOWN (also
+        with an encoded format), and their data reads raise ValueError naming the encoding"""
+        self.assertEqual(LabelEncoding.resolve("SOME_FUTURE_ENCODING"), LabelEncoding.UNKNOWN)
+        quantization = {"quantized_dtype": "uint16", "scale": 0.01, "offset": 0.0}
+        for encoded_format, quantized in ((None, None), ("some-format", None), ("some-format", quantization)):
+            with self.subTest(encoded_format=encoded_format, quantization=quantized):
+                schema = LabelSchema.from_dict(
+                    {
+                        "dtype": "float32",
+                        "shape_suffix": [],
+                        "encoding": "SOME_FUTURE_ENCODING",
+                        "encoded_format": encoded_format,
+                        "quantization": quantized,
+                    }
+                )
+                self.assertEqual((schema.encoding, schema.encoded_format), (LabelEncoding.UNKNOWN, encoded_format))
+                # Known encodings keep their checks
+                with self.assertRaises(ValueError):
+                    LabelSchema.from_dict({**schema.to_dict(), "encoding": "RAW", "encoded_format": "png"})
+
+        writer, store_writer, tmpdir = self._make_writer(
+            CameraLabelDescriptor(
+                camera_id="front",
+                label_type=LabelType.DEPTH_Z_M,
+                label_schema=LabelSchema(dtype=np.dtype("float32"), encoding=LabelEncoding.RAW),
+                label_source=LabelSource.AUTOLABEL,
+            )
+        )
+        writer.store_label(data=np.ones((8, 8), dtype=np.float32), timestamp_us=1_000_000)
+        # The descriptor as a newer version of NCore would store it
+        future = cast(Dict[str, Any], writer._labels_group.attr_dict("descriptor"))
+        future["label_schema"] = {**future["label_schema"], "encoding": "SOME_FUTURE_ENCODING"}
+        writer._labels_group.update_attrs({"descriptor": future})
+
+        reader = self._finalize_and_open_readers(store_writer)["depth.z@front"]
+        self.assertEqual(reader.label_descriptor.label_schema.encoding, LabelEncoding.UNKNOWN)
+        self.assertEqual(reader.labels_count, 1)
+        label = reader.get_label(1_000_000)
+        with self.assertRaisesRegex(ValueError, "Unsupported label encoding"):
+            label.get_data()
+        self.assertIsNone(label.get_encoded_data())
+
+        tmpdir.cleanup()
+
     def test_forward_compat_unknown_category(self) -> None:
         """An unknown category string in LabelType resolution should give LabelCategory.UNKNOWN."""
 
