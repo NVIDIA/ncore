@@ -22,6 +22,7 @@ import enum
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Optional
 
+from ncore.impl.common.optional_deps import TORCH
 from ncore.impl.data.camera_codecs.video import VideoEncoding
 
 
@@ -75,6 +76,7 @@ class YuvToRgb:
         integer type, e.g., int16 viewing the unsigned samples (torch < 2.3 has no uint16).
         """
         # torch is a dependency, imported where used: importing the data API doesn't load it
+        TORCH.require("YUV to RGB conversion")
         import torch
 
         if bit_depth not in (10, 12):
@@ -85,6 +87,7 @@ class YuvToRgb:
 
     def _convert(self, yuv: torch.Tensor, bit_depth: int, color: VideoEncoding.Color) -> torch.Tensor:
         """Converts an image [H * 3/2, W] of NV12 layout with samples of ``bit_depth`` bits"""
+        TORCH.require("YUV to RGB conversion")
         import torch
 
         # The stated matrix and range, else BT.709 and limited range (the usual ones of camera video)

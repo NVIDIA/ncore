@@ -92,3 +92,5 @@ PYAV = OptionalDependency("av", extra="pyav")
 NVDEC = OptionalDependency("PyNvVideoCodec", extra="nvdec")
 #: The built-in image decoder and PIL images of decoded images
 PILLOW = OptionalDependency("PIL", extra="pillow")
+#: The sensor models (ncore.sensors) and the YUV to RGB conversion of the video decoders
+TORCH = OptionalDependency("torch", extra="torch")

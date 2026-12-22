@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-from ncore.impl.common.optional_deps import PYAV
+from ncore.impl.common.optional_deps import PYAV, TORCH
 from ncore.impl.data.camera_codecs.support import DecoderSupport
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoDecoder, VideoEncoding
 from ncore.impl.data.camera_codecs.yuv import YuvToRgb
@@ -64,6 +64,8 @@ class PyAVDecoder(VideoDecoder):
         codecs the installed FFmpeg has a decoder of"""
         if encoding.chroma_format is not VideoEncoding.ChromaFormat.YUV420 or encoding.bit_depth not in (8, 10, 12):
             return DecoderSupport.no("only yuv420 video of 8, 10 or 12 bits")
+        if not (torch_availability := TORCH.available()):
+            return DecoderSupport.no(f"YUV to RGB conversion {torch_availability.reason}")
         name = PyAVDecoder._DECODER_NAMES[encoding.codec]
         PYAV.require("The PyAV video decoder")
         import av
@@ -113,6 +115,7 @@ class PyAVDecoder(VideoDecoder):
 
     def _rgb(self, frame: Any, encoding: VideoEncoding) -> DLPackArray:
         """Returns the RGB image of a decoded frame: its planes packed as NV12 (8 bits) / P016 (more bits), converted"""
+        TORCH.require("YUV to RGB conversion")
         import torch
 
         expected_format = PyAVDecoder._PIXEL_FORMATS[encoding.bit_depth]

@@ -30,7 +30,7 @@ import numpy as np
 
 from upath import UPath
 
-from ncore.impl.common.optional_deps import NVDEC
+from ncore.impl.common.optional_deps import NVDEC, TORCH
 from ncore.impl.data.camera_codecs.cuda import FORK_GUARD
 from ncore.impl.data.camera_codecs.support import DecoderSupport
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoDecoder, VideoEncoding, VideoPacket
@@ -79,6 +79,7 @@ class PyNvVideoCodecDecoder(VideoDecoder):
         self._conversion = conversion or YuvToRgb()
         self._max_sessions = max_sessions
         self._setup()
+        TORCH.require("The NVDEC video decoder")
         import torch
 
         if not torch.cuda.is_available():
@@ -115,6 +116,7 @@ class PyNvVideoCodecDecoder(VideoDecoder):
     def _support(self, encoding: VideoEncoding) -> DecoderSupport:
         if encoding.chroma_format is not VideoEncoding.ChromaFormat.YUV420 or encoding.bit_depth not in (8, 10, 12):
             return DecoderSupport.no("only yuv420 video of 8, 10 or 12 bits")
+        TORCH.require("The NVDEC video decoder")
         import torch
 
         gpu = torch.cuda.current_device() if self._gpu is None else self._gpu
@@ -145,6 +147,7 @@ class PyNvVideoCodecDecoder(VideoDecoder):
         return DecoderSupport.yes()
 
     def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
+        TORCH.require("The NVDEC video decoder")
         import torch
 
         FORK_GUARD.check_not_forked()
@@ -215,6 +218,7 @@ class PyNvVideoCodecDecoder(VideoDecoder):
     def _rgb(self, frame: Any, encoding: VideoEncoding) -> DLPackArray:
         """Returns the RGB image of a decoded frame: NV12 of 8-bit video, P016 (16-bit samples, MSB-aligned) of video of more
         bits (a new array: the decoder reuses its surfaces)"""
+        TORCH.require("The NVDEC video decoder")
         import torch
 
         samples = torch.from_dlpack(frame)

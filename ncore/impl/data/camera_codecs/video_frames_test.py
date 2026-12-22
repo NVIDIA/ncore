@@ -351,6 +351,16 @@ def test_builtin_video_decoder_is_imported_lazily() -> None:
             nvdec.PyNvVideoCodecDecoder()
 
 
+def _pynvvideocodec(module: Any) -> Any:
+    """Mocks the PyNvVideoCodec module (other optional dependencies, e.g. torch, import as installed)"""
+    import_module = optional_deps.importlib.import_module
+    return unittest.mock.patch.object(
+        optional_deps.importlib,
+        "import_module",
+        side_effect=lambda name: module if name == "PyNvVideoCodec" else import_module(name),
+    )
+
+
 def test_builtin_video_decoder_needs_cuda_and_pickles() -> None:
     """Without CUDA (e.g., CPU-only torch) the decoder can't be created; pickled decoders keep their parameters and
     start sessions of their own"""
@@ -363,7 +373,7 @@ def test_builtin_video_decoder_needs_cuda_and_pickles() -> None:
     module = unittest.mock.Mock(CreateDecoder=unittest.mock.Mock(side_effect=create_session))
     module.PacketData = lambda: types.SimpleNamespace(decode_flag=0)
     module.VideoPacketFlag.ENDOFSTREAM = 1
-    with unittest.mock.patch.object(optional_deps.importlib, "import_module", return_value=module):
+    with _pynvvideocodec(module):
         with unittest.mock.patch.object(torch.cuda, "is_available", return_value=False):
             with pytest.raises(RuntimeError, match="requires CUDA"):
                 nvdec.PyNvVideoCodecDecoder()
@@ -400,7 +410,7 @@ def test_builtin_video_decoder_decodes_concurrently() -> None:
     module = unittest.mock.Mock(CreateDecoder=unittest.mock.Mock(side_effect=lambda **kwargs: Session()))
     module.PacketData = lambda: types.SimpleNamespace(decode_flag=0)
     module.VideoPacketFlag.ENDOFSTREAM = 1
-    with unittest.mock.patch.object(optional_deps.importlib, "import_module", return_value=module):
+    with _pynvvideocodec(module):
         with unittest.mock.patch.object(torch.cuda, "is_available", return_value=True):
             decoder = nvdec.PyNvVideoCodecDecoder(gpu=0, max_sessions=3)
         clip = EncodedVideoClip(ENCODING, b"", (Packet(0, 0, b"x"),), (0,))
@@ -433,7 +443,7 @@ def test_builtin_video_decoder_rejects_other_image_sizes() -> None:
     module = unittest.mock.Mock(CreateDecoder=unittest.mock.Mock(return_value=session))
     module.PacketData = lambda: types.SimpleNamespace(decode_flag=0)
     module.VideoPacketFlag.ENDOFSTREAM = 1
-    with unittest.mock.patch.object(optional_deps.importlib, "import_module", return_value=module):
+    with _pynvvideocodec(module):
         with unittest.mock.patch.object(torch.cuda, "is_available", return_value=True):
             decoder = nvdec.PyNvVideoCodecDecoder(gpu=0)
         with unittest.mock.patch.object(nvdec.FORK_GUARD, "check_not_forked"):

@@ -53,7 +53,7 @@ def _distribution(requirement: str) -> str:
 
 
 #: The distribution installing each optional module
-_DISTRIBUTIONS = {"av": "av", "PyNvVideoCodec": "pynvvideocodec", "PIL": "pillow"}
+_DISTRIBUTIONS = {"av": "av", "PyNvVideoCodec": "pynvvideocodec", "PIL": "pillow", "torch": "torch"}
 
 _MISSING = "ncore_missing_module"
 

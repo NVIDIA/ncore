@@ -24,6 +24,7 @@ py_library(
         "__init__.py",
     ],
     deps = [
+        "//ncore/impl/common:pylib_optional_deps",
         "//ncore/impl/sensors:pylib_camera",
         "//ncore/impl/sensors:pylib_lidar",
         "//ncore/impl/sensors:pylib_rectification",
