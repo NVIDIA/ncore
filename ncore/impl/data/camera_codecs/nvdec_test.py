@@ -331,7 +331,7 @@ def test_forward_key_frames_are_stored() -> None:
     """AV1 forward key frames (hidden key frames, shown later): one GOP (containers mark the first packet only), all
     frames stored and indexed (not decoded here: they may crash NVDEC)"""
     reader, reference = write_fixture("av1_fwd_kf")
-    assert (reader.frames_count, len(reader._gop_decode_start), len(reference)) == (24, 1, 24)
+    assert (reader.frames_count, len(reader._video_stream._gop_decode_start), len(reference)) == (24, 1, 24)
     (clip,) = reader.get_encoded_video_clips([12])
     assert len(clip.packets) == 24
 

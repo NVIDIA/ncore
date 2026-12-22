@@ -79,15 +79,15 @@ class VideoFrameCache:
     _HISTORY_SIZE = 1024
 
     class _ClipSource(Protocol):
-        """The clips and GOP structure of a video (a video camera component reader)"""
+        """The clips and GOP structure of a video by frame index (the video storage of a video camera component reader)"""
 
-        def get_encoded_video_clips(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]: ...
+        def _clips(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]: ...
 
-        async def get_encoded_video_clips_async(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]: ...
+        async def _clips_async(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]: ...
 
-        def gop_of_frame(self, frame_index: int) -> int: ...
+        def _gop_of_frame_index(self, frame_index: int) -> int: ...
 
-        def frames_of_gop(self, gop: int) -> Sequence[int]: ...
+        def _frame_indices_of_gop(self, gop: int) -> Sequence[int]: ...
 
     class _GopImageCache:
         """The decoded images of the most recently used GOPs, per decoder.
@@ -145,7 +145,7 @@ class VideoFrameCache:
             if previous is None:
                 return False
             first = frame_indices[0]
-            gop_of = source.gop_of_frame
+            gop_of = source._gop_of_frame_index
             return first == previous + 1 or (first > previous and gop_of(first) == gop_of(previous))
 
     class _Decode:
@@ -242,11 +242,11 @@ class VideoFrameCache:
         (shared with the cache: not to be modified in place)"""
         images, missing, plan, decode = self._start_read(source, frame_indices, decoder)
         with self._pending.in_flight(decode):
-            for clip in source.get_encoded_video_clips(sorted(plan.frame_indices)):
+            for clip in source._clips(sorted(plan.frame_indices)):
                 self._take(source, decoder, clip, decoder.decode_clip(clip), images, plan.caches)
         if plan.awaited:
             self._pending.wait_for(plan.awaited)
-            for clip in source.get_encoded_video_clips(self._lookup_awaited(source, decoder, missing, images)):
+            for clip in source._clips(self._lookup_awaited(source, decoder, missing, images)):
                 self._take(source, decoder, clip, decoder.decode_clip(clip), images, caches=False)
         return {frame_index: images[frame_index] for frame_index in frame_indices}
 
@@ -257,14 +257,12 @@ class VideoFrameCache:
         ranges), decodes on worker threads"""
         images, missing, plan, decode = self._start_read(source, frame_indices, decoder)
         with self._pending.in_flight(decode):
-            for clip in await source.get_encoded_video_clips_async(sorted(plan.frame_indices)):
+            for clip in await source._clips_async(sorted(plan.frame_indices)):
                 self._take(source, decoder, clip, await run_in_thread(decoder.decode_clip, clip), images, plan.caches)
         if plan.awaited:
             # Waits on a thread: the decodes in flight may be of other threads, or of this loop's other reads
             await run_in_thread(self._pending.wait_for, plan.awaited)
-            for clip in await source.get_encoded_video_clips_async(
-                self._lookup_awaited(source, decoder, missing, images)
-            ):
+            for clip in await source._clips_async(self._lookup_awaited(source, decoder, missing, images)):
                 self._take(source, decoder, clip, await run_in_thread(decoder.decode_clip, clip), images, caches=False)
         return {frame_index: images[frame_index] for frame_index in frame_indices}
 
@@ -285,7 +283,7 @@ class VideoFrameCache:
             # Registered with the plan, under the same lock: reads planning next wait for these frames
             decode = None
             if plan.caches and plan.frame_indices:
-                gops = {source.gop_of_frame(frame_index) for frame_index in plan.frame_indices}
+                gops = {source._gop_of_frame_index(frame_index) for frame_index in plan.frame_indices}
                 decode = self._pending.register(decoder, plan.frame_indices, gops)
         return images, missing, plan, decode
 
@@ -323,7 +321,7 @@ class VideoFrameCache:
             images[frame_index] = image
             if caches:
                 with self._lock:
-                    self._images.insert(decoder, source.gop_of_frame(frame_index), frame_index, image)
+                    self._images.insert(decoder, source._gop_of_frame_index(frame_index), frame_index, image)
 
     def _lookup(
         self,
@@ -335,7 +333,7 @@ class VideoFrameCache:
         """Collects the cached images of frames into ``images``, returning the frames not cached (holding the lock)"""
         missing = []
         for frame_index in frame_indices:
-            cached = self._images.images(decoder, source.gop_of_frame(frame_index))
+            cached = self._images.images(decoder, source._gop_of_frame_index(frame_index))
             if frame_index in cached:
                 images[frame_index] = cached[frame_index]
             else:
@@ -351,7 +349,7 @@ class VideoFrameCache:
         sequential: bool,
     ) -> VideoFrameCache._DecodePlan:
         """Plans the decode of the missing frames of a read (holding the lock)"""
-        gop_of = source.gop_of_frame
+        gop_of = source._gop_of_frame_index
         always = self._parameters.mode is VideoFrameCache.Parameters.Mode.ALWAYS
         plan = VideoFrameCache._DecodePlan(caches=self._parameters.gops > 0 and (sequential or always))
         for frame_index in set(missing):
@@ -375,7 +373,7 @@ class VideoFrameCache:
             in_flight = {frame for decode in self._pending.of_gop(decoder, gop) for frame in decode.frame_indices}
             plan.frame_indices.update(
                 frame_index
-                for frame_index in source.frames_of_gop(gop)
+                for frame_index in source._frame_indices_of_gop(gop)
                 if frame_index > frame_indices[-1] and frame_index not in cached and frame_index not in in_flight
             )
         return plan
