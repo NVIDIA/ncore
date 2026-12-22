@@ -21,112 +21,6 @@ check the sections below for the APIs you use. Common changes:
 * invalid input raises ``ValueError`` instead of ``AssertionError``;
 * the storage APIs below the components are new (:mod:`ncore.data.stores`).
 
-NCore 20.2: camera images and video cameras
--------------------------------------------
-
-.. note::
-
-   NCore 21.0 removes the deprecated APIs below and replaces the ``image_`` / ``video_`` / ``any_`` camera APIs of
-   20.2 by one camera API, reusing some of the 20.1 names with a new meaning: see :ref:`upgrading_21`.
-
-Camera images are read via :mod:`ncore.data.camera_codecs` (see :ref:`reading_camera_images`). The previous image
-APIs keep working as in 20.1, but are deprecated (removal in the next major version) and warn with
-:class:`~ncore.data.NCoreDeprecationWarning`:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 40 60
-
-   * - Deprecated
-     - Replacement
-   * - ``get_frame_image(i)``
-     - ``get_image(i).to_pil_image()`` (stored values); RGB via ``.as_rgb()``
-   * - ``get_frame_image_array(i)``
-     - ``get_image(i).to_numpy()`` (stored values); RGB via ``.as_rgb()``
-   * - ``get_frame_data(i)`` / ``get_frame_data_async(i)``
-     - ``get_encoded_image(i)`` / ``get_encoded_image_async(i)``
-   * - ``get_frame_handle(i)``, ``EncodedImageHandle``
-     - ``get_encoded_image(i)``
-   * - ``EncodedImageData``
-     - ``EncodedImage``
-   * - ``ImageCameraSensorComponent.Reader.image_format``
-     - ``image_encoding``
-   * - ``get_mask_images()`` / ``get_mask_images_async()``
-     - ``get_masks()`` / ``get_masks_async()`` (each ``.to_pil_image()``)
-   * - ``get_camera_mask_image(...)`` (``_async``)
-     - ``get_camera_mask(...)`` (``_async``), then ``.to_pil_image()``
-   * - ``get_camera_mask_images(...)``
-     - ``get_camera_masks(...)`` (each ``.to_pil_image()``)
-   * - ``ImageCameraSensorComponent.Writer.store_frame(data, format, ...)``
-     - ``store_image(EncodedImage(data, format), ...)``
-
-The new reads return stored values (e.g., grayscale images as ``[H, W, 1]``, palette masks as indices); use
-``as_rgb()`` for RGB camera images.
-
-The APIs of image cameras are named ``image_`` like the ones of video cameras (``video_``) and of both (``any_``); the
-previous names are deprecated aliases (removal in the next major version) and warn with
-:class:`~ncore.data.NCoreDeprecationWarning`:
-
-.. list-table::
-   :header-rows: 1
-   :widths: 50 50
-
-   * - Deprecated
-     - Replacement
-   * - ``SequenceLoaderProtocol.camera_ids`` (also ``SequenceLoaderV4``)
-     - ``image_camera_ids``
-   * - ``get_camera_sensor(...)`` (synchronous / asynchronous protocols, ``SequenceLoaderV4``)
-     - ``get_image_camera_sensor(...)``
-   * - ``CameraSensorProtocol`` / ``AsyncCameraSensorProtocol``
-     - ``ImageCameraSensorProtocol`` / ``AsyncImageCameraSensorProtocol``
-   * - ``ncore.data.v4.CameraSensorComponent``
-     - ``ImageCameraSensorComponent``
-   * - ``SequenceLoaderV4.CameraSensor`` (flagged by type checkers only, no runtime warning)
-     - ``SequenceLoaderV4.ImageCameraSensor``
-   * - ``SequenceLoaderV4.CameraSensor.camera_reader``
-     - ``image_camera_reader``
-
-The renamed classes are the same objects (``isinstance`` checks and subclasses keep working). Loaders implementing
-the protocols by the previous names (e.g., written against 20.1) keep working: the protocol's defaults of the new
-names call the previous ones they define. Stored data is unchanged (e.g., the component name ``"cameras"``).
-
-Masks: ``get_encoded_masks()`` (sensors) and ``MasksComponent.Reader.get_camera_encoded_mask(s)`` (with ``_async``)
-return them as stored; ``store_camera_masks`` also takes :class:`~ncore.data.camera_codecs.EncodedImage` values,
-stored as they are.
-
-Camera writers: ``store_frame`` keeps its 20.1 signature (deprecated); both it and ``store_image`` reject codecs outside
-``ImageEncoding.Codec`` and store the normalized codec name (e.g., ``"jpg"`` as ``"jpeg"``).
-
-Breaking changes:
-
-* Implementations of the compatibility protocols add the new members (``image_encoding``, ``set_decoders``,
-  ``get_encoded_image``, ``get_images``, ``get_masks``, ``get_encoded_masks`` and their ``*_async`` variants,
-  ``decoders=`` of ``get_image_camera_sensor`` and of label ``get_data``). The deprecated camera reads have defaults
-  built on them (``get_frame_*``, ``get_mask_images``), so implementations can drop their own.
-* Images stored in formats outside ``ImageEncoding.Codec`` don't decode via the new reads (the deprecated reads keep
-  decoding them). Camera writers reject such formats and store aliases normalized (e.g., ``"jpg"`` as ``"jpeg"``).
-* The wheel requires ``typing_extensions>=4.7``.
-
-Video cameras (new in 20.2) store the video bitstream of their recording (H.264 / HEVC / AV1, without re-encoding, see
-:ref:`video_cameras`; reading them needs NCore 20.2, 19.x / 20.1 skip them):
-:class:`~ncore.data.v4.VideoCameraSensorComponent`, read via ``video_camera_ids`` / ``get_video_camera_sensor``
-(:class:`~ncore.data.VideoCameraSensorProtocol`). ``image_camera_ids`` / ``get_image_camera_sensor`` return image
-cameras only; ``any_camera_ids`` / ``get_any_camera_sensor`` return cameras of either kind
-(``AnyCameraSensorProtocol``, the new base of ``ImageCameraSensorProtocol`` holding the decoded reads,
-masks and ``set_decoders``; ``kind`` tells the kinds apart). Implementations of ``SequenceLoaderProtocol`` add
-``video_camera_ids`` and ``get_video_camera_sensor`` (``any_camera_ids`` / ``get_any_camera_sensor`` have defaults built
-on them); camera sensor implementations of ``ImageCameraSensorProtocol`` inherit ``kind``. ``SequenceLoaderV4`` opens
-both camera kinds (``camera_kinds`` selects them). The video decoders are installed with the ``nvdec`` (GPU) and
-``pyav`` (CPU) extras (see :ref:`installation`).
-
-Pillow is imported on use only (by the built-in image decoder and the APIs returning PIL images), no longer by
-``import ncore.data``; it becomes an optional dependency in the next major version.
-
-To find uses of deprecated APIs, turn the warnings into errors by their category, e.g., ``pytest -W
-error::ncore.data.NCoreDeprecationWarning`` or ``filterwarnings = error::ncore.data.NCoreDeprecationWarning`` in the
-pytest configuration (only in test runs importing NCore: pytest fails on categories it can't import). Type checkers
-and IDEs flag the deprecated APIs as well (PEP 702).
-
 Dependencies
 ------------
 
@@ -159,8 +53,8 @@ Import public names from the public packages instead of ``ncore.impl``:
   ``BaseRayBundleSensorComponentReader`` / ``BaseRayBundleSensorComponentWriter``, ``SequenceMeta``,
   ``ComponentGroupAssignments`` and ``IndexTailRetention``.
 * ``ncore.impl.data.v4.compat`` no longer re-exports the compatibility protocols (``SequenceLoaderProtocol``,
-  ``ImageCameraSensorProtocol``, ...): import them from :mod:`ncore.data`.
-* ``ncore.data.EncodedImageHandle`` is ``ImageCameraSensorProtocol.EncodedImageDataHandleProtocol`` (same ``get_data()``
+  ``CameraSensorProtocol``, ...): import them from :mod:`ncore.data`.
+* ``ncore.data.EncodedImageHandle`` is ``CameraSensorProtocol.EncodedImageDataHandleProtocol`` (same ``get_data()``
   method, now runtime-checkable).
 
 Component readers
@@ -226,7 +120,7 @@ Compatibility API (``SequenceLoaderV4``)
   ``MotionCompensator(pose_graph)``, exposed by the new ``motion_compensator`` property. ``set_pose_graph`` replaces
   the compensator by one of the new pose graph with the same parameters, so point clouds of a sensor with a replaced
   pose graph are motion-compensated with that pose graph (19.x kept compensating with the original pose graph).
-* ``get_image_camera_sensor`` / ``get_lidar_sensor`` / ``get_radar_sensor`` raise ``KeyError`` for unknown sensor ids
+* ``get_camera_sensor`` / ``get_lidar_sensor`` / ``get_radar_sensor`` raise ``KeyError`` for unknown sensor ids
   (19.x raised ``ValueError``), like the other getters.
 * ``RayBundleSensorPointCloudsSourceAdapter(sensor, *, return_index=..., promote_generic_data=...)`` and its
   asynchronous twin take their optional arguments by keyword.
@@ -236,8 +130,6 @@ Compatibility API (``SequenceLoaderV4``)
 * ``RayBundleSensorProtocol.FramePointCloud`` has an optional ``timestamp_us`` field (the per-point timestamps,
   read-only); lidar / radar point-cloud sources adapted via ``get_point_clouds_source`` reuse it.
 * ``get_closest_frame_index`` raises ``ValueError`` for an out-of-range ``relative_frame_time``.
-* Members of the compatibility protocols without an implementation raise ``NotImplementedError``: explicit subclasses
-  that miss a member fail when it is used instead of returning None.
 
 Storage
 -------
@@ -353,5 +245,3 @@ Data converters
 * ``BaseDataConverterConfig.zarr_format`` (default 2) selects the zarr format of the written stores
   (``--zarr-format`` of the converter CLIs). On Python < 3.10, fields added by subclasses of
   ``BaseDataConverterConfig`` need defaults.
-* The PAI converter stores cameras as video cameras with ``--camera-format video`` (default ``image``) and chooses
-  their sample range with ``--camera-video-range {stated,full}``, see :ref:`pai_data_conversions`.

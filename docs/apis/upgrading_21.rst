@@ -6,22 +6,68 @@
 Upgrading from NCore 20.x
 =========================
 
-NCore 21 keeps the data format: data written by NCore 20.x is read by NCore 21 and vice versa (the stored component
-names, e.g. ``"cameras"`` / ``"video_cameras"``, are unchanged). NCore 21 changes the camera APIs of the loaders and
-sensors, and removes the APIs deprecated in NCore 20.x.
+This page lists the changes of NCore 21 relative to NCore 20.1, the latest NCore 20.x release.
+
+NCore 21 keeps the data format of NCore 20.1: data written by NCore 20.1 is read by NCore 21, and the data NCore 20.1
+knows (image cameras and all other components) written by NCore 21 is read by NCore 20.1. NCore 21 adds video cameras
+(skipped by NCore 20.1, logged), new camera image reads with pluggable decoders, and optional dependencies; it changes
+the camera APIs of the loaders, sensors and components, and removes the image reads of NCore 20.1.
+
+Camera Images
+-------------
+
+Camera images are read via :mod:`ncore.data.camera_codecs` (see :ref:`camera_codecs` and
+:ref:`reading_camera_images`): decoded reads return :class:`~ncore.data.camera_codecs.DecodedImage` s, decoded with
+pluggable decoders (:class:`~ncore.data.camera_codecs.CameraDecoders`: per read, per sensor, else the built-in ones),
+and encoded reads return :class:`~ncore.data.camera_codecs.EncodedImage` s. The image reads of NCore 20.1 are
+removed:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 45 55
+
+   * - NCore 20.1
+     - NCore 21
+   * - ``camera.get_frame_image(i)``
+     - ``camera.get_image(i).to_pil_image()`` (the stored values); RGB via ``.as_rgb()``
+   * - ``camera.get_frame_image_array(i)``
+     - ``camera.get_image(i).to_numpy()`` (the stored values); RGB via ``.as_rgb()``
+   * - ``camera.get_frame_data(i)`` (``_async``)
+     - ``camera.image_storage.get_encoded_image(i)`` (``_async``): an ``EncodedImage`` (``data``, ``encoding``)
+   * - ``camera.get_frame_handle(i)``, ``EncodedImageHandle``
+     - ``camera.image_storage.get_encoded_image(i)``
+   * - ``EncodedImageData``
+     - :class:`~ncore.data.camera_codecs.EncodedImage`
+   * - ``camera.get_mask_images()`` (``_async``)
+     - ``camera.get_masks()`` (``_async``), each ``.to_pil_image()``; as stored: ``camera.get_encoded_masks()``
+   * - ``MasksComponent.Reader.get_camera_mask_image(...)`` (``_async``) / ``get_camera_mask_images(...)``
+     - ``get_camera_mask(...)`` (``_async``) / ``get_camera_masks(...)``, each ``.to_pil_image()``; as stored:
+       ``get_camera_encoded_mask(s)``
+
+The new reads return the stored values (e.g., grayscale images as ``[H, W, 1]``, palette masks as indices); use
+``as_rgb()`` for RGB camera images. Images stored in formats outside
+:class:`~ncore.data.camera_codecs.ImageEncoding.Codec` don't decode; camera writers reject them and store aliases
+normalized (e.g., ``"jpg"`` as ``"jpeg"``).
+
+Video Cameras
+-------------
+
+Video cameras (new) store the video bitstream of their recording (H.264 / HEVC / AV1, without re-encoding, see
+:ref:`video_cameras`), next to image cameras storing an encoded image per frame. Both are instances of the ``cameras``
+component (see `One Camera Component`_). Reading video cameras needs a video decoder: the ``nvdec`` (GPU) or ``pyav``
+(CPU) extra (see :ref:`installation`). The PAI converter stores cameras as video cameras with ``--camera-format
+video``, see :ref:`pai_data_conversions`.
 
 One Camera API
 --------------
 
-NCore 20.2 read image cameras and video cameras through separate APIs (``image_camera_ids`` /
-``get_image_camera_sensor``, ``video_camera_ids`` / ``get_video_camera_sensor``) plus a third one for both
-(``any_camera_ids`` / ``get_any_camera_sensor``). NCore 21 has one:
+Loaders return cameras of both kinds through the camera API of NCore 20.1:
 
 .. code-block:: python
 
    from ncore.data import CameraKind
 
-   for camera_id in loader.camera_ids:  # all cameras: image cameras, then video cameras
+   for camera_id in loader.camera_ids:  # all cameras
        camera = loader.get_camera_sensor(camera_id)  # a CameraSensorProtocol
        images = camera.get_images([0, 1, 2])  # decoded reads, masks, poses: cameras of all kinds
 
@@ -30,7 +76,8 @@ NCore 20.2 read image cameras and video cameras through separate APIs (``image_c
        else:  # VideoCameraSensorProtocol
            clips = camera.video_storage.get_encoded_video_clips([0, 1, 2])
 
-* ``loader.camera_ids`` lists the cameras of all kinds. ``loader.get_camera_kind(camera_id)`` returns a camera's
+* ``loader.camera_ids`` lists the cameras of all kinds (image cameras only in NCore 20.1), in the order of their
+  component stores, as the ids of other sensors. ``loader.get_camera_kind(camera_id)`` returns a camera's
   :class:`~ncore.data.CameraKind` without opening it (KeyError for unknown ids).
 * ``loader.get_camera_sensor(camera_id, *, decoders=None)`` returns a :data:`~ncore.data.CameraSensorProtocol`: an
   :class:`~ncore.data.ImageCameraSensorProtocol` or a :class:`~ncore.data.VideoCameraSensorProtocol` (asynchronous
@@ -51,12 +98,27 @@ NCore 20.2 read image cameras and video cameras through separate APIs (``image_c
 
 .. note::
 
-   ``CameraSensorProtocol`` and ``AsyncCameraSensorProtocol`` were deprecated aliases of the *image* camera protocols
-   in NCore 20.x. In NCore 21 they name the union of the protocols of both camera kinds (a type alias: not usable with
-   ``isinstance`` or as a base class). Code annotated with them keeps the common API, but has to narrow by ``kind`` to
-   reach image-specific reads (``camera.image_storage.get_encoded_image``). Code subclassing them or checking
-   ``isinstance`` against them uses ``ImageCameraSensorProtocol`` (or ``BaseCameraSensorProtocol``). Likewise
-   ``camera_ids`` / ``get_camera_sensor`` (image cameras only in NCore 20.1) list and return cameras of all kinds.
+   ``CameraSensorProtocol`` and ``AsyncCameraSensorProtocol`` were the protocols of (image) cameras in NCore 20.1. In
+   NCore 21 they name the union of the protocols of both camera kinds (a type alias: not usable with ``isinstance`` or
+   as a base class). Code annotated with them keeps the common API, but has to narrow by ``kind`` to reach
+   image-specific reads (``camera.image_storage.get_encoded_image``). Code subclassing them or checking
+   ``isinstance`` against them uses ``ImageCameraSensorProtocol`` (or ``BaseCameraSensorProtocol``).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 50
+
+   * - NCore 20.1
+     - NCore 21
+   * - ``CameraSensorProtocol`` / ``AsyncCameraSensorProtocol`` as base classes, in ``isinstance`` checks
+     - ``ImageCameraSensorProtocol`` / ``AsyncImageCameraSensorProtocol`` (or ``BaseCameraSensorProtocol``)
+   * - ``SequenceLoaderV4.CameraSensor``
+     - ``SequenceLoaderV4.ImageCameraSensor`` (``SequenceLoaderV4.VideoCameraSensor``: video cameras)
+   * - ``SequenceLoaderV4.CameraSensor.camera_reader``
+     - ``camera.image_storage.camera_reader`` (``SequenceLoaderV4.ImageCameraStorage``; video cameras:
+       ``camera.video_storage.camera_reader``)
+   * - ``CameraSensorComponent.Reader`` as reader of image cameras
+     - the same class reads cameras of both kinds, see `One Camera Component`_
 
 Narrowing the Camera Type
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -86,18 +148,21 @@ Protocol ``isinstance`` checks don't tell the kinds apart reliably (e.g., a spec
 Implementing the Protocols
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-* Loaders implement ``camera_ids``, ``get_camera_kind`` and ``get_camera_sensor`` (instead of the ``image_`` /
-  ``video_`` / ``any_`` members). A loader of image cameras only may return ``ImageCameraSensorProtocol``.
-* Camera sensors implement ``image_storage`` (image cameras) or ``video_storage`` (video cameras), returning a storage
-  object, instead of ``image_encoding`` / ``get_encoded_image`` / ``video_encoding`` / ``get_encoded_video_clips`` on
-  the sensor. Subclasses of ``ImageCameraSensorProtocol`` / ``VideoCameraSensorProtocol`` inherit ``kind`` and the None
-  storage of the other kind; structural implementations declare them, as properties: ``kind`` returning
-  ``Literal[CameraKind.IMAGE]`` (or ``VIDEO``) and the other storage returning None.
+* Loaders implement ``camera_ids``, ``get_camera_kind`` and ``get_camera_sensor(camera_id, *, decoders=None)``,
+  returning cameras of all kinds. A loader of image cameras only may return ``ImageCameraSensorProtocol``.
+* Camera sensors implement ``kind``, ``image_storage`` (image cameras) or ``video_storage`` (video cameras),
+  ``set_decoders``, ``get_images`` / ``get_image``, ``get_masks`` and ``get_encoded_masks`` (and their ``*_async``
+  variants), instead of the NCore 20.1 image reads (``get_frame_image``, ``get_frame_data``, ``get_frame_handle``,
+  ``get_mask_images``, ...). Subclasses of ``ImageCameraSensorProtocol`` / ``VideoCameraSensorProtocol`` inherit
+  ``kind`` and the None storage of the other kind; structural implementations declare them, as properties: ``kind``
+  returning ``Literal[CameraKind.IMAGE]`` (or ``VIDEO``) and the other storage returning None.
 * ``kind`` and the storages must be properties, not attributes (type checkers reject attributes narrowed by the kind
   protocols).
 * mypy before 2.0 rejects classes deriving from a shared camera base class and a kind protocol (e.g.,
   ``class ImageCamera(MyCameraBase, AsyncImageCameraSensorProtocol)``) as incompatible in their storages: restate the
   None storage in the class (``def video_storage(self) -> None: return None``), as ``SequenceLoaderV4``'s sensors do.
+* Members of the protocols without an implementation raise ``NotImplementedError``: explicit subclasses that miss a
+  member fail when it is used instead of returning None.
 
 Mocks
 ~~~~~
@@ -118,91 +183,86 @@ by the protocol of its kind, set ``kind``, and set the storage of the other kind
    camera.image_storage = mock.create_autospec(ImageCameraStorageProtocol, instance=True)
    camera.image_storage.get_encoded_image.return_value = encoded_image
 
-Renamed APIs
-~~~~~~~~~~~~
+.. _upgrading_21_cameras:
+
+One Camera Component
+--------------------
+
+Image cameras and video cameras are one component, ``cameras``: image cameras are its version v1 (the layout of
+NCore 20.1, unchanged), video cameras its version v2 (see :ref:`data_formats`). NCore 20.1 reads the image cameras of
+NCore 21 data and skips its video cameras (logged).
+
+:class:`~ncore.data.v4.CameraSensorComponent` writes and reads both kinds:
 
 .. list-table::
    :header-rows: 1
    :widths: 50 50
 
-   * - NCore 20.2
+   * - NCore 20.1
      - NCore 21
-   * - ``any_camera_ids``
-     - ``camera_ids``
-   * - ``image_camera_ids`` / ``video_camera_ids``
-     - ``camera_ids``, filtered by ``get_camera_kind(camera_id)``
-   * - ``get_any_camera_sensor(...)``
-     - ``get_camera_sensor(...)``
-   * - ``get_image_camera_sensor(...)`` / ``get_video_camera_sensor(...)``
-     - ``get_camera_sensor(...)``, then a check of ``kind`` (``get_image_camera_sensor`` raised KeyError for video
-       cameras, ``get_camera_sensor`` returns them)
-   * - ``AnyCameraSensorProtocol`` / ``AsyncAnyCameraSensorProtocol``
-     - annotations: the unions ``CameraSensorProtocol`` / ``AsyncCameraSensorProtocol``; ``isinstance`` and base
-       classes: ``BaseCameraSensorProtocol`` / ``AsyncBaseCameraSensorProtocol``
-   * - ``CameraSensorProtocol`` / ``AsyncCameraSensorProtocol`` (20.x: deprecated aliases of the image camera
-       protocols)
-     - ``ImageCameraSensorProtocol`` / ``AsyncImageCameraSensorProtocol``; the names are now the unions of both kinds
-   * - ``camera.image_encoding``
-     - ``camera.image_storage.encoding``
-   * - ``camera.get_encoded_image(i)`` (``_async``)
-     - ``camera.image_storage.get_encoded_image(i)`` (``_async``)
-   * - ``camera.video_encoding``
-     - ``camera.video_storage.encoding``
-   * - ``camera.get_encoded_video_clips(...)`` (``_async``)
-     - ``camera.video_storage.get_encoded_video_clips(...)`` (``_async``)
-   * - ``SequenceLoaderV4.ImageCameraSensor.image_camera_reader``
-     - ``camera.image_storage.image_camera_reader`` (``SequenceLoaderV4.ImageCameraStorage``)
-   * - ``SequenceLoaderV4.VideoCameraSensor.video_camera_reader``
-     - ``camera.video_storage.video_camera_reader`` (``SequenceLoaderV4.VideoCameraStorage``)
+   * - ``CameraSensorComponent.Writer.store_frame(data, format, frame_timestamps_us, generic_data,
+       generic_meta_data)``
+     - ``CameraSensorComponent.ImageWriter.store_image(EncodedImage(data, format), frame_timestamps_us)``
+       (``generic_data`` / ``generic_meta_data`` optional)
+   * - (new)
+     - ``CameraSensorComponent.VideoWriter.store_video(encoding, codec_config, frames)`` (frames:
+       ``VideoWriter.Frame``), see :ref:`video_cameras`
+   * - ``CameraSensorComponent.Reader.image_format``
+     - ``reader.image_storage.encoding`` (an ``ImageEncoding``)
+   * - ``CameraSensorComponent.Reader.get_frame_data(timestamp_us)`` (``_async``) / ``get_frame_handle``
+     - ``reader.image_storage.get_encoded_image(timestamp_us)`` (``_async``)
+   * - ``CameraSensorComponent.Reader.get_frame_image(timestamp_us)``
+     - ``reader.get_image(timestamp_us).to_pil_image()`` (decoded reads of both kinds: ``get_image(s)``,
+       ``_async``)
 
-``undecodable_reason`` of video cameras is removed: reads raise
-:class:`~ncore.data.camera_codecs.UndecodableError` naming why (see below), and ``decoder.supports(encoding)`` checks a
-decoder up front. The component readers (``ImageCameraSensorComponent.Reader``, ``VideoCameraSensorComponent.Reader``)
-and writers are unchanged.
+* ``CameraSensorComponent.Reader`` opens cameras of both kinds: ``reader.kind`` (``CameraKind.IMAGE`` /
+  ``CameraKind.VIDEO``) tells them apart, ``reader.image_storage`` / ``reader.video_storage`` (None for the other
+  kind) hold the kind-specific reads. Video storages read clips (``get_encoded_video_clips``, ``_async``), GOPs
+  (``gop_of_frame``, ``frames_of_gop``), the ``encoding`` and ``video_data_digest``, and hold the video frame cache
+  (``set_video_frame_cache``, ``video_frame_cache``). Component readers address frames by their end-of-frame
+  timestamps, as before (clips number frames by their row of ``frames_timestamps_us``); the loaders' sensors by frame
+  index.
+* The reader skips cameras of component versions it doesn't know (e.g., written by newer versions of NCore) with a
+  warning.
 
 Decoders
 --------
 
+Decoded reads (camera images, masks, image-encoded labels, video frames) decode with the decoder of the camera's kind
+of a :class:`~ncore.data.camera_codecs.CameraDecoders` dict: per read (``decoders=`` of the reads), per sensor
+(``get_camera_sensor(..., decoders=...)``, ``set_decoders``), else the built-in ones
+(:class:`~ncore.data.camera_codecs.PILImageDecoder` for images, :class:`~ncore.data.camera_codecs.PyNvVideoCodecDecoder`
+for videos; :class:`~ncore.data.camera_codecs.PyAVDecoder` decodes videos on the CPU). See :ref:`camera_codecs`.
+
+* Custom decoders implement :class:`~ncore.data.camera_codecs.ImageDecoder` /
+  :class:`~ncore.data.camera_codecs.VideoDecoder`: ``supports(encoding)`` returns a
+  :class:`~ncore.data.camera_codecs.DecoderSupport`, true if the decoder decodes the encoding, else false with the
+  reason (``DecoderSupport.yes()`` / ``DecoderSupport.no(reason)``, the reason is required).
 * Reads without a decoder of the camera's kind, or with one not supporting the encoding, raise
-  :class:`~ncore.data.camera_codecs.UndecodableError`, a ``LookupError`` (as before), so ``except LookupError`` keeps
-  working. Catch ``UndecodableError`` to tell undecodable cameras apart from unknown frames or ids (``KeyError`` /
-  ``IndexError``, also ``LookupError`` s).
-* ``supports(encoding)`` of :class:`~ncore.data.camera_codecs.ImageDecoder` and
-  :class:`~ncore.data.camera_codecs.VideoDecoder` returns a :class:`~ncore.data.camera_codecs.DecoderSupport` (was
-  ``bool``): true if the decoder decodes the encoding, else false with the reason, which reads name in their
-  ``UndecodableError``. ``DecoderSupport.yes()`` / ``DecoderSupport.no(reason)`` create them; the reason of
-  unsupported encodings is required. Checks of its truth (``if decoder.supports(encoding):``) keep working; decoders
-  return ``DecoderSupport.yes()`` instead of True and ``DecoderSupport.no("why")`` instead of False. The optional,
-  duck-typed ``unsupported_reason`` of video decoders is no longer called: fold it into ``supports``.
+  :class:`~ncore.data.camera_codecs.UndecodableError`, a ``LookupError`` naming why. Catch ``UndecodableError`` to tell
+  undecodable cameras apart from unknown frames or ids (``KeyError`` / ``IndexError``, also ``LookupError`` s).
 
 Writers
 -------
 
 * ``generic_data`` / ``generic_meta_data`` are optional (default None: empty, stored exactly as empty ones) for
-  ``ImageCameraSensorComponent.Writer.store_image``, ``LidarSensorComponent.Writer.store_frame``,
+  ``CameraSensorComponent.ImageWriter.store_image``, ``LidarSensorComponent.Writer.store_frame``,
   ``RadarSensorComponent.Writer.store_frame`` and the ``SequenceComponentGroupsWriter`` constructor, as for
-  ``VideoCameraSensorComponent.Writer.Frame``, ``PointCloudsComponent.Writer.store_pc`` and
-  ``CameraLabelsComponent.Writer.store_label`` already.
-* ``MasksComponent.Writer.store_camera_masks`` takes :class:`~ncore.data.camera_codecs.EncodedImage` values only
-  (encode PIL images first, e.g. ``image.save(buffer, format="png")``, then ``EncodedImage(buffer.getvalue(),
-  "png")``).
-* ``store_image`` no longer checks its ``image`` argument's type at runtime (a migration aid of NCore 20.2): pass an
-  ``EncodedImage``, as its annotation states.
+  ``PointCloudsComponent.Writer.store_pc`` and ``CameraLabelsComponent.Writer.store_label`` already.
+* ``MasksComponent.Writer.store_camera_masks`` takes :class:`~ncore.data.camera_codecs.EncodedImage` values (was PIL
+  images): encode PIL images first, e.g. ``image.save(buffer, format="png")``, then
+  ``EncodedImage(buffer.getvalue(), "png")``. They are stored as they are.
+* Camera writers reject image codecs outside :class:`~ncore.data.camera_codecs.ImageEncoding.Codec` and store the
+  normalized codec name (e.g., ``"jpg"`` as ``"jpeg"``).
 
 Other Changes
 -------------
 
 * ``CameraLabelHandle.get_encoded_data()`` (``_async``) returns the :class:`~ncore.data.camera_codecs.EncodedImage` of
-  image-encoded labels (was its bytes: ``.data``), as the encoded reads of images and masks; decode it with
-  ``.decode(decoders)``.
-* ``SequenceLoaderV4.CameraKind`` is removed: use :class:`ncore.data.CameraKind` (the same class).
-* ``VideoCameraSensorComponent.Reader.set_video_cache_parameters(parameters)`` is removed: use
-  ``set_video_frame_cache(VideoFrameCache(parameters))``.
-* The parameters of :class:`~ncore.data.camera_codecs.PyNvVideoCodecDecoder` and
-  :class:`~ncore.data.camera_codecs.PyAVDecoder` are keyword-only (e.g., ``PyAVDecoder(conversion=...)``).
-* Internals of the stored format and of the frame cache are private: ``VideoEncoding.to_attrs`` / ``from_attrs`` /
-  ``in_band_encodings`` / ``check_supported`` and ``VideoFrameCache.decode_images`` (``_async``), which only the
-  component readers / writers use. Writers check the encodings they store, as before.
+  image-encoded labels (was their bytes: ``.data``), as the encoded reads of images and masks; decode it with
+  ``.decode(decoders)``. ``get_data()`` (``_async``) takes ``decoders=``.
+* Pillow is no longer imported by ``import ncore.data`` (it is an optional dependency, see below).
+* The wheel requires ``typing_extensions>=4.7``.
 
 Optional Dependencies
 ---------------------
@@ -222,21 +282,15 @@ Optional Dependencies
 * The wheel requires ``cbor2>=5.9.0`` (Python 3.9 and above), a version with fixes of known vulnerabilities, and the
   ``pillow`` extra ``pillow>=12.2.0`` likewise.
 
-Removed Deprecated APIs
------------------------
+Removed APIs
+------------
 
-The APIs deprecated in NCore 20.x are removed; see :ref:`upgrading_20` for their replacements:
+The image reads of NCore 20.1 are removed (see `Camera Images`_ for their replacements): ``get_frame_image``,
+``get_frame_image_array``, ``get_frame_data`` (``_async``) and ``get_frame_handle`` of camera sensors and of
+``CameraSensorComponent.Reader``, ``CameraSensorComponent.Reader.image_format``,
+``CameraSensorComponent.Writer.store_frame``, ``get_mask_images`` (``_async``) of camera sensors,
+``get_camera_mask_image`` (``_async``) / ``get_camera_mask_images`` of ``MasksComponent.Reader``,
+``EncodedImageData`` / ``EncodedImageHandle``, and ``SequenceLoaderV4.CameraSensor``.
 
-* the image reads ``get_frame_image``, ``get_frame_image_array``, ``get_frame_data`` (``_async``),
-  ``get_frame_handle`` of sensors and of ``ImageCameraSensorComponent.Reader``, and ``EncodedImageData`` /
-  ``EncodedImageHandle``;
-* ``get_mask_images`` (``_async``) of sensors, ``get_camera_mask_image`` (``_async``) / ``get_camera_mask_images`` of
-  ``MasksComponent.Reader``;
-* ``ImageCameraSensorComponent.Reader.image_format`` and ``ImageCameraSensorComponent.Writer.store_frame``;
-* the old names of renamed APIs: ``ncore.data.v4.CameraSensorComponent``, ``SequenceLoaderV4.CameraSensor``,
-  ``SequenceLoaderV4.ImageCameraSensor.camera_reader``, and the 20.1 loader members ``camera_ids`` /
-  ``get_camera_sensor`` as image camera APIs (the names now return cameras of all kinds, see above). Loaders
-  implementing the protocol by its 20.1 names no longer satisfy it.
-
-:class:`~ncore.data.NCoreDeprecationWarning` stays, for future deprecations (pytest configurations filtering it keep
-working).
+:class:`~ncore.data.NCoreDeprecationWarning` (new) is the category of the deprecation warnings of future NCore
+versions: filter it, e.g., ``-W error::ncore.data.NCoreDeprecationWarning`` (pytest).

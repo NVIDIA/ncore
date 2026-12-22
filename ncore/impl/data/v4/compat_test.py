@@ -75,11 +75,10 @@ class _ValueDecoder(ImageDecoder):
         return [np.full((2, 3, 1), self.value, dtype=np.uint8) for _ in images]
 
 
-#: The APIs removed in 21.0 (deprecated in NCore 20.x, or replaced by other APIs): (owner, name)
+#: The image reads of NCore 20.1 removed in 21.0 (replaced by the camera codecs' reads): (owner, name)
 _REMOVED_APIS: List[Tuple[Any, str]] = [
     (ncore_data, "EncodedImageData"),
     (ncore_data, "EncodedImageHandle"),
-    (compat, "_EncodedImageDataHandleProtocol"),
     (compat.ImageCameraSensorProtocol, "EncodedImageDataHandleProtocol"),
     (compat.ImageCameraSensorProtocol, "get_mask_images"),
     (compat.ImageCameraSensorProtocol, "get_frame_handle"),
@@ -251,7 +250,7 @@ class TestCompatV4(unittest.TestCase):
         self.assertEqual({mask.encoding.codec for mask in encoded.values()}, {ImageEncoding.Codec.PNG})
 
     def test_removed_apis(self) -> None:
-        """The APIs deprecated in NCore 20.x are removed"""
+        """The image reads of NCore 20.1 are removed"""
         for owner, name in _REMOVED_APIS:
             with self.subTest(f"{getattr(owner, '__name__', owner)}.{name}"):
                 self.assertFalse(hasattr(owner, name))

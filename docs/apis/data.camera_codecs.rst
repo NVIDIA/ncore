@@ -195,13 +195,12 @@ re-encoding (layout in :ref:`data_formats`). Their decoded reads are the ones of
 Reading
 ~~~~~~~
 
-Loaders list cameras of all kinds as ``camera_ids`` (image cameras, then video cameras) and return them with
+Loaders list cameras of all kinds as ``camera_ids`` and return them with
 ``get_camera_sensor``. ``camera.kind`` (a :class:`~ncore.data.CameraKind`, ``"image"`` or ``"video"``) tells them
 apart and narrows the camera's type; ``loader.get_camera_kind(camera_id)`` returns it without opening the camera. The
 encoded data of a camera is read via the storage of its kind: ``camera.video_storage``
 (:class:`~ncore.data.VideoCameraStorageProtocol`) for video cameras, ``camera.image_storage`` for image cameras, None
-for the other kind (see :ref:`upgrading_21`). ``SequenceLoaderV4(..., camera_kinds=...)`` selects the kinds of cameras to
-open (default: both), e.g. one kind of a camera stored both ways.
+for the other kind (see :ref:`upgrading_21`).
 
 .. code-block:: python
 
@@ -214,8 +213,8 @@ open (default: both), e.g. one kind of a camera stored both ways.
 Writing
 ~~~~~~~
 
-``VideoCameraSensorComponent.Writer.store_video`` stores the video's encoding, codec configuration and packets, each
-packet as a ``Writer.Frame``: a :class:`VideoPacket` with the timestamps and generic data of its camera frame.
+``CameraSensorComponent.VideoWriter.store_video`` stores the video's encoding, codec configuration and packets, each
+packet as a ``VideoWriter.Frame``: a :class:`VideoPacket` with the timestamps and generic data of its camera frame.
 :meth:`DemuxedVideo.create` demuxes container files (e.g., MP4) to the encoding, codec configuration and packets with
 display ranks (``nvdec`` extra, no GPU needed). Writers with a demuxer of their own split the codec configuration off
 the first packet with :meth:`VideoEncoding.split_codec_config`.
@@ -366,7 +365,8 @@ Reads decode each GOP of their frames once, and cache decoded images per camera 
   :attr:`~VideoFrameCache.Parameters.Mode.ALWAYS` also caches the images random reads decode.
 
 ``SequenceLoaderV4(..., video_cache_parameters=...)`` applies parameters to all its video cameras, and
-``VideoCameraSensorComponent.Reader.set_video_frame_cache(VideoFrameCache(parameters))`` changes them on a reader
+``CameraSensorComponent.VideoStorageReader.set_video_frame_cache(VideoFrameCache(parameters))`` (the
+``video_storage`` of a camera's component reader) changes them on a reader
 (dropping the images cached so far).
 
 Consumers opening readers anew for each read keep the cache across reads by assigning one cache to the readers of a
@@ -383,7 +383,7 @@ a reader of another video raises ValueError:
    loader = SequenceLoaderV4(SequenceComponentGroupsReader(paths))  # opened anew for each read
    storage = loader.get_camera_sensor(camera_id).video_storage
    assert isinstance(storage, SequenceLoaderV4.VideoCameraStorage)  # holds the camera's component reader
-   storage.video_camera_reader.set_video_frame_cache(caches.setdefault((sequence_id, camera_id), VideoFrameCache()))
+   storage.camera_reader.video_storage.set_video_frame_cache(caches.setdefault((sequence_id, camera_id), VideoFrameCache()))
 
 Reads decode concurrently (also of the same GOP); reads of frames being decoded for the cache wait for that decode.
 Custom decoders get the same clips as the built-in ones. Reuse decoder instances across reads. Reads share the cached

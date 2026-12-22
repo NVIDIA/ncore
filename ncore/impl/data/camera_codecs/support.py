@@ -24,7 +24,7 @@ from ncore.impl.common.support import Support
 
 class UndecodableError(LookupError):
     """Raised by decoded reads without a decoder of the camera's kind, or with one not supporting the encoding of the
-    read images / video (its message names why). A LookupError, as raised by reads of NCore 20.x in these cases."""
+    read images / video (its message names why). A LookupError, as the errors of reads of unknown frames or ids."""
 
 
 class DecoderSupport(Support):
