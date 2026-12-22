@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, List, Optional, Protocol, Sequence, Union
 
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
-from ncore.impl.data.camera_codecs.support import DecoderSupport, UndecodableError
+from ncore.impl.data.camera_codecs.support import DecoderSupport, ImageForm, UndecodableError
 from ncore.impl.data.types import DLPackArray
 
 
@@ -81,35 +81,45 @@ class EncodedImage:
         object.__setattr__(self, "data", data)
         object.__setattr__(self, "encoding", encoding)
 
-    def decode(self, decoders: Optional[CameraDecoders] = None) -> DecodedImage:
-        """Returns the decoded image.
+    def decode(self, decoders: Optional[CameraDecoders] = None, *, form: ImageForm = ImageForm.RGB8) -> DecodedImage:
+        """Returns the decoded image in a form (:class:`ImageForm`: RGB [H, W, 3] uint8 by default, or the decoded
+        values).
 
         Args:
             decoders: The image decoder (``"image"``), else the built-in one (:class:`PILImageDecoder`)
+            form: The form of the decoded image (decoded to by the decoder)
 
-        Raises :class:`UndecodableError` if the decoder doesn't support the image's encoding.
+        Raises :class:`UndecodableError` if the decoder doesn't decode the image's encoding to the form.
         """
-        return EncodedImage.decode_all([self], decoders)[0]
+        return EncodedImage.decode_all([self], decoders, form=form)[0]
 
     @staticmethod
-    def decode_all(images: Sequence[EncodedImage], decoders: Optional[CameraDecoders] = None) -> List[DecodedImage]:
-        """Returns the decoded images of images of one encoding, in their order.
+    def decode_all(
+        images: Sequence[EncodedImage],
+        decoders: Optional[CameraDecoders] = None,
+        *,
+        form: ImageForm = ImageForm.RGB8,
+    ) -> List[DecodedImage]:
+        """Returns the decoded images of images of one encoding, in their order, in a form (see :meth:`decode`).
 
         Args:
             images: The images, of one encoding
             decoders: The image decoder (``"image"``), else the built-in one (:class:`PILImageDecoder`)
+            form: The form of the decoded images
 
-        Raises :class:`UndecodableError` if the decoder doesn't support the encoding of the images.
+        Raises :class:`UndecodableError` if the decoder doesn't decode the encoding of the images to the form.
         """
         if not images:
             return []
+        form = ImageForm(form)
         decoder = (decoders or {}).get("image") or EncodedImage._builtin_decoder()
         encoding = images[0].encoding
-        if not (support := decoder.supports(encoding)):
+        if not (support := decoder.supports(encoding, form=form)):
             raise UndecodableError(
-                f"The image decoder {decoder!r} doesn't decode {encoding.codec.value} images: {support.reason}"
+                f"The image decoder {decoder!r} doesn't decode {encoding.codec.value} images to {form.value}: "
+                f"{support.reason}"
             )
-        return [DecodedImage(array) for array in decoder.decode_images(images)]
+        return [DecodedImage(array, form=form, encoding=encoding) for array in decoder.decode_images(images, form=form)]
 
     @staticmethod
     @functools.lru_cache(maxsize=None)
@@ -121,14 +131,16 @@ class EncodedImage:
 
 
 class ImageDecoder(Protocol):
-    """A decoder of encoded images (see :mod:`ncore.data.camera_codecs`)"""
+    """A decoder of encoded images (see :mod:`ncore.data.camera_codecs`): decodes to the forms of :class:`ImageForm`"""
 
-    def supports(self, encoding: ImageEncoding) -> DecoderSupport:
-        """Returns whether the decoder decodes images of the encoding (true if it does), else why not
-        (``DecoderSupport.no(reason)``), the reason of the :class:`UndecodableError` of reads"""
+    def supports(self, encoding: ImageEncoding, *, form: ImageForm) -> DecoderSupport:
+        """Returns whether the decoder decodes images of the encoding to the form (true if it does), else why not
+        (``DecoderSupport.no(reason)``, also for forms the decoder doesn't know), the reason of the
+        :class:`UndecodableError` of reads"""
         raise NotImplementedError
 
-    def decode_images(self, images: Sequence[EncodedImage]) -> List[DLPackArray]:
-        """Returns the decoded images (in their order): their stored values as arrays [H, W, C], C the number of stored
-        bands"""
+    def decode_images(self, images: Sequence[EncodedImage], *, form: ImageForm) -> List[DLPackArray]:
+        """Returns the decoded images (in their order) in exactly the requested form: :attr:`ImageForm.NATIVE`, the
+        channels of the image format as decoded, [H, W, C]; :attr:`ImageForm.RGB8`, RGB [H, W, 3] uint8 (e.g., the native
+        channels converted by :class:`NativeToRgb`)"""
         raise NotImplementedError

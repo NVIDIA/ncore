@@ -32,7 +32,7 @@ import PIL.Image as PILImage
 
 from ncore.impl.data import compat
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
-from ncore.impl.data.camera_codecs.decoders import CameraDecoders, DecoderSupport
+from ncore.impl.data.camera_codecs.decoders import CameraDecoders, DecoderSupport, ImageForm
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
 from ncore.impl.data.camera_codecs.video import VideoDecoder, VideoEncoding
 
@@ -238,9 +238,16 @@ class _Camera(compat.ImageCameraSensorProtocol):
         return self._storage
 
     def get_images(
-        self, frame_indices: Sequence[int], *, decoders: Optional[CameraDecoders] = None
+        self,
+        frame_indices: Sequence[int],
+        *,
+        decoders: Optional[CameraDecoders] = None,
+        form: ImageForm = ImageForm.RGB8,
     ) -> List[DecodedImage]:
-        return [DecodedImage(np.full((1, 2, 1), i, dtype=np.uint8)) for i in frame_indices]
+        encoding = self._storage.encoding
+        return [
+            DecodedImage(np.full((1, 2, 3), i, dtype=np.uint8), form=form, encoding=encoding) for i in frame_indices
+        ]
 
     def get_encoded_masks(self) -> Dict[str, EncodedImage]:
         return {"ego": EncodedImage(_PNG, ImageEncoding(ImageEncoding.Codec.PNG))}
@@ -255,10 +262,10 @@ class _VideoStorage(compat.VideoCameraStorageProtocol):
 class _NoVideoDecoder(VideoDecoder):
     """A video decoder supporting no encoding"""
 
-    def supports(self, encoding: VideoEncoding) -> DecoderSupport:
+    def supports(self, encoding: VideoEncoding, *, form: ImageForm) -> DecoderSupport:
         return DecoderSupport.no("decodes nothing")
 
-    def decode_clip(self, clip: Any) -> List[Any]:
+    def decode_clip(self, clip: Any, *, form: ImageForm) -> List[Any]:
         raise AssertionError("not decoded")
 
 
@@ -319,7 +326,11 @@ class TestCameraProtocolDefaults(unittest.TestCase):
         self.assertIsInstance(_Camera(), compat.ImageCameraSensorProtocol)  # ty: ignore[abstract-class-instantiation]
 
     def test_get_image(self) -> None:
-        self.assertEqual(_Camera().get_image(3).to_numpy()[0, 0, 0], 3)  # ty: ignore[abstract-class-instantiation]
+        """The default get_image reads via get_images, with the form (RGB8 by default)"""
+        camera = _Camera()  # ty: ignore[abstract-class-instantiation]
+        self.assertEqual(camera.get_image(3).to_numpy()[0, 0, 0], 3)
+        self.assertIs(camera.get_image(3).form, ImageForm.RGB8)
+        self.assertIs(camera.get_image(3, form=ImageForm.NATIVE).form, ImageForm.NATIVE)
 
     def test_kinds_and_storages(self) -> None:
         """The camera kinds' protocols default their kind and their storage of the other kind (None)"""

@@ -31,8 +31,9 @@ from upath import UPath
 
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.data import nodes
-from ncore.impl.data.camera_codecs.decoders import DecoderSupport
+from ncore.impl.data.camera_codecs.decoders import DecoderSupport, ImageForm
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
+from ncore.impl.data.camera_codecs.testing import lossless_hevc_clip
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoDecoder, VideoEncoding, VideoPacket
 from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
 from ncore.impl.data.compat import CameraKind
@@ -232,10 +233,10 @@ class _DecoderOfPackets(VideoDecoder):
     def __init__(self) -> None:
         self.threads: List[int] = []
 
-    def supports(self, encoding: VideoEncoding) -> DecoderSupport:
+    def supports(self, encoding: VideoEncoding, *, form: ImageForm) -> DecoderSupport:
         return DecoderSupport.yes()
 
-    def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
+    def decode_clip(self, clip: EncodedVideoClip, *, form: ImageForm) -> List[DLPackArray]:
         self.threads.append(threading.get_ident())
         data = {packet.frame_index: packet.data for packet in clip.packets}
         return [
@@ -462,6 +463,11 @@ def test_invalid_encodings() -> None:
             camera.store_video(encoding, CONFIG, [])
     with pytest.raises(ValueError, match="codec configuration"):
         camera.store_video(ENCODING, b"", [])
+    # Video cameras store 4:2:0 video only (other storable chroma formats are for other video streams)
+    for chroma_format in (VideoEncoding.ChromaFormat.MONO, VideoEncoding.ChromaFormat.YUV444):
+        clip, _ = lossless_hevc_clip(chroma_format, 8)
+        with pytest.raises(ValueError, match="of a video camera, only yuv420"):
+            camera.store_video(clip.encoding, clip.codec_config, [])
     with pytest.raises(ValueError, match="store_video"):
         camera.finalize()
     camera.store_video(ENCODING, CONFIG, [])

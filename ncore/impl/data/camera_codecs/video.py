@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import Iterator, List, NamedTuple, Protocol, Tuple, cast
 
 from ncore.impl.data.camera_codecs import bitstream
-from ncore.impl.data.camera_codecs.support import DecoderSupport
+from ncore.impl.data.camera_codecs.support import DecoderSupport, ImageForm
 from ncore.impl.data.json_types import JsonDocument
 from ncore.impl.data.types import DLPackArray
 
@@ -56,6 +56,9 @@ class VideoEncoding:
 
             BT709 = "bt709"
             BT601 = "bt601"
+            #: The identity matrix: RGB coded as YUV 4:4:4 (Y = G, U = B, V = R, e.g. of sRGB AV1 streams); the YUV to RGB
+            #: conversion doesn't convert it
+            IDENTITY = "identity"
             #: Not stated by the stream, or another matrix
             UNSPECIFIED = "unspecified"
 
@@ -133,17 +136,34 @@ class VideoEncoding:
 
         return codec_configs.encodings(codec, data)
 
+    #: The chroma formats of stored videos (4:2:2 isn't stored: no decoder output form takes it)
+    _STORED_CHROMA_FORMATS = (ChromaFormat.MONO, ChromaFormat.YUV420, ChromaFormat.YUV444)
+
     def _check_supported(self) -> None:
-        """Raises ValueError for encodings video cameras can't store (4:2:0 video of 8 to 12 bits, even resolution)"""
-        if self.chroma_format is not VideoEncoding.ChromaFormat.YUV420 or self.bit_depth not in (8, 10, 12):
+        """Raises ValueError for encodings videos can't be stored in: monochrome, 4:2:0 or 4:4:4 video of 8, 10 or 12
+        bits, of positive (4:2:0: even) resolution. Video cameras store 4:2:0 video only (see
+        :meth:`_check_camera_supported`)."""
+        if self.chroma_format not in VideoEncoding._STORED_CHROMA_FORMATS or self.bit_depth not in (8, 10, 12):
             raise ValueError(
-                f"Unsupported {self.chroma_format.value} {self.bit_depth}-bit video, only yuv420 video of 8, 10 or 12 bits"
+                f"Unsupported {self.chroma_format.value} {self.bit_depth}-bit video, only mono, yuv420 or yuv444 video "
+                "of 8, 10 or 12 bits"
             )
-        # Even sizes only: 4:2:0 chroma covers 2x2 luma blocks, and the NV12 images of decoders (one chroma sample pair
-        # per 2x2 block) need them. H.264 / HEVC 4:2:0 streams always have even sizes (cropping is in units of 2),
-        # AV1 streams can state odd sizes (chroma rounded up): those aren't supported.
-        if self.width <= 0 or self.height <= 0 or self.width % 2 or self.height % 2:
-            raise ValueError(f"Invalid resolution {self.width}x{self.height} of 4:2:0 video")
+        # Even sizes of 4:2:0 video: its chroma covers 2x2 luma blocks, and the NV12 images of decoders (one chroma
+        # sample pair per 2x2 block) need them. H.264 / HEVC 4:2:0 streams always have even sizes (cropping is in units
+        # of 2), AV1 streams can state odd sizes (chroma rounded up): those aren't supported.
+        even = self.chroma_format is VideoEncoding.ChromaFormat.YUV420
+        if self.width <= 0 or self.height <= 0 or (even and (self.width % 2 or self.height % 2)):
+            raise ValueError(f"Invalid resolution {self.width}x{self.height} of {self.chroma_format.value} video")
+
+    def _check_camera_supported(self) -> None:
+        """Raises ValueError for encodings video cameras can't store: as :meth:`_check_supported`, 4:2:0 only (their
+        decoded reads convert it to RGB)"""
+        self._check_supported()
+        if self.chroma_format is not VideoEncoding.ChromaFormat.YUV420:
+            raise ValueError(
+                f"Unsupported {self.chroma_format.value} {self.bit_depth}-bit video of a video camera, only yuv420 video "
+                "of 8, 10 or 12 bits"
+            )
 
     def _to_attrs(self) -> JsonDocument:
         """Returns the encoding as stored (attributes of video cameras, see :ref:`data_formats`)"""
@@ -211,16 +231,18 @@ class EncodedVideoClip:
 
 
 class VideoDecoder(Protocol):
-    """A decoder of encoded video clips (see :mod:`ncore.data.camera_codecs`)"""
+    """A decoder of encoded video clips (see :mod:`ncore.data.camera_codecs`): decodes to the forms of
+    :class:`~ncore.data.camera_codecs.ImageForm`"""
 
-    def supports(self, encoding: VideoEncoding) -> DecoderSupport:
-        """Returns whether the decoder decodes videos of the encoding (true if it does), else why not
-        (``DecoderSupport.no(reason)``), the reason of the :class:`~ncore.data.camera_codecs.UndecodableError` of
-        reads"""
+    def supports(self, encoding: VideoEncoding, *, form: ImageForm) -> DecoderSupport:
+        """Returns whether the decoder decodes videos of the encoding to the form (true if it does), else why not
+        (``DecoderSupport.no(reason)``, also for forms the decoder doesn't know), the reason of the
+        :class:`~ncore.data.camera_codecs.UndecodableError` of reads"""
         raise NotImplementedError
 
-    def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
-        """Decodes the images of the wanted frames of a clip to RGB arrays [H, W, 3] uint8 (in the decoder's device
-        memory), in the order of the wanted frames. The arrays must be new ones, not reused by the decoder: reads
-        cache them."""
+    def decode_clip(self, clip: EncodedVideoClip, *, form: ImageForm) -> List[DLPackArray]:
+        """Decodes the images of the wanted frames of a clip in exactly the requested form (RGB8: RGB [H, W, 3] uint8,
+        e.g. via :class:`~ncore.data.camera_codecs.YuvToRgb`; NATIVE: the YUV samples, see
+        :attr:`~ncore.data.camera_codecs.ImageForm.NATIVE`) in the decoder's device memory, in the order of the wanted
+        frames. The arrays must be new ones, not reused by the decoder: reads cache them."""
         raise NotImplementedError

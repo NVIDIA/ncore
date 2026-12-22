@@ -23,6 +23,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Optional
 
 from ncore.impl.common.optional_deps import TORCH
+from ncore.impl.data.camera_codecs.support import DecoderSupport
 from ncore.impl.data.camera_codecs.video import VideoEncoding
 
 
@@ -59,6 +60,8 @@ class YuvToRgb:
     def __post_init__(self) -> None:
         if self.output_bit_depth != 8:
             raise ValueError(f"YuvToRgb converts to 8-bit RGB only, got output_bit_depth={self.output_bit_depth}")
+        if self.matrix is VideoEncoding.Color.Matrix.IDENTITY:
+            raise ValueError("YuvToRgb converts with a YUV matrix, not IDENTITY (RGB coded as YUV 4:4:4)")
         unspecified = (VideoEncoding.Color.Matrix.UNSPECIFIED, VideoEncoding.Color.Range.UNSPECIFIED)
         if self.matrix in unspecified or self.sample_range in unspecified:
             raise ValueError("YuvToRgb converts with a stated matrix and range (None: the stream's), not UNSPECIFIED")
@@ -96,6 +99,8 @@ class YuvToRgb:
         if color.sample_range is VideoEncoding.Color.Range.UNSPECIFIED:
             color = replace(color, sample_range=VideoEncoding.Color.Range.LIMITED)
         matrix = self.matrix or color.matrix
+        if matrix is VideoEncoding.Color.Matrix.IDENTITY:
+            raise ValueError("YuvToRgb converts 4:2:0 video of a YUV matrix, not of the IDENTITY matrix (RGB as YUV)")
         limited_range = (self.sample_range or color.sample_range) is VideoEncoding.Color.Range.LIMITED
         kr, kb = YuvToRgb._LUMA_WEIGHTS[matrix.value]
         kg = 1.0 - kr - kb
@@ -132,3 +137,14 @@ class YuvToRgb:
         rgb = y.view(height // 2, 2, width // 2, 2, 1) + chroma[:, None, :, None, :]
         # An arithmetic shift: floor division, also of negative values
         return rgb.bitwise_right_shift_(bits).clamp_(0, 255).to(torch.uint8).view(height, width, 3)
+
+
+def rgb8_support(encoding: VideoEncoding) -> DecoderSupport:
+    """Whether :class:`YuvToRgb` converts videos of the encoding to RGB8 (the support of the built-in video decoders'
+    RGB8 form): 4:2:0 video of 8 to 12 bits of a YUV matrix. The identity matrix codes RGB as YUV 4:4:4: not
+    converted (decode it as NATIVE)."""
+    if encoding.chroma_format is not VideoEncoding.ChromaFormat.YUV420 or encoding.bit_depth not in (8, 10, 12):
+        return DecoderSupport.no("only yuv420 video of 8, 10 or 12 bits decodes to rgb8")
+    if encoding.color.matrix is VideoEncoding.Color.Matrix.IDENTITY:
+        return DecoderSupport.no("video of the identity matrix (RGB coded as YUV) doesn't decode to rgb8")
+    return DecoderSupport.yes()

@@ -20,19 +20,25 @@ Image cameras store encoded images (:class:`EncodedImage` of an :class:`ImageEnc
 bitstream of their recording (:class:`VideoEncoding`, read as :class:`EncodedVideoClip` s). Decoded reads (images,
 masks, image-encoded labels) decode with the decoder of the camera's kind of a :class:`CameraDecoders` dict (per read,
 per sensor, else the built-in :class:`PILImageDecoder` / :class:`PyNvVideoCodecDecoder`), returned as
-:class:`DecodedImage` (DLPack, ``to_numpy()``, ``to_pil_image()``, ``as_rgb()``).
+:class:`DecodedImage` in an :class:`ImageForm` (RGB8 by default; DLPack, ``to_numpy()``, ``to_pil_image()``).
 
 Writers of video cameras demux container files with :meth:`DemuxedVideo.create` (or their own demuxer and
 :meth:`VideoEncoding.split_codec_config`).
 """
 
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
-from ncore.impl.data.camera_codecs.decoders import CameraDecoders, DecoderSupport, UndecodableError
+from ncore.impl.data.camera_codecs.decoders import CameraDecoders, DecoderSupport, ImageForm, UndecodableError
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageDecoder, ImageEncoding
+from ncore.impl.data.camera_codecs.native import NativeToRgb
 from ncore.impl.data.camera_codecs.nvdec import DemuxedVideo, PyNvVideoCodecDecoder
 from ncore.impl.data.camera_codecs.pil import PILImageDecoder
 from ncore.impl.data.camera_codecs.pyav import PyAVDecoder
-from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoDecoder, VideoEncoding, VideoPacket
+from ncore.impl.data.camera_codecs.video import (
+    EncodedVideoClip,
+    VideoDecoder,
+    VideoEncoding,
+    VideoPacket,
+)
 from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
 from ncore.impl.data.camera_codecs.yuv import YuvToRgb
 
@@ -51,6 +57,8 @@ __all__ = [
     "DemuxedVideo",
     "VideoFrameCache",
     "YuvToRgb",
+    "NativeToRgb",
+    "ImageForm",
     "CameraDecoders",
     "DecodedImage",
     "UndecodableError",

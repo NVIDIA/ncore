@@ -26,7 +26,7 @@ import numpy as np
 import pytest
 
 from ncore.data import DLPackArray
-from ncore.data.camera_codecs import CameraDecoders, EncodedVideoClip, VideoEncoding
+from ncore.data.camera_codecs import CameraDecoders, EncodedVideoClip, ImageForm, VideoEncoding
 from ncore.data.v4 import SequenceComponentGroupsReader, SequenceLoaderV4
 from ncore.impl.common import optional_deps
 from ncore.impl.data.camera_codecs import decoders
@@ -120,11 +120,11 @@ def test_video_camera_of_unsupported_encoding(tmp_path: Path) -> None:
     assert sorted(_frustum_images(client)) == ["image_camera"]
     client.add_notification.assert_called_once()
     title, body = client.add_notification.call_args.args
-    assert "video_camera" in title and "doesn't decode h264 8x4 yuv420 8-bit video: only av1 video" in body
+    assert "video_camera" in title and "doesn't decode h264 8x4 yuv420 8-bit video to rgb8: only av1 video" in body
 
 
 class _FailingDecoder(FakeDecoder):
-    def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
+    def decode_clip(self, clip: EncodedVideoClip, *, form: ImageForm) -> List[DLPackArray]:
         raise KeyError("a bug, not an undecodable camera")
 
 

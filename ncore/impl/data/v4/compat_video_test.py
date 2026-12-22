@@ -33,12 +33,13 @@ from upath import UPath
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.data import compat
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
-from ncore.impl.data.camera_codecs.decoders import CameraDecoders, DecoderSupport, UndecodableError
+from ncore.impl.data.camera_codecs.decoders import CameraDecoders, DecoderSupport, ImageForm, UndecodableError
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageDecoder, ImageEncoding
 from ncore.impl.data.camera_codecs.pil import PILImageDecoder
 from ncore.impl.data.camera_codecs.testing import (
     H264_8X4_CONFIG,
     H264_8X4_ENCODING,
+    FakeImageDecoder,
     FakeVideoDecoder,
     write_image_and_video_camera_sequence,
 )
@@ -160,11 +161,81 @@ def test_video_camera_reads(loader: SequenceLoaderV4) -> None:
     assert _values(image_camera.get_images([0])) == [77]
 
 
+@pytest.mark.parametrize("camera_id", ["image_camera", "video_camera"])
+@pytest.mark.parametrize("form", list(ImageForm))
+def test_reads_in_both_forms(loader: SequenceLoaderV4, camera_id: str, form: ImageForm) -> None:
+    """Reads of image and video cameras return images of the requested form (RGB8 by default) and their source's
+    encoding, through the loader's sensors and the component readers, sync and async; the form reaches the decoder"""
+    video_decoder, image_decoder = FakeDecoder(1), FakeImageDecoder(ImageEncoding.Codec.PNG, 9)
+    decoders: CameraDecoders = {"video": video_decoder, "image": image_decoder}
+    camera = loader.get_camera_sensor(camera_id, decoders=decoders)
+    is_video = camera.kind is compat.CameraKind.VIDEO
+    storage = camera.video_storage or camera.image_storage
+    assert storage is not None
+    encoding = storage.encoding
+    native = FakeVideoDecoder.NATIVE_OFFSET if is_video else FakeImageDecoder.NATIVE_OFFSET
+    expected = (21 if is_video else 9) + (native if form is ImageForm.NATIVE else 0)
+    reader = loader._cameras_readers[camera_id]
+    timestamp = int(camera.frames_timestamps_us[2, 1]) if is_video else int(camera.frames_timestamps_us[0, 1])
+    frame = 2 if is_video else 0
+    images = [
+        camera.get_image(frame, form=form),
+        camera.get_images([frame], form=form)[0],
+        asyncio.run(camera.get_image_async(frame, form=form)),
+        asyncio.run(camera.get_images_async([frame], form=form))[0],
+        reader.get_image(timestamp, decoders=decoders, form=form),
+        asyncio.run(reader.get_image_async(timestamp, decoders=decoders, form=form)),
+    ]
+    for image in images:
+        assert (image.form, image.encoding, int(image.to_numpy()[0, 0, 0])) == (form, encoding, expected)
+    used = video_decoder if is_video else image_decoder
+    assert set(used.forms) == {form}
+    # The default form: RGB8
+    assert camera.get_image(frame).form is ImageForm.RGB8 and reader.get_image(timestamp, decoders=decoders).form is (
+        ImageForm.RGB8
+    )
+
+
+def test_cached_video_frames_keep_their_form(loader: SequenceLoaderV4) -> None:
+    """The video frame cache keeps the images of each form apart: a cached RGB8 frame isn't returned to NATIVE reads,
+    and vice versa; cached images keep their form and encoding"""
+    decoder = FakeDecoder(1)
+    camera = _video_camera(loader, decoders={"video": decoder})
+    video_storage = loader._cameras_readers["video_camera"].video_storage
+    assert video_storage is not None
+    video_storage.set_video_frame_cache(
+        VideoFrameCache(VideoFrameCache.Parameters(mode=VideoFrameCache.Parameters.Mode.ALWAYS))
+    )
+    for _ in range(2):  # the second pass reads from the cache
+        rgb, native = camera.get_image(3), camera.get_image(3, form=ImageForm.NATIVE)
+        assert (rgb.form, native.form) == (ImageForm.RGB8, ImageForm.NATIVE)
+        assert (rgb.encoding, native.encoding) == (ENCODING, ENCODING)
+        assert (int(rgb.to_numpy()[0, 0, 0]), int(native.to_numpy()[0, 0, 0])) == (31, 31 + FakeDecoder.NATIVE_OFFSET)
+        assert (rgb.shape, native.shape) == ((4, 8, 3), (4, 8, 1))
+    # Each form decoded once (one clip per form), read from the cache thereafter
+    assert [clip.wanted_frame_indices for clip in decoder.clips] == [(3,), (3,)]
+
+
+def test_unsupported_forms_raise_undecodable_error(loader: SequenceLoaderV4) -> None:
+    """Reads in a form the decoder doesn't decode to raise UndecodableError naming the form and the reason"""
+    rgb8_only = FakeVideoDecoder(forms=[ImageForm.RGB8])
+    camera = _video_camera(loader, decoders={"video": rgb8_only})
+    with pytest.raises(UndecodableError, match="video to native: no native form"):
+        camera.get_image(0, form=ImageForm.NATIVE)
+    image_camera = loader.get_camera_sensor(
+        "image_camera", decoders={"image": FakeImageDecoder(ImageEncoding.Codec.PNG, 9, forms=[ImageForm.NATIVE])}
+    )
+    with pytest.raises(UndecodableError, match="png images to rgb8: no rgb8 form"):
+        image_camera.get_image(0)
+
+
 class TorchDecoder(FakeDecoder):
     """Decodes to (writable) torch tensors, as decoders on other devices"""
 
-    def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
-        return [cast(DLPackArray, torch.from_numpy(np.asarray(image))) for image in super().decode_clip(clip)]
+    def decode_clip(self, clip: EncodedVideoClip, *, form: ImageForm) -> List[DLPackArray]:
+        return [
+            cast(DLPackArray, torch.from_numpy(np.asarray(image))) for image in super().decode_clip(clip, form=form)
+        ]
 
 
 def test_undecodable_reads(loader: SequenceLoaderV4) -> None:
@@ -172,7 +243,7 @@ def test_undecodable_reads(loader: SequenceLoaderV4) -> None:
     UndecodableError naming the decoder's reason"""
     unsupporting = FakeVideoDecoder(codecs=[VideoEncoding.Codec.AV1])
     camera = _video_camera(loader, decoders={"video": FakeDecoder()})
-    reason = f"The video decoder {unsupporting!r} doesn't decode h264 8x4 yuv420 8-bit video: only av1 video"
+    reason = f"The video decoder {unsupporting!r} doesn't decode h264 8x4 yuv420 8-bit video to rgb8: only av1 video"
     with pytest.raises(UndecodableError) as raised:
         camera.get_image(0, decoders={"video": unsupporting})
     assert str(raised.value) == reason
@@ -185,15 +256,15 @@ def test_undecodable_reads(loader: SequenceLoaderV4) -> None:
 def test_undecodable_image_reads(loader: SequenceLoaderV4) -> None:
     """Reads of image cameras with a decoder not supporting the images raise UndecodableError naming its reason"""
     camera = loader.get_camera_sensor("image_camera", decoders={"image": _NoImageDecoder()})
-    with pytest.raises(UndecodableError, match="doesn't decode png images: decodes no images$"):
+    with pytest.raises(UndecodableError, match="doesn't decode png images to rgb8: decodes no images$"):
         camera.get_image(0)
 
 
 class _NoImageDecoder(ImageDecoder):
-    def supports(self, encoding: ImageEncoding) -> DecoderSupport:
+    def supports(self, encoding: ImageEncoding, *, form: ImageForm) -> DecoderSupport:
         return DecoderSupport.no("decodes no images")
 
-    def decode_images(self, images: Sequence[EncodedImage]) -> List[DLPackArray]:
+    def decode_images(self, images: Sequence[EncodedImage], *, form: ImageForm) -> List[DLPackArray]:
         raise AssertionError("not decoded")
 
 
@@ -214,9 +285,9 @@ def test_writes_through_dlpack_dont_change_cached_images(
     tensor += 7
     assert torch.from_dlpack(image).data_ptr() == tensor.data_ptr()  # one copy per image
     assert int(torch.from_dlpack(camera.get_image(4))[0, 0, 0]) == 41
-    # RGB views of shared images are shared as well
-    cached = torch.zeros(1, 1, 4, dtype=torch.uint8)
-    torch.from_dlpack(DecodedImage.shared(cast(DLPackArray, cached)).as_rgb()).fill_(1)
+    # Shared images of any array export a copy
+    cached = torch.zeros(1, 1, 3, dtype=torch.uint8)
+    torch.from_dlpack(DecodedImage.shared(cast(DLPackArray, cached), form=ImageForm.RGB8, encoding=ENCODING)).fill_(1)
     assert int(cached.sum()) == 0
     # to_numpy of shared images is read-only, also of decoders returning other arrays than numpy's
     if hasattr(np, "from_dlpack"):

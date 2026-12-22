@@ -42,7 +42,7 @@ from upath import UPath
 from ncore.impl.common.transformations import HalfClosedInterval, MotionCompensator, PoseGraphInterpolator
 from ncore.impl.common.util import unpack_optional
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
-from ncore.impl.data.camera_codecs.decoders import CameraDecoders, merge_decoders
+from ncore.impl.data.camera_codecs.decoders import CameraDecoders, ImageForm, merge_decoders
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoEncoding
 from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
@@ -564,20 +564,30 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
 
         @override
         def get_images(
-            self, frame_indices: Sequence[int], *, decoders: Optional[CameraDecoders] = None
+            self,
+            frame_indices: Sequence[int],
+            *,
+            decoders: Optional[CameraDecoders] = None,
+            form: ImageForm = ImageForm.RGB8,
         ) -> List[DecodedImage]:
             return self._camera_reader.get_images(
                 [self._timestamp_us(frame_index) for frame_index in frame_indices],
                 decoders=merge_decoders(decoders, self._decoders),
+                form=form,
             )
 
         @override
         async def get_images_async(
-            self, frame_indices: Sequence[int], *, decoders: Optional[CameraDecoders] = None
+            self,
+            frame_indices: Sequence[int],
+            *,
+            decoders: Optional[CameraDecoders] = None,
+            form: ImageForm = ImageForm.RGB8,
         ) -> List[DecodedImage]:
             return await self._camera_reader.get_images_async(
                 [self._timestamp_us(frame_index) for frame_index in frame_indices],
                 decoders=merge_decoders(decoders, self._decoders),
+                form=form,
             )
 
         @override

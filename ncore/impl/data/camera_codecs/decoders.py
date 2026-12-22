@@ -26,11 +26,11 @@ from typing_extensions import TypedDict
 from ncore.impl.common.support import Support
 from ncore.impl.data.camera_codecs.image import ImageDecoder
 from ncore.impl.data.camera_codecs.nvdec import PyNvVideoCodecDecoder
-from ncore.impl.data.camera_codecs.support import DecoderSupport, UndecodableError
+from ncore.impl.data.camera_codecs.support import DecoderSupport, ImageForm, UndecodableError
 from ncore.impl.data.camera_codecs.video import VideoDecoder, VideoEncoding
 
 
-__all__ = ["CameraDecoders", "DecoderSupport", "UndecodableError", "merge_decoders", "video_decoder"]
+__all__ = ["CameraDecoders", "DecoderSupport", "ImageForm", "UndecodableError", "merge_decoders", "video_decoder"]
 
 
 class CameraDecoders(TypedDict, total=False):
@@ -59,10 +59,10 @@ def _builtin_video_decoder() -> _BuiltinVideoDecoder:
         return _BuiltinVideoDecoder(None, Support.no(str(error)))
 
 
-def video_decoder(encoding: VideoEncoding, decoders: Optional[CameraDecoders]) -> VideoDecoder:
+def video_decoder(encoding: VideoEncoding, decoders: Optional[CameraDecoders], form: ImageForm) -> VideoDecoder:
     """Returns the video decoder of ``decoders``, else the built-in one. Raises :class:`UndecodableError` without a
-    decoder (the built-in one unavailable: naming why) or if the decoder doesn't support the encoding (naming its
-    reason)."""
+    decoder (the built-in one unavailable: naming why) or if the decoder doesn't decode the encoding to the form
+    (naming its reason)."""
     decoder = (decoders or {}).get("video")
     if decoder is None:
         builtin = _builtin_video_decoder()
@@ -72,8 +72,10 @@ def video_decoder(encoding: VideoEncoding, decoders: Optional[CameraDecoders]) -
                 "decoders={'video': ...}"
             )
         decoder = builtin.decoder
-    if not (support := decoder.supports(encoding)):
-        raise UndecodableError(f"The video decoder {decoder!r} doesn't decode {encoding} video: {support.reason}")
+    if not (support := decoder.supports(encoding, form=form)):
+        raise UndecodableError(
+            f"The video decoder {decoder!r} doesn't decode {encoding} video to {form.value}: {support.reason}"
+        )
     return decoder
 
 

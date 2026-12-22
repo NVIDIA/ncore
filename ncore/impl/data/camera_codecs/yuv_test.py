@@ -29,7 +29,7 @@ Color = VideoEncoding.Color
 
 
 #: The stated matrices and ranges
-_MATRICES = [matrix for matrix in Color.Matrix if matrix is not Color.Matrix.UNSPECIFIED]
+_MATRICES = [matrix for matrix in Color.Matrix if matrix not in (Color.Matrix.UNSPECIFIED, Color.Matrix.IDENTITY)]
 _RANGES = [sample_range for sample_range in Color.Range if sample_range is not Color.Range.UNSPECIFIED]
 
 
@@ -170,3 +170,12 @@ def test_output_bit_depth() -> None:
 def test_unspecified_conversions(parameters: dict) -> None:
     with pytest.raises(ValueError, match="not UNSPECIFIED"):
         YuvToRgb(**parameters)
+
+
+def test_identity_matrix_is_not_converted() -> None:
+    """The identity matrix (RGB coded as YUV 4:4:4) is no YUV matrix: YuvToRgb rejects it, as stated and as parameter"""
+    nv12 = torch.zeros((6, 4), dtype=torch.uint8)
+    with pytest.raises(ValueError, match="IDENTITY"):
+        YuvToRgb().nv12(nv12, Color(Color.Matrix.IDENTITY, Color.Range.FULL))
+    with pytest.raises(ValueError, match="IDENTITY"):
+        YuvToRgb(Color.Matrix.IDENTITY)

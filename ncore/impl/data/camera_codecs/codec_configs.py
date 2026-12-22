@@ -53,6 +53,7 @@ class _H273:
 
     #: The matrices of the MatrixCoefficients code points (other code points: unspecified for video cameras)
     MATRICES = {
+        0: VideoEncoding.Color.Matrix.IDENTITY,
         1: VideoEncoding.Color.Matrix.BT709,
         5: VideoEncoding.Color.Matrix.BT601,
         6: VideoEncoding.Color.Matrix.BT601,

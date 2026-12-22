@@ -19,7 +19,7 @@ import subprocess
 import sys
 
 from pathlib import Path
-from typing import Any, Dict, List, Sequence, Tuple, cast
+from typing import Any, Dict, List, Tuple, cast
 
 import numpy as np
 import PIL.Image as PILImage
@@ -29,9 +29,11 @@ import torch
 from typing_extensions import assert_type
 
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
-from ncore.impl.data.camera_codecs.decoders import DecoderSupport
-from ncore.impl.data.camera_codecs.image import EncodedImage, ImageDecoder, ImageEncoding
+from ncore.impl.data.camera_codecs.decoders import ImageForm
+from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
+from ncore.impl.data.camera_codecs.native import NativeToRgb
 from ncore.impl.data.camera_codecs.pil import PILImageDecoder
+from ncore.impl.data.camera_codecs.testing import FakeImageDecoder
 from ncore.impl.data.types import DLPackArray
 
 
@@ -41,8 +43,16 @@ def _encode(image: PILImage.Image, codec: str) -> EncodedImage:
     return EncodedImage(buffer.getvalue(), ImageEncoding.parse(codec))
 
 
-def _decode(image: EncodedImage) -> np.ndarray:
-    return np.asarray(PILImageDecoder().decode_images([image])[0])
+def _decode(image: EncodedImage, form: ImageForm = ImageForm.NATIVE) -> np.ndarray:
+    return np.asarray(PILImageDecoder().decode_images([image], form=form)[0])
+
+
+_PNG = ImageEncoding(ImageEncoding.Codec.PNG)
+
+
+def _image(array: Any, form: ImageForm = ImageForm.NATIVE) -> DecodedImage:
+    """A decoded image of an array (of a png source)"""
+    return DecodedImage(cast(DLPackArray, array), form=form, encoding=_PNG)
 
 
 @pytest.mark.parametrize(
@@ -111,29 +121,45 @@ def test_pil_decoder_unsupported_mode() -> None:
         _decode(_encode(lab, "tiff"))
 
 
-class _Decoder(ImageDecoder):
-    """An image decoder of fixed arrays, for one codec"""
-
-    def __init__(self, codec: ImageEncoding.Codec, value: int) -> None:
-        self.codec, self.value = codec, value
-
-    def supports(self, encoding: ImageEncoding) -> DecoderSupport:
-        if encoding.codec == self.codec:
-            return DecoderSupport.yes()
-        return DecoderSupport.no(f"only {self.codec.value}")
-
-    def decode_images(self, images: Sequence[EncodedImage]) -> List[DLPackArray]:
-        return [np.full((2, 3, 1), self.value, dtype=np.uint8) for _ in images]
+_Decoder = FakeImageDecoder
 
 
 def test_decoder_resolution() -> None:
     """The image decoder of the read, else the built-in one; unsupported encodings raise"""
     image = _encode(_pil_image("L"), "png")
     assert image.decode({"image": _Decoder(ImageEncoding.Codec.PNG, 7)}).to_numpy()[0, 0, 0] == 7
-    np.testing.assert_array_equal(image.decode().to_numpy(), _decode(image))
-    np.testing.assert_array_equal(EncodedImage.decode_all([image, image], {})[1].to_numpy(), _decode(image))
+    np.testing.assert_array_equal(image.decode().to_numpy(), _decode(image, ImageForm.RGB8))
+    native = EncodedImage.decode_all([image, image], {}, form=ImageForm.NATIVE)[1]
+    np.testing.assert_array_equal(native.to_numpy(), _decode(image))
     with pytest.raises(LookupError, match="doesn't decode png images"):
         image.decode({"image": _Decoder(ImageEncoding.Codec.JPEG, 1)})
+
+
+@pytest.mark.parametrize("form", list(ImageForm))
+def test_reads_decode_to_the_requested_form(form: ImageForm) -> None:
+    """Reads pass their form to the decoder (supports and decode_images) and return its images as they are, of their
+    form and encoding; the default form is RGB8"""
+    image = _encode(_pil_image("L"), "png")
+    decoder = _Decoder(ImageEncoding.Codec.PNG, 7)
+    decoded = image.decode({"image": decoder}, form=form)
+    assert decoder.forms == [form, form]
+    assert (decoded.form, decoded.encoding) == (form, image.encoding)
+    expected = (7 + FakeImageDecoder.NATIVE_OFFSET, (2, 3, 1)) if form is ImageForm.NATIVE else (7, (2, 3, 3))
+    assert (int(decoded.to_numpy()[0, 0, 0]), decoded.shape) == expected
+    assert image.decode({"image": _Decoder(ImageEncoding.Codec.PNG, 7)}).form is ImageForm.RGB8
+    (async_decoded,) = EncodedImage.decode_all([image], {"image": decoder}, form=form)
+    assert async_decoded.form is form
+
+
+def test_unsupported_forms_raise_undecodable_error() -> None:
+    """Decoders not decoding to the requested form make reads raise UndecodableError naming the form and reason"""
+    from ncore.data.camera_codecs import UndecodableError
+
+    image = _encode(_pil_image("L"), "png")
+    decoder = _Decoder(ImageEncoding.Codec.PNG, 7, forms=[ImageForm.NATIVE])
+    with pytest.raises(UndecodableError, match="doesn't decode png images to rgb8: no rgb8 form"):
+        image.decode({"image": decoder})
+    assert image.decode({"image": decoder}, form=ImageForm.NATIVE).form is ImageForm.NATIVE
 
 
 _needs_dlpack = pytest.mark.skipif(not hasattr(np, "from_dlpack"), reason="numpy < 1.22 implements no DLPack")
@@ -161,7 +187,7 @@ def test_dlpack_of_read_only_arrays(consumer_keywords: Dict[str, Any], exports_t
     else as a writable copy, made once"""
     array = np.arange(6, dtype=np.uint8).reshape(2, 3, 1).view(_RecordingExports)
     array.flags.writeable = False
-    image = DecodedImage(cast(DLPackArray, array))
+    image = _image(array)
     _RecordingExports.exported.clear()
     for _ in range(2):
         assert image.__dlpack__(**consumer_keywords) == "capsule"
@@ -175,7 +201,7 @@ def test_dlpack_of_read_only_arrays(consumer_keywords: Dict[str, Any], exports_t
 @_needs_dlpack
 def test_dlpack_round_trip() -> None:
     array = _decode(_encode(_pil_image("RGB"), "png"))
-    image = DecodedImage(array)
+    image = _image(array)
     assert image.__dlpack_device__() == (1, 0)
     np.testing.assert_array_equal(torch.from_dlpack(image).numpy(), array)
     assert image.to_numpy() is array
@@ -184,7 +210,7 @@ def test_dlpack_round_trip() -> None:
 @_needs_dlpack
 def test_to_numpy_of_other_cpu_arrays() -> None:
     tensor = torch.arange(6, dtype=torch.uint8).reshape(1, 2, 3)
-    array = DecodedImage(tensor).to_numpy()
+    array = _image(tensor).to_numpy()
     assert isinstance(array, np.ndarray)
     np.testing.assert_array_equal(array, tensor.numpy())
     assert np.shares_memory(array, tensor.numpy())
@@ -201,7 +227,7 @@ class _GpuArray:
 
 
 def test_cpu_only_conversions() -> None:
-    image = DecodedImage(_GpuArray())
+    image = _image(_GpuArray())
     assert image.shape == (2, 3, 1) and image.__dlpack_device__() == (2, 0)
     with pytest.raises(TypeError, match="CPU"):
         image.to_numpy()
@@ -213,23 +239,24 @@ def test_cpu_only_conversions() -> None:
 def test_to_pil_image(mode: str) -> None:
     pil_image = _pil_image(mode)
     array = np.asarray(pil_image)
-    converted = DecodedImage(array.reshape(4, 5, -1)).to_pil_image()
+    converted = _image(array.reshape(4, 5, -1)).to_pil_image()
     np.testing.assert_array_equal(np.asarray(converted), array)
 
 
-@pytest.mark.parametrize("channels", [1, 3, 4])
-def test_as_rgb(channels: int) -> None:
-    """Camera images to RGB: grayscale repeated, alpha dropped, RGB as is; read-only stays read-only"""
+@pytest.mark.parametrize("channels", [1, 2, 3, 4])
+def test_native_to_rgb(channels: int) -> None:
+    """Native images to RGB: gray repeated, gray + alpha / RGBA / RGBX without their last channel, RGB as is; views of
+    read-only arrays stay read-only; as Pillow converts them (L, LA, RGB, RGBA)"""
     array = np.arange(2 * 3 * channels, dtype=np.uint8).reshape(2, 3, channels)
     array.flags.writeable = False
-    rgb = DecodedImage(cast(DLPackArray, array)).as_rgb().to_numpy()
-    expected = np.repeat(array, 3, axis=-1) if channels == 1 else array[..., :3]
+    rgb = np.asarray(NativeToRgb()(cast(DLPackArray, array)))
+    expected = np.repeat(array[..., :1], 3, axis=-1) if channels <= 2 else array[..., :3]
     np.testing.assert_array_equal(rgb, expected)
-    if channels > 1:  # views of the read-only image; grayscale: a new array
+    if channels >= 3:  # views of the read-only image; gray: a new array
         assert not rgb.flags.writeable
-    assert np.asarray(PILImage.fromarray(array[..., 0] if channels == 1 else array).convert("RGB")).tolist() == (
-        rgb.tolist()
-    )
+    mode = {1: "L", 2: "LA", 3: "RGB", 4: "RGBA"}[channels]
+    pil = PILImage.fromarray(array[..., 0] if channels == 1 else array, mode=mode)
+    assert np.asarray(pil.convert("RGB")).tolist() == rgb.tolist()
 
 
 def _has_cuda() -> bool:
@@ -239,23 +266,21 @@ def _has_cuda() -> bool:
 @pytest.mark.parametrize(
     "device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(not _has_cuda(), reason="GPU"))]
 )
-def test_as_rgb_of_torch_tensors(device: str) -> None:
-    """Torch tensors stay torch tensors on their device"""
-    rgba = torch.arange(8, dtype=torch.uint8, device=device).reshape(1, 2, 4)
-    for tensor, expected in (
-        (rgba[..., :3], [[[0, 1, 2], [4, 5, 6]]]),
-        (rgba, [[[0, 1, 2], [4, 5, 6]]]),
-        (rgba[..., :1], [[[0, 0, 0], [4, 4, 4]]]),
-    ):
-        rgb = DecodedImage(tensor).as_rgb()._array
+def test_native_to_rgb_of_torch_tensors(device: str) -> None:
+    """Torch tensors stay torch tensors on their device, bit-exact as the numpy conversion"""
+    rgba = torch.arange(24, dtype=torch.uint8, device=device).reshape(2, 3, 4)
+    for tensor in (rgba[..., :1], rgba[..., :2], rgba[..., :3], rgba):
+        rgb = NativeToRgb()(tensor)
         assert isinstance(rgb, torch.Tensor) and rgb.device == tensor.device
-        assert rgb.tolist() == expected
+        assert rgb.tolist() == np.asarray(NativeToRgb()(cast(DLPackArray, tensor.cpu().numpy()))).tolist()
 
 
-@pytest.mark.parametrize("shape, dtype", [((2, 3, 2), np.uint8), ((2, 3, 3), np.uint16), ((2, 3), np.uint8)])
-def test_as_rgb_of_other_images(shape: Tuple[int, ...], dtype: type) -> None:
+@pytest.mark.parametrize(
+    "shape, dtype", [((2, 3, 5), np.uint8), ((2, 3, 3), np.uint16), ((2, 3, 1), np.float32), ((2, 3), np.uint8)]
+)
+def test_native_to_rgb_of_other_images(shape: Tuple[int, ...], dtype: type) -> None:
     with pytest.raises(ValueError, match="convert to RGB"):
-        DecodedImage(cast(DLPackArray, np.zeros(shape, dtype=dtype))).as_rgb()
+        NativeToRgb()(cast(DLPackArray, np.zeros(shape, dtype=dtype)))
 
 
 def test_encoded_image_encodings() -> None:
@@ -314,7 +339,7 @@ def test_unsupported_image_encodings_name_the_decoders_reason() -> None:
     decoder = _Decoder(ImageEncoding.Codec.JPEG, 1)
     with pytest.raises(LookupError) as raised:
         image.decode({"image": decoder})
-    assert str(raised.value) == f"The image decoder {decoder!r} doesn't decode png images: only jpeg"
+    assert str(raised.value) == f"The image decoder {decoder!r} doesn't decode png images to rgb8: only jpeg"
 
 
 def test_decoder_parameters_are_keyword_only() -> None:
@@ -348,25 +373,26 @@ try:
 except UndecodableError as error:
     results["decode"] = str(error)
 try:
-    DecodedImage(np.zeros((2, 3, 1), dtype=np.uint8)).to_pil_image()
+    DecodedImage(np.zeros((2, 3, 1), dtype=np.uint8), form="native", encoding=jpeg.encoding).to_pil_image()
 except OptionalDependencyError as error:
     results["to_pil_image"] = [str(error), isinstance(error, ImportError)]
 
 
 class Decoder(ncore.data.camera_codecs.ImageDecoder):
-    def supports(self, encoding):
+    def supports(self, encoding, *, form):
         return ncore.data.camera_codecs.DecoderSupport.yes()
 
-    def decode_images(self, images):
-        return [np.full((2, 3, 1), 5, dtype=np.uint8) for _ in images]
+    def decode_images(self, images, *, form):
+        return [np.full((2, 3, 3), 5, dtype=np.uint8) for _ in images]
 
 
 # Custom image decoders and video decoders don't need Pillow
 results["custom"] = int(jpeg.decode({"image": Decoder()}).to_numpy()[0, 0, 0])
 encoding = VideoEncoding(VideoEncoding.Codec.H264, 8, 4)
-results["video"] = decoders.video_decoder(encoding, {"video": FakeVideoDecoder()}).supports(encoding).reason
+video_decoder = decoders.video_decoder(encoding, {"video": FakeVideoDecoder()}, ncore.data.camera_codecs.ImageForm.RGB8)
+results["video"] = video_decoder.supports(encoding, form=ncore.data.camera_codecs.ImageForm.RGB8).reason
 # The built-in image decoder states why it doesn't decode (Pillow missing)
-support = ncore.data.camera_codecs.PILImageDecoder().supports(jpeg.encoding)
+support = ncore.data.camera_codecs.PILImageDecoder().supports(jpeg.encoding, form=ncore.data.camera_codecs.ImageForm.NATIVE)
 results["pil_support"] = [bool(support), support.reason]
 # Sequences open; image cameras state up front why they don't decode, video cameras decode
 from upath import UPath
@@ -418,7 +444,7 @@ def test_without_pillow(tmp_path: Path) -> None:
     reason = f"The built-in image decoder {hint}"
     assert results["pil_support"] == [False, reason], results
     codec, error = results["image_camera"]
-    assert codec == "png" and error.endswith(f"doesn't decode png images: {reason}"), results
+    assert codec == "png" and error.endswith(f"doesn't decode png images to rgb8: {reason}"), results
 
 
 _WITHOUT_TORCH = r"""
@@ -461,7 +487,7 @@ results["image_camera"] = int(image_camera.get_image(0).to_numpy()[0, 0, 0])
 video_camera = loader.get_camera_sensor("video_camera", decoders={"video": FakeVideoDecoder()})
 results["video_camera"] = int(video_camera.get_image(1).to_numpy()[0, 0, 0])
 pyav = PyAVDecoder()
-support = pyav.supports(VideoEncoding(VideoEncoding.Codec.H264, 8, 4))
+support = pyav.supports(VideoEncoding(VideoEncoding.Codec.H264, 8, 4), form=ncore.data.camera_codecs.ImageForm.RGB8)
 results["pyav"] = [bool(support), support.reason]
 try:
     loader.get_camera_sensor("video_camera", decoders={"video": pyav}).get_image(0)
@@ -507,3 +533,37 @@ def test_without_torch(tmp_path: Path) -> None:
     assert results["yuv"] == f"YUV to RGB conversion {hint}", results
     assert results["builtin"].startswith("No video decoder (the built-in one is unavailable: "), results
     assert "requires" in results["builtin"] and "pip install nvidia-ncore[" in results["builtin"], results
+
+
+@pytest.mark.parametrize("mode", ["L", "LA", "RGB", "RGBA", "P", "I;16", "CMYK"])
+def test_pil_decoder_forms(mode: str) -> None:
+    """PILImageDecoder: NATIVE the decoded values, RGB8 the NATIVE image converted by NativeToRgb (equal to it, also
+    raising ValueError where it raises, e.g., palette or 16-bit images, whose RGB needs a palette / scaling)"""
+    image = _pil_image(mode)
+    encoded = _encode(image, "tiff" if mode == "CMYK" else "png")
+    decoder = PILImageDecoder()
+    assert decoder.supports(encoded.encoding, form=ImageForm.RGB8)
+    assert decoder.supports(encoded.encoding, form=ImageForm.NATIVE)
+    native = _decode(encoded)
+    try:
+        expected = np.asarray(NativeToRgb()(cast(DLPackArray, native)))
+    except ValueError:
+        with pytest.raises(ValueError, match="convert to RGB"):
+            decoder.decode_images([encoded], form=ImageForm.RGB8)
+        return
+    (rgb,) = decoder.decode_images([encoded], form=ImageForm.RGB8)
+    assert isinstance(rgb, np.ndarray) and rgb.dtype == np.uint8 and rgb.shape == native.shape[:2] + (3,)
+    np.testing.assert_array_equal(rgb, expected)
+    assert not rgb.flags.writeable
+    # Reads: RGB8 by default, NATIVE the decoded values
+    np.testing.assert_array_equal(encoded.decode().to_numpy(), expected)
+    np.testing.assert_array_equal(encoded.decode(form=ImageForm.NATIVE).to_numpy(), native)
+
+
+def test_unknown_image_forms() -> None:
+    """Image decoders answer forms they don't know with DecoderSupport.no"""
+    decoder = PILImageDecoder()
+    support = decoder.supports(_PNG, form=cast(ImageForm, "future"))
+    assert not support and support.reason == "no 'future' form"
+    with pytest.raises(ValueError, match="no 'future' form"):
+        decoder.decode_images([_encode(_pil_image("L"), "png")], form=cast(ImageForm, "future"))
