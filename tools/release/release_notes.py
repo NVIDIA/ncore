@@ -115,15 +115,18 @@ def previous_release(commit: str) -> str:
     return lines[0] if lines else ""
 
 
-def previous_prereleases(commit: str) -> list[str]:
-    """Pre-release tags of the release of <commit> reachable from its parent (since the previous final release).
+def previous_prereleases(commit: str, version: str) -> list[str]:
+    """Pre-release tags of <version> (the release of <commit>) reachable from its parent.
 
-    Newest first, by ancestry: the commits between them are walked from <commit> backwards.
+    Only pre-releases of the same X.Y.Z count (e.g. v2.0.0-alpha.1 for 2.0.0-alpha.2, 2.0.0-rc.1 and 2.0.0): pre-releases
+    of other versions since the previous final release (e.g. v1.1.0-alpha.1 for 2.0.0-alpha.1) are not part of the
+    release. Newest first, by ancestry: the commits between them are walked from <commit> backwards.
     """
     base = previous_release(commit)
+    core = version.split("-", 1)[0]
     tags: list[str] = []
     for c in git_lines("log", "--format=%H", f"{base}..{commit}^" if base else f"{commit}^"):
-        tags += git_lines("tag", "--points-at", c, "--list", "v[0-9]*-*")
+        tags += git_lines("tag", "--points-at", c, "--list", f"v{core}-*")
     return tags
 
 
@@ -200,7 +203,7 @@ class Notes:
         """Change list of the release at <commit> (see the module docstring)."""
         target = rev_parse(commit)
         base = previous_release(target)
-        prereleases = previous_prereleases(target)
+        prereleases = previous_prereleases(target, self.version)
         previous = prereleases[0] if prereleases else ""
         since_base = f" since {base}" if base else ""
 
@@ -254,7 +257,7 @@ class Notes:
             body = self.changes(target).rstrip("\n")
         text = unwrap(f"{body}\n\n")
         base = previous_release(target)
-        prereleases = previous_prereleases(target)
+        prereleases = previous_prereleases(target, self.version)
         previous = prereleases[0] if prereleases else ""
         if "-" in self.version and previous:
             text += f"**Changes since {previous}**: {compare(previous, self.tag)}  \n"
