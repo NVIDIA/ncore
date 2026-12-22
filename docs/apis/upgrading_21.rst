@@ -212,7 +212,10 @@ Optional Dependencies
   it, NCore imports, reads and writes all data and decodes with image decoders passed to the reads; reads with the
   built-in image decoder raise :class:`~ncore.data.camera_codecs.UndecodableError`, ``to_pil_image()`` raises
   :class:`~ncore.data.OptionalDependencyError`, both naming the extra.
-* Uses of an optional dependency that isn't installed (Pillow, PyAV, PyNvVideoCodec) raise
+* torch is optional: install ``nvidia-ncore[torch]`` to use the sensor models (:mod:`ncore.sensors`, which raises
+  :class:`~ncore.data.OptionalDependencyError` naming the extra on import without it). The ``nvdec`` and ``pyav``
+  extras of the video decoders install it as well (for their YUV to RGB conversion). The data APIs don't need it.
+* Uses of an optional dependency that isn't installed (Pillow, torch, PyAV, PyNvVideoCodec) raise
   :class:`~ncore.data.OptionalDependencyError`, an ``ImportError`` naming the extra installing it (e.g., ``The PyAV
   video decoder requires av: pip install nvidia-ncore[pyav]``).
 * Without Pillow, ``PILImageDecoder().supports(encoding)`` returns ``DecoderSupport.no(...)`` naming the extra.

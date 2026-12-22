@@ -13,7 +13,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Package exposing methods related to NCore's sensor types"""
+"""Package exposing methods related to NCore's sensor types (requires the ``torch`` extra: ``pip install
+nvidia-ncore[torch]``)"""
+
+from ncore.impl.common.optional_deps import TORCH
+
+
+# The sensor models compute with torch: importing the package without it names the extra installing it
+TORCH.require("ncore.sensors")
 
 from ncore.impl.sensors.camera import (
     BivariateWindshieldModel,

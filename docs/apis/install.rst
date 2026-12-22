@@ -31,6 +31,10 @@ Extras install optional dependencies:
   masks and image-encoded labels unless reads pass their own image decoder (see :ref:`camera_codecs`), and
   ``DecodedImage.to_pil_image()``. Without it, NCore reads and writes all data, but decoded reads of images need an
   image decoder of their own.
+- ``torch``: `PyTorch <https://pypi.org/project/torch>`_ for the sensor models (:mod:`ncore.sensors`: camera and lidar
+  models, rectification), which raise :class:`~ncore.data.OptionalDependencyError` on import without it. The data
+  APIs (:mod:`ncore.data`, :mod:`ncore.data.v4`, :mod:`ncore.data.camera_codecs`, :mod:`ncore.geometry`) don't need
+  it.
 
 The video decoders of video cameras (see :ref:`video_cameras`):
 
@@ -38,9 +42,12 @@ The video decoders of video cameras (see :ref:`video_cameras`):
   Python 3.10 or above), the default video decoder;
 - ``pyav``: the CPU decoder (`PyAV <https://pypi.org/project/av>`_, i.e., FFmpeg; ``av>=12``).
 
+Both also install torch, which converts their decoded YUV images to RGB.
+
 .. code-block:: bash
 
    pip install "nvidia-ncore[pillow]"
+   pip install "nvidia-ncore[pillow,torch]"  # with the sensor models
    pip install "nvidia-ncore[pillow,nvdec]"
    pip install "nvidia-ncore[pyav]"
 

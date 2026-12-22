@@ -59,6 +59,8 @@ pytest_test(
     name = "pytest_camera_codecs",
     srcs = ["camera_codecs_test.py"],
     deps = [
+        "//ncore/data_converter:pylib",
+        requirement("av"),
         ":pylib",
         ":pylib_testing",
         "//ncore/data:pylib",

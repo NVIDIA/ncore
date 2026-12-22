@@ -25,8 +25,8 @@ NVIDIA NCore is an open, self-contained multi-sensor data platform with a focus 
 pip install "nvidia-ncore[pillow]"
 ```
 
-The `pillow` extra installs the built-in image decoder; see the installation docs for the other extras (video
-decoders).
+The `pillow` extra installs the built-in image decoder; add the `torch` extra for the sensor models
+(`ncore.sensors`), see the installation docs for the other extras (video decoders).
 
 ## Documentation
 

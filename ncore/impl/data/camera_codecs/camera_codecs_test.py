@@ -419,3 +419,91 @@ def test_without_pillow(tmp_path: Path) -> None:
     assert results["pil_support"] == [False, reason], results
     codec, error = results["image_camera"]
     assert codec == "png" and error.endswith(f"doesn't decode png images: {reason}"), results
+
+
+_WITHOUT_TORCH = r"""
+import json, sys
+
+import importlib.abc
+
+
+# torch not installed: importing it raises ModuleNotFoundError (a finder, not None in sys.modules, which other
+# libraries probing sys.modules for torch, e.g. scipy's array API helpers, don't expect)
+class _NoTorch(importlib.abc.MetaPathFinder):
+
+    def find_spec(self, name, path=None, target=None):
+        if name == "torch" or name.startswith("torch."):
+            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+        return None
+
+
+sys.meta_path.insert(0, _NoTorch())
+
+import ncore.data, ncore.data.v4, ncore.data.camera_codecs, ncore.geometry, ncore.data_converter  # noqa
+from upath import UPath
+from ncore.data import OptionalDependencyError
+from ncore.data.camera_codecs import PyAVDecoder, UndecodableError, VideoEncoding, YuvToRgb
+from ncore.data.v4 import SequenceComponentGroupsReader, SequenceLoaderV4
+from ncore.impl.data.camera_codecs.testing import FakeVideoDecoder
+
+results = {}
+try:
+    import ncore.sensors  # noqa
+except OptionalDependencyError as error:
+    results["sensors"] = [str(error), isinstance(error, ImportError)]
+loader = SequenceLoaderV4(
+    SequenceComponentGroupsReader([UPath(path) for path in json.loads(sys.argv[1])]),
+    masks_component_group_name=None,
+    cuboids_component_group_name=None,
+)
+image_camera = loader.get_camera_sensor("image_camera")
+results["image_camera"] = int(image_camera.get_image(0).to_numpy()[0, 0, 0])
+video_camera = loader.get_camera_sensor("video_camera", decoders={"video": FakeVideoDecoder()})
+results["video_camera"] = int(video_camera.get_image(1).to_numpy()[0, 0, 0])
+pyav = PyAVDecoder()
+support = pyav.supports(VideoEncoding(VideoEncoding.Codec.H264, 8, 4))
+results["pyav"] = [bool(support), support.reason]
+try:
+    loader.get_camera_sensor("video_camera", decoders={"video": pyav}).get_image(0)
+except UndecodableError as error:
+    results["pyav"].append(str(error))
+try:  # the built-in video decoder (NVDEC) needs torch as well: unavailable
+    loader.get_camera_sensor("video_camera").get_image(0)
+except UndecodableError as error:
+    results["builtin"] = str(error)
+try:
+    YuvToRgb().nv12(None)
+except OptionalDependencyError as error:
+    results["yuv"] = str(error)
+print("torch" in sys.modules)
+print(json.dumps(results))
+"""
+
+
+def test_without_torch(tmp_path: Path) -> None:
+    """Without torch (the torch extra), the data APIs import and read image cameras (Pillow) and video cameras (with
+    decoders not needing torch); ncore.sensors and the YUV conversion raise OptionalDependencyError, the PyAV decoder
+    reports it, each naming the extra"""
+    import json
+
+    from ncore.impl.data.camera_codecs.testing import write_image_and_video_camera_sequence
+
+    groups = [str(group) for group in write_image_and_video_camera_sequence(str(tmp_path))]
+    path = [entry for entry in sys.path if not os.path.isfile(os.path.join(entry, "types.py"))]
+    environment = {**os.environ, "PYTHONPATH": os.pathsep.join(path)}
+    result = subprocess.run(
+        [sys.executable, "-c", _WITHOUT_TORCH, json.dumps(groups)], env=environment, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+    torch_imported, line = result.stdout.splitlines()[-2:]
+    results = json.loads(line)
+    hint = "requires torch: pip install nvidia-ncore[torch]"
+    assert torch_imported == "False"
+    assert results["sensors"] == [f"ncore.sensors {hint}", True], results
+    assert results["image_camera"] == 77, results
+    assert results["video_camera"] == 10, results
+    supported, reason, error = results["pyav"]
+    assert not supported and reason == f"YUV to RGB conversion {hint}" and error.endswith(reason), results
+    assert results["yuv"] == f"YUV to RGB conversion {hint}", results
+    assert results["builtin"].startswith("No video decoder (the built-in one is unavailable: "), results
+    assert "requires" in results["builtin"] and "pip install nvidia-ncore[" in results["builtin"], results

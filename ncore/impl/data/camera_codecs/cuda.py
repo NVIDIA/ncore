@@ -22,6 +22,8 @@ import threading
 
 from typing import Optional
 
+from ncore.impl.common.optional_deps import TORCH
+
 
 class _ForkGuard:
     """The process which used CUDA for decoding (processes forked from it can't use CUDA)"""
@@ -37,7 +39,7 @@ class _ForkGuard:
 
     def check_not_forked(self) -> None:
         """Raises RuntimeError in processes forked after their parent used CUDA (via a decoder or torch)"""
-        # torch is a dependency, imported where used: importing the data API doesn't load it
+        TORCH.require("GPU video decoding")
         import torch
 
         # torch's private check of processes forked after their parent initialized CUDA via torch (no public API;

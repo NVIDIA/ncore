@@ -77,7 +77,6 @@ py_wheel(
         "cbor2>=5.9.0; python_version>='3.9'",
         "cbor2; python_version<'3.9'",
         "scipy",
-        "torch",
         "typing_extensions>=4.7",
         "universal_pathlib",
     ],
