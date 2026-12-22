@@ -19,8 +19,10 @@ Camera Images
 Camera images are read via :mod:`ncore.data.camera_codecs` (see :ref:`camera_codecs` and
 :ref:`reading_camera_images`): decoded reads return :class:`~ncore.data.camera_codecs.DecodedImage` s, decoded with
 pluggable decoders (:class:`~ncore.data.camera_codecs.CameraDecoders`: per read, per sensor, else the built-in ones),
-and encoded reads return :class:`~ncore.data.camera_codecs.EncodedImage` s. The image reads of NCore 20.1 are
-removed:
+and encoded reads return :class:`~ncore.data.camera_codecs.EncodedImage` s. Decoded reads return a *form*
+(:class:`~ncore.data.camera_codecs.ImageForm`, ``form=``): RGB ``[H, W, 3]`` uint8 (``RGB8``, the default of camera
+reads) or the decoded values without colour conversion (``NATIVE``, e.g. grayscale as ``[H, W, 1]``; the form of masks
+and labels). The image reads of NCore 20.1 are removed:
 
 .. list-table::
    :header-rows: 1
@@ -29,9 +31,11 @@ removed:
    * - NCore 20.1
      - NCore 21
    * - ``camera.get_frame_image(i)``
-     - ``camera.get_image(i).to_pil_image()`` (the stored values); RGB via ``.as_rgb()``
+     - ``camera.get_image(i).to_pil_image()`` (an RGB image); the image as Pillow decoded it (e.g., grayscale):
+       ``camera.get_image(i, form=ImageForm.NATIVE).to_pil_image()``
    * - ``camera.get_frame_image_array(i)``
-     - ``camera.get_image(i).to_numpy()`` (the stored values); RGB via ``.as_rgb()``
+     - ``camera.get_image(i).to_numpy()`` (RGB ``[H, W, 3]`` uint8); the values as 20.1 returned them (e.g.,
+       grayscale as ``[H, W]``): ``camera.get_image(i, form=ImageForm.NATIVE).to_numpy()`` (``[H, W, 1]``)
    * - ``camera.get_frame_data(i)`` (``_async``)
      - ``camera.image_storage.get_encoded_image(i)`` (``_async``): an ``EncodedImage`` (``data``, ``encoding``)
    * - ``camera.get_frame_handle(i)``, ``EncodedImageHandle``
@@ -44,8 +48,8 @@ removed:
      - ``get_camera_mask(...)`` (``_async``) / ``get_camera_masks(...)``, each ``.to_pil_image()``; as stored:
        ``get_camera_encoded_mask(s)``
 
-The new reads return the stored values (e.g., grayscale images as ``[H, W, 1]``, palette masks as indices); use
-``as_rgb()`` for RGB camera images. Images stored in formats outside
+Masks are read as their stored values (NATIVE, e.g. palette masks as indices). RGB8 reads of images without an RGB
+conversion (e.g., 16-bit or palette images) raise ValueError: read them as NATIVE. Images stored in formats outside
 :class:`~ncore.data.camera_codecs.ImageEncoding.Codec` don't decode; camera writers reject them and store aliases
 normalized (e.g., ``"jpg"`` as ``"jpeg"``).
 
@@ -235,9 +239,13 @@ of a :class:`~ncore.data.camera_codecs.CameraDecoders` dict: per read (``decoder
 for videos; :class:`~ncore.data.camera_codecs.PyAVDecoder` decodes videos on the CPU). See :ref:`camera_codecs`.
 
 * Custom decoders implement :class:`~ncore.data.camera_codecs.ImageDecoder` /
-  :class:`~ncore.data.camera_codecs.VideoDecoder`: ``supports(encoding)`` returns a
-  :class:`~ncore.data.camera_codecs.DecoderSupport`, true if the decoder decodes the encoding, else false with the
-  reason (``DecoderSupport.yes()`` / ``DecoderSupport.no(reason)``, the reason is required).
+  :class:`~ncore.data.camera_codecs.VideoDecoder`: ``supports(encoding, *, form)`` returns a
+  :class:`~ncore.data.camera_codecs.DecoderSupport`, true if the decoder decodes the encoding to the form, else false
+  with the reason (``DecoderSupport.yes()`` / ``DecoderSupport.no(reason)``, the reason is required; also for forms the
+  decoder doesn't know, e.g. added in later versions). ``decode_images(images, *, form)`` / ``decode_clip(clip, *,
+  form)`` return exactly the requested form: reads don't convert. Image decoders implement RGB8 from their NATIVE
+  images with :class:`~ncore.data.camera_codecs.NativeToRgb`, video decoders with
+  :class:`~ncore.data.camera_codecs.YuvToRgb`.
 * Reads without a decoder of the camera's kind, or with one not supporting the encoding, raise
   :class:`~ncore.data.camera_codecs.UndecodableError`, a ``LookupError`` naming why. Catch ``UndecodableError`` to tell
   undecodable cameras apart from unknown frames or ids (``KeyError`` / ``IndexError``, also ``LookupError`` s).

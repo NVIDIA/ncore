@@ -148,8 +148,8 @@ http_archive(
 # documentation binary data
 http_archive(
     name = "ncore_docs_data",
-    sha256 = "4428d88462d43928a80d8cc8c89101786ee7f4f12b1172d226a26734bf8c42b9",
-    urls = ["https://maven.pkg.github.com/NVIDIA/ncore/com/nvidia/ncore/ncore-docs-data/0.14/ncore-docs-data-0.14.tar.gz"],
+    sha256 = "0c0aaecea451a37849dccce16583a37926406f62ce4b71f27528daeed37107f3",
+    urls = ["https://maven.pkg.github.com/NVIDIA/ncore/com/nvidia/ncore/ncore-docs-data/0.15/ncore-docs-data-0.15.tar.gz"],
 )
 
 # Waymo Open Dataset (http_archive for proto definitions)
