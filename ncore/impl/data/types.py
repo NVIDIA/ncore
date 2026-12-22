@@ -1648,7 +1648,10 @@ class LabelSchema(dataclasses_json.DataClassJsonMixin):
         default=(),
         metadata=dataclasses_json.config(encoder=list, decoder=tuple),
     )  #: Extra dimensions appended to (H, W)
-    encoding: LabelEncoding = util.enum_field(LabelEncoding)  #: How the label data is stored on disk
+    encoding: LabelEncoding = dataclasses.field(
+        default=cast(LabelEncoding, None),
+        metadata=dataclasses_json.config(encoder=lambda e: e.name, decoder=LabelEncoding.resolve),
+    )  #: How the label data is stored on disk (``LabelEncoding.UNKNOWN``: an encoding of a newer NCore, not readable)
     encoded_format: Optional[str] = (
         None  #: Image format string (e.g. ``"png"``, ``"jpeg"``) when ``encoding == IMAGE_ENCODED``
     )
@@ -1662,7 +1665,10 @@ class LabelSchema(dataclasses_json.DataClassJsonMixin):
             raise ValueError(f"shape_suffix must be a tuple of ints, got {self.shape_suffix!r}")
         if not isinstance(self.encoding, LabelEncoding):
             raise ValueError(f"encoding must be a LabelEncoding, got {type(self.encoding).__name__}")
-        if self.encoding == LabelEncoding.IMAGE_ENCODED:
+        if self.encoding == LabelEncoding.UNKNOWN:
+            # Schemas of encodings of newer versions of NCore, as read: their fields may be used otherwise
+            pass
+        elif self.encoding == LabelEncoding.IMAGE_ENCODED:
             if self.encoded_format is None:
                 raise ValueError("encoded_format must be provided when encoding is IMAGE_ENCODED")
         else:
@@ -1671,7 +1677,7 @@ class LabelSchema(dataclasses_json.DataClassJsonMixin):
         if self.quantization is not None:
             if not isinstance(self.quantization, QuantizationParams):
                 raise ValueError(f"quantization must be a QuantizationParams, got {type(self.quantization).__name__}")
-            if self.encoding != LabelEncoding.RAW:
+            if self.encoding not in (LabelEncoding.RAW, LabelEncoding.UNKNOWN):
                 raise ValueError("Quantization is only supported for RAW encoding")
 
 
