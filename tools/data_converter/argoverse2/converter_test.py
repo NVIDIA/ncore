@@ -36,8 +36,8 @@ from upath import UPath
 from ncore.data import IdealPinholeCameraModelParameters, RowOffsetStructuredSpinningLidarModelParameters, ShutterType
 from ncore.data.stores import ZarrFormat
 from ncore.data.v4 import (
+    CameraSensorComponent,
     CuboidsComponent,
-    ImageCameraSensorComponent,
     IntrinsicsComponent,
     LidarSensorComponent,
     PosesComponent,
@@ -150,7 +150,7 @@ class TestArgoverse2Converter(unittest.TestCase):
     # --- Cameras --------------------------------------------------------------
 
     def test_nine_cameras_exist(self):
-        camera_readers = self.reader.open_component_readers(ImageCameraSensorComponent.Reader)
+        camera_readers = self.reader.open_component_readers(CameraSensorComponent.Reader)
         self.assertEqual(set(camera_readers.keys()), set(CAMERA_NAMES))
         for cam_id, cam_reader in camera_readers.items():
             self.assertGreater(cam_reader.frames_count, 0, f"{cam_id} should have frames")
@@ -158,7 +158,7 @@ class TestArgoverse2Converter(unittest.TestCase):
     def test_original_distortion_coefficients_preserved_in_metadata(self):
         # The released imagery is undistorted (so the stored model is distortion-free),
         # but the original lens k1/k2/k3 are preserved per camera as provenance.
-        camera_readers = self.reader.open_component_readers(ImageCameraSensorComponent.Reader)
+        camera_readers = self.reader.open_component_readers(CameraSensorComponent.Reader)
         for cam_id, cam_reader in camera_readers.items():
             meta = cam_reader.generic_meta_data
             self.assertIn("av2_original_distortion", meta, f"{cam_id} missing distortion provenance")

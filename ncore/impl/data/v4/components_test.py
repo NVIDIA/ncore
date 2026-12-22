@@ -64,10 +64,10 @@ from ncore.impl.data.types import (
 )
 from ncore.impl.data.v4.components import (
     CameraLabelsComponent,
+    CameraSensorComponent,
     ComponentReader,
     ComponentWriter,
     CuboidsComponent,
-    ImageCameraSensorComponent,
     IntrinsicsComponent,
     LidarSensorComponent,
     MasksComponent,
@@ -77,6 +77,12 @@ from ncore.impl.data.v4.components import (
     SequenceComponentGroupsReader,
     SequenceComponentGroupsWriter,
 )
+
+
+def _image(reader: CameraSensorComponent.Reader) -> CameraSensorComponent.ImageStorageReader:
+    """The image storage of an image camera's reader"""
+    assert reader.image_storage is not None
+    return reader.image_storage
 
 
 def _record_store_reads(store_type: Literal["itar", "directory"], read_keys: List[str]) -> mock._patch:
@@ -430,7 +436,7 @@ class TestData4Reload(unittest.TestCase):
 
         # Store camera data
         camera_writer = store_writer.register_component_writer(
-            ImageCameraSensorComponent.Writer,
+            CameraSensorComponent.ImageWriter,
             ref_camera_id,
             "cameras",
             ref_camera_generic_meta_data := {"some-meta-data": np.random.default_rng().random((3, 2)).tolist()},
@@ -726,7 +732,7 @@ class TestData4Reload(unittest.TestCase):
         np.testing.assert_array_equal(masks[ref_camera_mask_name].to_numpy()[..., 0], np.asarray(ref_camera_mask_image))
 
         # check camera data
-        camera_readers = store_reader.open_component_readers(ImageCameraSensorComponent.Reader)
+        camera_readers = store_reader.open_component_readers(CameraSensorComponent.Reader)
 
         self.assertEqual(len(camera_readers), 1)
         camera_reader = camera_readers[ref_camera_id]
@@ -751,10 +757,10 @@ class TestData4Reload(unittest.TestCase):
         )
 
         self.assertEqual(
-            camera_reader.get_encoded_image(ref_camera_timestamps_us0[1]),
+            _image(camera_reader).get_encoded_image(ref_camera_timestamps_us0[1]),
             EncodedImage(ref_image_binary0, ImageEncoding(ImageEncoding.Codec.PNG)),
         )
-        self.assertEqual(camera_reader.get_encoded_image(ref_camera_timestamps_us1[1]).data, ref_image_binary1)
+        self.assertEqual(_image(camera_reader).get_encoded_image(ref_camera_timestamps_us1[1]).data, ref_image_binary1)
 
         self.assertEqual(
             names := camera_reader.get_frame_generic_data_names(ref_camera_timestamps_us0[1]),
@@ -1149,7 +1155,7 @@ class TestData4Reload(unittest.TestCase):
             generic_meta_data={},
         )
         camera_writer = store_writer.register_component_writer(
-            ImageCameraSensorComponent.Writer, "camera", "cameras", {}
+            CameraSensorComponent.ImageWriter, "camera", "cameras", {}
         )
         frames_generic_data = [{"a": np.zeros(2), "b": np.ones(3)}, {"b": np.ones(3)}, {}]
         for i, generic_data in enumerate(frames_generic_data):
@@ -1158,7 +1164,7 @@ class TestData4Reload(unittest.TestCase):
             )
 
         store_reader = SequenceComponentGroupsReader(store_writer.finalize(), open_consolidated=open_consolidated)
-        camera_reader = store_reader.open_component_readers(ImageCameraSensorComponent.Reader)["camera"]
+        camera_reader = store_reader.open_component_readers(CameraSensorComponent.Reader)["camera"]
 
         with mock.patch.object(nodes._backend, "member_names", side_effect=AssertionError("members listed")):
             for i, generic_data in enumerate(frames_generic_data):
@@ -4259,7 +4265,7 @@ class TestCameraImages(unittest.TestCase):
             zarr_format=self.zarr_format,
         )
         self.camera_writer = self.writer.register_component_writer(
-            ImageCameraSensorComponent.Writer, "camera", "cameras"
+            CameraSensorComponent.ImageWriter, "camera", "cameras"
         )
 
     @staticmethod
@@ -4276,9 +4282,9 @@ class TestCameraImages(unittest.TestCase):
             {},
         )
 
-    def _reader(self, paths: Optional[List[UPath]] = None) -> ImageCameraSensorComponent.Reader:
+    def _reader(self, paths: Optional[List[UPath]] = None) -> CameraSensorComponent.Reader:
         readers = SequenceComponentGroupsReader(paths or self.writer.finalize())
-        return readers.open_component_readers(ImageCameraSensorComponent.Reader)["camera"]
+        return readers.open_component_readers(CameraSensorComponent.Reader)["camera"]
 
     def test_store_image(self) -> None:
         """Frames store the normalized codec, which is constant per camera"""
@@ -4291,10 +4297,10 @@ class TestCameraImages(unittest.TestCase):
             self._store("ppm", 2)
 
         camera_reader = self._reader()
-        self.assertEqual(camera_reader.image_encoding, ImageEncoding(ImageEncoding.Codec.PNG))
-        self.assertEqual(camera_reader._image_array(1).attr_str("format"), "png")
+        self.assertEqual(_image(camera_reader).encoding, ImageEncoding(ImageEncoding.Codec.PNG))
+        self.assertEqual(_image(camera_reader)._image_array(1).attr_str("format"), "png")
         self.assertEqual(camera_reader.frames_count, 2)
-        self.assertEqual(camera_reader.get_encoded_image(1001), camera_reader.get_encoded_image(1))
+        self.assertEqual(_image(camera_reader).get_encoded_image(1001), _image(camera_reader).get_encoded_image(1))
 
     def test_image_encoding_legacy_component(self) -> None:
         """Components without the component-level image format (ncore <= 20.0): the first frame's format"""
@@ -4308,12 +4314,12 @@ class TestCameraImages(unittest.TestCase):
         with mock.patch.object(frames_group, "update_attrs", side_effect=without_image_format):
             camera_reader = self._reader(self.writer.finalize())
 
-        self.assertEqual(camera_reader.image_encoding, ImageEncoding(ImageEncoding.Codec.PNG))
+        self.assertEqual(_image(camera_reader).encoding, ImageEncoding(ImageEncoding.Codec.PNG))
         self.assertEqual(camera_reader.get_image(1).shape, (4, 6, 3))
 
     def test_image_encoding_without_frames(self) -> None:
         with self.assertRaisesRegex(ValueError, "has no frames"):
-            self._reader().image_encoding
+            _image(self._reader()).encoding
 
     def test_images(self) -> None:
         """Encoded and decoded reads, sync and async"""
@@ -4324,7 +4330,7 @@ class TestCameraImages(unittest.TestCase):
         self._store("png", 1)
         reader = self._reader()
 
-        self.assertEqual(asyncio.run(reader.get_encoded_image_async(1)), reader.get_encoded_image(1))
+        self.assertEqual(asyncio.run(_image(reader).get_encoded_image_async(1)), _image(reader).get_encoded_image(1))
         np.testing.assert_array_equal(reader.get_image(1).to_numpy(), rgb)
         np.testing.assert_array_equal(asyncio.run(reader.get_image_async(1)).to_numpy(), rgb)
         images = asyncio.run(reader.get_images_async([1001, 1]))
@@ -4477,7 +4483,7 @@ class TestOptionalGenericData(unittest.TestCase):
         timestamps = np.array([1_000, 1_001], dtype=np.uint64)
         png = io.BytesIO()
         PILImage.fromarray(np.zeros((4, 6, 3), dtype=np.uint8)).save(png, format="png")
-        camera = writer.register_component_writer(ImageCameraSensorComponent.Writer, "camera")
+        camera = writer.register_component_writer(CameraSensorComponent.ImageWriter, "camera")
         lidar = writer.register_component_writer(LidarSensorComponent.Writer, "lidar")
         radar = writer.register_component_writer(RadarSensorComponent.Writer, "radar")
         direction = np.array([[1.0, 0.0, 0.0]] * 2, dtype=np.float32)

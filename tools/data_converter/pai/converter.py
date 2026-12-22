@@ -68,9 +68,9 @@ from ncore.data import (
 )
 from ncore.data.camera_codecs import DemuxedVideo, EncodedImage, VideoEncoding
 from ncore.data.v4 import (
+    CameraSensorComponent,
     ComponentGroupAssignments,
     CuboidsComponent,
-    ImageCameraSensorComponent,
     IntrinsicsComponent,
     LidarSensorComponent,
     MasksComponent,
@@ -78,7 +78,6 @@ from ncore.data.v4 import (
     RadarSensorComponent,
     SequenceComponentGroupsReader,
     SequenceComponentGroupsWriter,
-    VideoCameraSensorComponent,
 )
 from ncore.data_converter import (
     BaseDataConverter,
@@ -860,7 +859,7 @@ class _PaiConversionMixin:
             color = dataclasses.replace(encoding.color, sample_range=VideoEncoding.Color.Range.FULL)
             encoding = dataclasses.replace(encoding, color=color)
         frames = (
-            VideoCameraSensorComponent.Writer.Frame(
+            CameraSensorComponent.VideoWriter.Frame(
                 packet,
                 camera.frame_timestamps_us(packet.display_rank),
                 generic_meta_data=camera.frame_meta_data(packet.display_rank),
@@ -868,14 +867,14 @@ class _PaiConversionMixin:
             for packet in video.packets()
         )
         self.store_writer.register_component_writer(
-            VideoCameraSensorComponent.Writer, component_instance_name=camera.camera_id, group_name=camera.group_name
+            CameraSensorComponent.VideoWriter, component_instance_name=camera.camera_id, group_name=camera.group_name
         ).store_video(encoding, video.codec_config, frames)
 
     def _store_image_camera(self, camera: _PaiConversionMixin._CameraFrames) -> None:
         """Stores a camera's frames as JPEG images, decoded with PyNvVideoCodec (MIT license, NVDEC) in display order
         (frames of the sequence time range only)"""
         camera_writer = self.store_writer.register_component_writer(
-            ImageCameraSensorComponent.Writer, component_instance_name=camera.camera_id, group_name=camera.group_name
+            CameraSensorComponent.ImageWriter, component_instance_name=camera.camera_id, group_name=camera.group_name
         )
         frame_count = len(camera.end_timestamps_us)
         self.logger.info(f"Extracting {frame_count} frames from {camera.video_path.name}")

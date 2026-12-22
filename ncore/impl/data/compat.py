@@ -124,7 +124,7 @@ class SequenceLoaderProtocol(Protocol):
 
     @property
     def camera_ids(self) -> List[str]:
-        """All camera sensor IDs in the sequence, of all kinds (image cameras, then video cameras)"""
+        """All camera sensor IDs in the sequence, of all kinds"""
         raise NotImplementedError
 
     def get_camera_kind(self, sensor_id: str) -> CameraKind:
@@ -434,9 +434,9 @@ class SensorProtocol(Protocol):
 class CameraKind(str, enum.Enum):
     """Kinds of cameras (values as in :class:`~ncore.data.camera_codecs.CameraDecoders`)"""
 
-    #: Cameras storing images (e.g., :class:`~ncore.data.v4.ImageCameraSensorComponent`)
+    #: Cameras storing images (e.g., V4 :class:`~ncore.data.v4.CameraSensorComponent` s of version v1)
     IMAGE = "image"
-    #: Cameras storing videos (e.g., :class:`~ncore.data.v4.VideoCameraSensorComponent`)
+    #: Cameras storing videos (e.g., V4 :class:`~ncore.data.v4.CameraSensorComponent` s of version v2)
     VIDEO = "video"
 
 

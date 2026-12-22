@@ -23,10 +23,10 @@ from ncore.impl.data.v4.components import (
     BaseSensorComponentReader,
     BaseSensorComponentWriter,
     CameraLabelsComponent,
+    CameraSensorComponent,
     ComponentReader,
     ComponentWriter,
     CuboidsComponent,
-    ImageCameraSensorComponent,
     IntrinsicsComponent,
     LidarSensorComponent,
     MasksComponent,
@@ -36,7 +36,6 @@ from ncore.impl.data.v4.components import (
     SequenceComponentGroupsReader,
     SequenceComponentGroupsWriter,
     SequenceMeta,
-    VideoCameraSensorComponent,
 )
 from ncore.impl.data.v4.types import ComponentGroupAssignments
 
@@ -55,8 +54,7 @@ __all__ = [
     "PosesComponent",
     "IntrinsicsComponent",
     "MasksComponent",
-    "ImageCameraSensorComponent",
-    "VideoCameraSensorComponent",
+    "CameraSensorComponent",
     "LidarSensorComponent",
     "RadarSensorComponent",
     "CuboidsComponent",

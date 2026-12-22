@@ -93,11 +93,10 @@ def write_image_and_video_camera_sequence(
     import PIL.Image as PILImage
 
     from ncore.impl.data.v4.components import (
-        ImageCameraSensorComponent,
+        CameraSensorComponent,
         IntrinsicsComponent,
         PosesComponent,
         SequenceComponentGroupsWriter,
-        VideoCameraSensorComponent,
     )
 
     writer = SequenceComponentGroupsWriter(UPath(directory), "seq", "seq", HalfClosedInterval(0, 10**6), {})
@@ -115,7 +114,7 @@ def write_image_and_video_camera_sequence(
                 focal_length=np.array([4.0, 4.0], dtype=np.float32),
             ),
         )
-    image_camera = writer.register_component_writer(ImageCameraSensorComponent.Writer, "image_camera")
+    image_camera = writer.register_component_writer(CameraSensorComponent.ImageWriter, "image_camera")
     for frame, rgb in enumerate(image_frames):
         png = io.BytesIO()
         PILImage.fromarray(rgb).save(png, format="png")
@@ -126,13 +125,13 @@ def write_image_and_video_camera_sequence(
             generic_meta_data={},
         )
     frames = [
-        VideoCameraSensorComponent.Writer.Frame(
+        CameraSensorComponent.VideoWriter.Frame(
             VideoPacket(b"p%d" % rank, rank in keyframe_ranks, rank),
             np.array([rank * 1_000, rank * 1_000 + 1], dtype=np.uint64),
         )
         for rank in video_display_ranks
     ]
-    writer.register_component_writer(VideoCameraSensorComponent.Writer, "video_camera").store_video(
+    writer.register_component_writer(CameraSensorComponent.VideoWriter, "video_camera").store_video(
         H264_8X4_ENCODING, H264_8X4_CONFIG, frames
     )
     return writer.finalize()

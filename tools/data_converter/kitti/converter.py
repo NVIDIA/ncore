@@ -32,9 +32,9 @@ from upath import UPath
 from ncore.data import BBox3, CuboidTrackObservation, IdealPinholeCameraModelParameters, LabelSource, ShutterType
 from ncore.data.camera_codecs import EncodedImage
 from ncore.data.v4 import (
+    CameraSensorComponent,
     ComponentGroupAssignments,
     CuboidsComponent,
-    ImageCameraSensorComponent,
     IntrinsicsComponent,
     LidarSensorComponent,
     MasksComponent,
@@ -443,7 +443,7 @@ class KittiConverter4(FileBasedDataConverter):
 
             # Create camera sensor writer
             camera_writer = store_writer.register_component_writer(
-                ImageCameraSensorComponent.Writer,
+                CameraSensorComponent.ImageWriter,
                 component_instance_name=ncore_cam_id,
                 group_name=component_groups.camera_component_groups.get(ncore_cam_id),
                 generic_meta_data={},

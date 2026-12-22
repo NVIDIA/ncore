@@ -46,7 +46,7 @@ class VideoFrameCache:
     empty cache.
 
     Readers of video cameras create their cache; a cache can be assigned to other readers of the same video (e.g.,
-    readers reopened per read, see :meth:`~ncore.data.v4.VideoCameraSensorComponent.Reader.set_video_frame_cache`),
+    readers reopened per read, see :meth:`~ncore.data.v4.CameraSensorComponent.VideoStorageReader.set_video_frame_cache`),
     which then share it. A cache is bound to the video of the first reader it is assigned to (by the digest of its video
     data), and can't be assigned to readers of other videos.
 

@@ -29,7 +29,6 @@ from scipy.spatial.transform import Rotation as R
 from upath import UPath
 
 import ncore.data as ncore_data
-import ncore.data.v4 as ncore_data_v4
 
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.common.util import unpack_optional
@@ -48,11 +47,10 @@ from ncore.impl.data.types import (
     PointCloud,
     RowOffsetStructuredSpinningLidarModelParameters,
 )
-from ncore.impl.data.v4 import components
 from ncore.impl.data.v4.compat import SequenceLoaderV4
 from ncore.impl.data.v4.components import (
     CameraLabelsComponent,
-    ImageCameraSensorComponent,
+    CameraSensorComponent,
     IntrinsicsComponent,
     LidarSensorComponent,
     MasksComponent,
@@ -77,12 +75,10 @@ class _ValueDecoder(ImageDecoder):
         return [np.full((2, 3, 1), self.value, dtype=np.uint8) for _ in images]
 
 
-#: The APIs deprecated in NCore 20.x, removed in 21.0: (owner, name)
+#: The APIs removed in 21.0 (deprecated in NCore 20.x, or replaced by other APIs): (owner, name)
 _REMOVED_APIS: List[Tuple[Any, str]] = [
     (ncore_data, "EncodedImageData"),
     (ncore_data, "EncodedImageHandle"),
-    (ncore_data_v4, "CameraSensorComponent"),
-    (components, "CameraSensorComponent"),
     (compat, "_EncodedImageDataHandleProtocol"),
     (compat.ImageCameraSensorProtocol, "EncodedImageDataHandleProtocol"),
     (compat.ImageCameraSensorProtocol, "get_mask_images"),
@@ -97,13 +93,13 @@ _REMOVED_APIS: List[Tuple[Any, str]] = [
     (MasksComponent.Reader, "get_camera_mask_image"),
     (MasksComponent.Reader, "get_camera_mask_image_async"),
     (MasksComponent.Reader, "get_camera_mask_images"),
-    (ImageCameraSensorComponent.Reader, "image_format"),
-    (ImageCameraSensorComponent.Reader, "EncodedImageDataHandle"),
-    (ImageCameraSensorComponent.Reader, "get_frame_handle"),
-    (ImageCameraSensorComponent.Reader, "get_frame_data"),
-    (ImageCameraSensorComponent.Reader, "get_frame_data_async"),
-    (ImageCameraSensorComponent.Reader, "get_frame_image"),
-    (ImageCameraSensorComponent.Writer, "store_frame"),
+    (CameraSensorComponent.Reader, "image_format"),
+    (CameraSensorComponent.Reader, "EncodedImageDataHandle"),
+    (CameraSensorComponent.Reader, "get_frame_handle"),
+    (CameraSensorComponent.Reader, "get_frame_data"),
+    (CameraSensorComponent.Reader, "get_frame_data_async"),
+    (CameraSensorComponent.Reader, "get_frame_image"),
+    (CameraSensorComponent.ImageWriter, "store_frame"),
 ]
 
 

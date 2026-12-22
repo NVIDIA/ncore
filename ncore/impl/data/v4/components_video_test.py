@@ -17,6 +17,7 @@
 
 import asyncio
 import dataclasses
+import logging
 import tempfile
 import threading
 import unittest.mock
@@ -31,15 +32,22 @@ from upath import UPath
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.data import nodes
 from ncore.impl.data.camera_codecs.decoders import DecoderSupport
+from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoDecoder, VideoEncoding, VideoPacket
 from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
+from ncore.impl.data.compat import CameraKind
 from ncore.impl.data.types import DLPackArray
 from ncore.impl.data.v4.components import (
-    ImageCameraSensorComponent,
+    CameraSensorComponent,
     SequenceComponentGroupsReader,
     SequenceComponentGroupsWriter,
-    VideoCameraSensorComponent,
 )
+
+
+def _video(reader: CameraSensorComponent.Reader) -> CameraSensorComponent.VideoStorageReader:
+    """The video storage of a video camera's reader"""
+    assert reader.video_storage is not None
+    return reader.video_storage
 
 
 ENCODING = VideoEncoding(VideoEncoding.Codec.HEVC, 64, 32)
@@ -57,7 +65,12 @@ def _timestamps(rank: int) -> np.ndarray:
     return np.array([rank * 1_000, rank * 1_000 + 500], dtype=np.uint64)
 
 
-Frame = VideoCameraSensorComponent.Writer.Frame
+def _end(rank: int) -> int:
+    """The end-of-frame timestamp of the frame of a display rank"""
+    return int(_timestamps(rank)[1])
+
+
+Frame = CameraSensorComponent.VideoWriter.Frame
 
 
 def _frame(data: bytes, is_keyframe: bool, display_rank: int, timestamps: Optional[np.ndarray] = None) -> Frame:
@@ -79,13 +92,27 @@ def _frames_of(gops: List[List[int]] = GOPS, without_timestamps: tuple = ()) -> 
 
 def _write(
     frames: Iterable[Frame], interval: HalfClosedInterval = HalfClosedInterval(0, 1_000_000)
-) -> VideoCameraSensorComponent.Reader:
-    return _open(_store(frames, interval))
+) -> CameraSensorComponent.Reader:
+    reader = _open(_store(frames, interval))
+    _check_frames_within(reader, interval)
+    return reader
 
 
-def _open(paths: List[UPath]) -> VideoCameraSensorComponent.Reader:
+def _check_frames_within(reader: CameraSensorComponent.Reader, interval: HalfClosedInterval) -> None:
+    """Every stored frame lies within the sequence time range (start and end), and is a frame of the video index"""
+    for start_us, end_us in reader.frames_timestamps_us.tolist():
+        assert start_us in interval and end_us in interval, (start_us, end_us, interval)
+    stored = sorted(
+        timestamp_us
+        for gop in range(len(_video(reader)._gop_decode_start))
+        for timestamp_us in _video(reader).frames_of_gop(gop)
+    )
+    assert stored == reader.frames_timestamps_us[:, 1].tolist()
+
+
+def _open(paths: List[UPath]) -> CameraSensorComponent.Reader:
     """Opens the video camera of a sequence anew"""
-    return SequenceComponentGroupsReader(paths).open_component_readers(VideoCameraSensorComponent.Reader)["camera"]
+    return SequenceComponentGroupsReader(paths).open_component_readers(CameraSensorComponent.Reader)["camera"]
 
 
 def _store(frames: Iterable[Frame], interval: HalfClosedInterval = HalfClosedInterval(0, 1_000_000)) -> List[UPath]:
@@ -97,7 +124,7 @@ def _store(frames: Iterable[Frame], interval: HalfClosedInterval = HalfClosedInt
         generic_meta_data={},
         store_type="itar",
     )
-    camera = writer.register_component_writer(VideoCameraSensorComponent.Writer, "camera", "cameras")
+    camera = writer.register_component_writer(CameraSensorComponent.VideoWriter, "camera", "cameras")
     camera.store_video(ENCODING, CONFIG, frames)
     return writer.finalize()
 
@@ -117,33 +144,40 @@ def test_round_trip() -> None:
         frames[7], packet=dataclasses.replace(frames[7].packet, data=CONFIG + frames[7].packet.data)
     )
     reader = _write(frames)
-    assert reader.video_encoding == ENCODING
+    assert _video(reader).encoding == ENCODING
     assert reader.frames_count == 17
     np.testing.assert_array_equal(reader.frames_timestamps_us, np.stack([_timestamps(r) for r in range(17)]))
     assert reader.get_frame_generic_meta_data(int(_timestamps(4)[1])) == {"rank": 4}
-    assert [reader.gop_of_frame(frame) for frame in (0, 7, 11, 16)] == [0, 1, 2, 2]
-    # A closed GOP's clip: its packets in decode order with their display ranks
-    (clip,) = reader.get_encoded_video_clips([9])
+    # Frames by their end-of-frame timestamps
+    assert [_video(reader).gop_of_frame(_end(rank)) for rank in (0, 7, 11, 16)] == [0, 1, 2, 2]
+    assert _video(reader).frames_of_gop(1) == [_end(rank) for rank in (7, 8, 9, 10)]
+    # A closed GOP's clip: its packets in decode order with their display ranks (frames numbered by frame index)
+    (clip,) = _video(reader).get_encoded_video_clips([_end(9)])
     assert (clip.codec_config, clip.wanted_frame_indices) == (CONFIG, (9,))
     assert _frames(clip) == [7, 10, 8, 9] and _ranks(clip) == [7, 10, 8, 9]
     assert [data for _, _, data in clip.packets] == [frame.packet.data for frame in frames[7:11]]
     # Leading frames of the open GOP decode from the previous GOP
-    (clip,) = reader.get_encoded_video_clips([11])
+    (clip,) = _video(reader).get_encoded_video_clips([_end(11)])
     assert _frames(clip) == [7, 10, 8, 9, 13, 11, 12, 16, 14, 15]
     # Frames sharing GOPs share clips, overlapping GOP ranges merge, repeated frames are wanted once
-    clips = reader.get_encoded_video_clips([8, 14, 0, 5, 5])
+    clips = _video(reader).get_encoded_video_clips([_end(rank) for rank in (8, 14, 0, 5, 5)])
     assert [c.wanted_frame_indices for c in clips] == [(0, 5), (8, 14)]
-    with pytest.raises(IndexError):
-        reader.get_encoded_video_clips([17])
-    assert reader.get_frame_index(int(_timestamps(4)[1])) == 4
+    # Other timestamps raise KeyError
+    for read in (_video(reader).get_encoded_video_clips, _video(reader).get_encoded_video_clips_async):
+        with pytest.raises(KeyError, match="No frame with end-of-frame timestamp 1"):
+            result = read([_end(8), 1])
+            if asyncio.iscoroutine(result):
+                asyncio.run(result)
     with pytest.raises(KeyError):
-        reader.get_frame_index(1)
+        _video(reader).gop_of_frame(_end(17))
+    with pytest.raises(KeyError, match="No frame with end-of-frame timestamp 1"):
+        reader.get_images([1])
 
 
 def test_index_is_read_with_the_metadata() -> None:
     """Opening a camera reads no arrays, a clip reads the blobs of its GOPs only"""
     writer = SequenceComponentGroupsWriter(UPath(tempfile.mkdtemp()), "seq", "seq", HalfClosedInterval(0, 10**6), {})
-    writer.register_component_writer(VideoCameraSensorComponent.Writer, "camera").store_video(
+    writer.register_component_writer(CameraSensorComponent.VideoWriter, "camera").store_video(
         ENCODING, CONFIG, _frames_of()
     )
     component_reader = SequenceComponentGroupsReader(writer.finalize())
@@ -156,11 +190,10 @@ def test_index_is_read_with_the_metadata() -> None:
 
     with unittest.mock.patch.object(nodes.Array, "read", side_effect=AssertionError("array read")):
         with unittest.mock.patch.object(nodes.Array, "read_bytes", autospec=True, side_effect=record):
-            reader = component_reader.open_component_readers(VideoCameraSensorComponent.Reader)["camera"]
+            reader = component_reader.open_component_readers(CameraSensorComponent.Reader)["camera"]
             assert reads == []
-            reader.get_encoded_video_clips([8])
-    assert reads == ["/video_cameras/camera/video/gops/1"]
-    assert component_reader.open_component_readers(ImageCameraSensorComponent.Reader) == {}
+            _video(reader).get_encoded_video_clips([_end(8)])
+    assert reads == ["/cameras/camera/video/gops/1"]
 
 
 def test_gops_are_read_concurrently() -> None:
@@ -176,9 +209,11 @@ def test_gops_are_read_concurrently() -> None:
         all_reading.wait()  # the 3 GOPs are read at the same time, or the barrier times out
         return read_bytes(array)
 
-    frames = [0, 8, 14]  # 3 clips of 3 GOPs, the last decoding from the second GOP: 3 GOPs read
+    frames = [
+        _end(rank) for rank in (0, 8, 14)
+    ]  # 3 clips of 3 GOPs, the last decoding from the second GOP: 3 GOPs read
     with unittest.mock.patch.object(nodes.Array, "read_bytes", autospec=True, side_effect=meeting_read):
-        clips = reader.get_encoded_video_clips(frames)
+        clips = _video(reader).get_encoded_video_clips(frames)
     threads.clear()
 
     def recorded_read(array: nodes.Array) -> bytes:
@@ -186,9 +221,9 @@ def test_gops_are_read_concurrently() -> None:
         return read_bytes(array)
 
     with unittest.mock.patch.object(nodes.Array, "read_bytes", autospec=True, side_effect=recorded_read):
-        reader.get_encoded_video_clips([8])
+        _video(reader).get_encoded_video_clips([_end(8)])
     assert threads == [threading.get_ident()]
-    assert clips == asyncio.run(reader.get_encoded_video_clips_async(frames))
+    assert clips == asyncio.run(_video(reader).get_encoded_video_clips_async(frames))
 
 
 class _DecoderOfPackets(VideoDecoder):
@@ -218,16 +253,16 @@ def test_frame_caches_of_reopened_readers() -> None:
     images = []
     for _ in range(3):
         reader = _open(paths)
-        reader.set_video_frame_cache(cache)
-        assert reader.video_frame_cache is cache
+        _video(reader).set_video_frame_cache(cache)
+        assert _video(reader).video_frame_cache is cache
         images.append([image.to_numpy() for image in reader.get_images(timestamps, decoders={"video": decoder})])
     assert len(decoder.threads) == 1  # one decode, by the first reader
     assert all(np.array_equal(image, first) for reread in images[1:] for image, first in zip(reread, images[0]))
     # Another video (the same camera name, one packet more)
     other = _write(_frames_of(GOPS + [[17]]))
     with pytest.raises(ValueError, match="holds images of another video"):
-        other.set_video_frame_cache(cache)
-    assert other.video_frame_cache is not cache
+        _video(other).set_video_frame_cache(cache)
+    assert _video(other).video_frame_cache is not cache
 
 
 def _changed(frames: List[Frame], change: str) -> List[Frame]:
@@ -258,9 +293,12 @@ def test_video_data_digests(change: str, same_digest: bool) -> None:
     (per-frame generic meta-data isn't video data)"""
     reference = _write(_frames_of())
     assert (
-        len(reference.video_data_digest) == 64 and reference.video_data_digest == _write(_frames_of()).video_data_digest
+        len(_video(reference).video_data_digest) == 64
+        and _video(reference).video_data_digest == _video(_write(_frames_of())).video_data_digest
     )
-    assert (_write(_changed(_frames_of(), change)).video_data_digest == reference.video_data_digest) is same_digest
+    assert (
+        _video(_write(_changed(_frames_of(), change))).video_data_digest == _video(reference).video_data_digest
+    ) is same_digest
 
 
 def test_video_data_digests_of_other_ranks() -> None:
@@ -270,21 +308,21 @@ def test_video_data_digests_of_other_ranks() -> None:
         dataclasses.replace(f, packet=dataclasses.replace(f.packet, display_rank=f.packet.display_rank + 100))
         for f in frames
     ]
-    assert _write(offset).video_data_digest != _write(frames).video_data_digest
+    assert _video(_write(offset)).video_data_digest != _video(_write(frames)).video_data_digest
 
 
 def test_frame_caches_of_stores_of_the_same_video_data() -> None:
     """Stores of the same video data (written separately, or copied) share caches; stores of other video data of the
     same metadata (packets of equal sizes, a byte changed) can't"""
     paths = _store(_frames_of())
-    cache = _open(paths).video_frame_cache
-    _open(_store(_frames_of())).set_video_frame_cache(cache)
+    cache = _video(_open(paths)).video_frame_cache
+    _video(_open(_store(_frames_of()))).set_video_frame_cache(cache)
     copy = UPath(tempfile.mkdtemp()) / paths[0].name
     copy.write_bytes(paths[0].read_bytes())
-    _open([copy]).set_video_frame_cache(cache)
+    _video(_open([copy])).set_video_frame_cache(cache)
     other = _write(_changed(_frames_of(), "byte"))
     with pytest.raises(ValueError, match="holds images of another video"):
-        other.set_video_frame_cache(cache)
+        _video(other).set_video_frame_cache(cache)
 
 
 def test_async_reads() -> None:
@@ -294,7 +332,7 @@ def test_async_reads() -> None:
     timestamps = [int(_timestamps(rank)[1]) for rank in (0, 8, 14)]
     expected = [image.to_numpy() for image in reader.get_images(timestamps, decoders={"video": _DecoderOfPackets()})]
     decoder = _DecoderOfPackets()
-    reader.set_video_frame_cache(VideoFrameCache())
+    _video(reader).set_video_frame_cache(VideoFrameCache())
 
     async def read() -> Tuple[List[np.ndarray], int]:
         images = await reader.get_images_async(timestamps, decoders={"video": decoder})
@@ -311,34 +349,54 @@ def test_decode_only_packets() -> None:
     # Packets outside of the sequence range, e.g., of a cut through a GOP: decode-only
     reader = _write(frames, HalfClosedInterval(int(_timestamps(2)[0]), int(_timestamps(15)[1])))
     assert reader.frames_count == 13
-    (clip,) = reader.get_encoded_video_clips([0])
+    (clip,) = _video(reader).get_encoded_video_clips([_end(3)])
     assert _frames(clip) == [-1, 1, -1, 0, 4, 2, 3] and _ranks(clip) == [0, 3, 1, 2, 6, 4, 5]
     # Packets without timestamps
     reader = _write(_frames_of(without_timestamps=(0, 5)))
     assert reader.frames_count == 15
-    assert _frames(reader.get_encoded_video_clips([0])[0]) == [-1, 2, 0, 1, 4, 3, -1]
+    assert _frames(_video(reader).get_encoded_video_clips([_end(3)])[0]) == [-1, 2, 0, 1, 4, 3, -1]
     # Leading frames of an open first GOP can't be decoded
     reader = _write(_frames_of([GOPS[2]]))
     assert reader.frames_count == 4
-    assert _frames(reader.get_encoded_video_clips([0])[0]) == [0, -1, -1, 3, 1, 2]
+    assert _frames(_video(reader).get_encoded_video_clips([_end(13)])[0]) == [0, -1, -1, 3, 1, 2]
+
+
+@pytest.mark.parametrize("straddling", ["start_before", "end_after"])
+def test_frames_straddling_the_sequence_range_are_decode_only(straddling: str) -> None:
+    """Frames of which one timestamp lies outside of the sequence time range (the start before it, or the end at / after
+    its end) are stored as decode-only packets, not as frames"""
+    rank = 2 if straddling == "start_before" else 15
+    start, end = _timestamps(rank)
+    # The range cuts frame `rank`: its start is before the range / its end is the range's (exclusive) end
+    interval = (
+        HalfClosedInterval(int(start) + 1, 1_000_000)
+        if straddling == "start_before"
+        else HalfClosedInterval(0, int(end))
+    )
+    reader = _write(_frames_of(), interval)
+    assert _end(rank) not in reader.frames_timestamps_us[:, 1].tolist()
+    # Its packet is in the clips (decode-only, frame index -1) where it is needed to decode the frames
+    neighbour = rank + 1 if straddling == "start_before" else rank - 1
+    (clip,) = _video(reader).get_encoded_video_clips([_end(neighbour)])
+    assert rank in _ranks(clip) and _frames(clip)[_ranks(clip).index(rank)] == -1
 
 
 def test_gops_without_frames_are_dropped() -> None:
     reader = _write(_frames_of(), HalfClosedInterval(int(_timestamps(7)[0]), int(_timestamps(10)[1]) + 1))
-    assert (reader.frames_count, reader.gop_of_frame(3)) == (4, 0)
-    assert _frames(reader.get_encoded_video_clips([0])[0]) == [0, 3, 1, 2]
+    assert (reader.frames_count, _video(reader).gop_of_frame(_end(10))) == (4, 0)
+    assert _frames(_video(reader).get_encoded_video_clips([_end(7)])[0]) == [0, 3, 1, 2]
     # Unless an open GOP with frames decodes from them
     reader = _write(_frames_of(), HalfClosedInterval(int(_timestamps(11)[0]), int(_timestamps(12)[1]) + 1))
     # The GOP without frames is stored for the clips of the open GOP's frames, which decode from it
-    assert (reader.frames_count, reader.gop_of_frame(1)) == (2, 1)
-    assert _frames(reader.get_encoded_video_clips([0])[0]) == [-1] * 5 + [0, 1, -1, -1, -1]
+    assert (reader.frames_count, _video(reader).gop_of_frame(_end(12))) == (2, 1)
+    assert _frames(_video(reader).get_encoded_video_clips([_end(11)])[0]) == [-1] * 5 + [0, 1, -1, -1, -1]
 
 
 def test_zero_packet_camera() -> None:
     """A recording outside of the sequence range stores no packets: the camera opens without frames"""
     reader = _write(_frames_of(), HalfClosedInterval(100_000, 200_000))
     assert reader.frames_count == 0
-    assert reader.get_encoded_video_clips([]) == []
+    assert _video(reader).get_encoded_video_clips([]) == []
     assert _write([]).frames_count == 0
 
 
@@ -393,7 +451,7 @@ def test_invalid_videos(frames: List[Frame], message: str) -> None:
 
 def test_invalid_encodings() -> None:
     writer = SequenceComponentGroupsWriter(UPath(tempfile.mkdtemp()), "seq", "seq", HalfClosedInterval(0, 10**6), {})
-    camera = writer.register_component_writer(VideoCameraSensorComponent.Writer, "camera")
+    camera = writer.register_component_writer(CameraSensorComponent.VideoWriter, "camera")
     # Encodings must be the ones their codec configuration states
     for encoding in (
         dataclasses.replace(ENCODING, width=128),
@@ -409,3 +467,87 @@ def test_invalid_encodings() -> None:
     camera.store_video(ENCODING, CONFIG, [])
     with pytest.raises(ValueError, match="once"):
         camera.store_video(ENCODING, CONFIG, [])
+
+
+def _store_cameras(directory: str, edit_video_attrs: Optional[dict] = None) -> List[UPath]:
+    """A sequence with an image camera "image" and a video camera "video" in one component store (the video camera's
+    component attributes updated by ``edit_video_attrs``: None removes an attribute)"""
+    writer = SequenceComponentGroupsWriter(UPath(directory), "seq", "seq", HalfClosedInterval(0, 10**6), {})
+    writer.register_component_writer(CameraSensorComponent.ImageWriter, "image").store_image(
+        EncodedImage(b"png", ImageEncoding(ImageEncoding.Codec.PNG)), _timestamps(0)
+    )
+    video = writer.register_component_writer(CameraSensorComponent.VideoWriter, "video")
+    video.store_video(ENCODING, CONFIG, _frames_of())
+    if edit_video_attrs is not None:
+        finalize = video.finalize
+
+        def finalize_and_edit() -> None:
+            finalize()
+            for key, value in edit_video_attrs.items():
+                if value is None:
+                    video._component_meta_data.pop(key, None)
+                else:
+                    video._component_meta_data[key] = value
+
+        video.finalize = finalize_and_edit  # type: ignore[method-assign]
+    return writer.finalize()
+
+
+def test_one_cameras_component(caplog: pytest.LogCaptureFixture) -> None:
+    """Image cameras (v1) and video cameras (v2, storing "video") are instances of the "cameras" component, opened by
+    its one reader without logging"""
+    with tempfile.TemporaryDirectory() as directory:
+        paths = _store_cameras(directory)
+        reader = SequenceComponentGroupsReader(paths)
+        meta = reader.get_sequence_meta().component_stores[0].components
+        assert list(meta) == ["cameras"]
+        assert {name: instance.version for name, instance in meta["cameras"].items()} == {"image": "v1", "video": "v2"}
+        with caplog.at_level(logging.DEBUG, logger="ncore.impl.data.v4.components"):
+            readers = reader.open_component_readers(CameraSensorComponent.Reader)
+        assert caplog.records == []
+        image, video = readers["image"], readers["video"]
+        assert (image.kind, video.kind) == (CameraKind.IMAGE, CameraKind.VIDEO)
+        assert image.video_storage is None and video.image_storage is None
+        assert _video(video).encoding == ENCODING and video.frames_count == 17
+        assert image.image_storage is not None
+        assert image.image_storage.get_encoded_image(int(_timestamps(0)[1])).data == b"png"
+        # The layout discriminator of video cameras, image cameras have none
+        assert video._component_meta_data["storage"] == "video"
+        assert "storage" not in image._component_meta_data
+
+
+@pytest.mark.parametrize(
+    "edit, message",
+    [
+        ({"storage": None}, "stores its frames as None, not as 'video'"),
+        ({"storage": "image"}, "stores its frames as 'image', not as 'video'"),
+    ],
+)
+def test_video_cameras_without_their_storage(edit: dict, message: str) -> None:
+    """Video cameras (v2) store their layout: other layouts are rejected (e.g., future image layouts of v2)"""
+    with tempfile.TemporaryDirectory() as directory:
+        reader = SequenceComponentGroupsReader(_store_cameras(directory, edit))
+        with pytest.raises(ValueError, match=message):
+            reader.open_component_readers(CameraSensorComponent.Reader)
+
+
+def test_unknown_camera_versions_are_skipped(caplog: pytest.LogCaptureFixture) -> None:
+    """Cameras of unknown versions (e.g., of newer versions of NCore) are skipped with one warning, the others open"""
+    with tempfile.TemporaryDirectory() as directory:
+        reader = SequenceComponentGroupsReader(_store_cameras(directory, {"component_version": "v3"}))
+        with caplog.at_level(logging.WARNING, logger="ncore.impl.data.v4.components"):
+            readers = reader.open_component_readers(CameraSensorComponent.Reader)
+        assert list(readers) == ["image"]
+        assert [record.getMessage() for record in caplog.records] == [
+            "Skipping component 'cameras' instance 'video': version 'v3' is not supported by "
+            "CameraSensorComponent.Reader (written by another version of NCore?)"
+        ]
+
+
+def test_camera_writer_versions() -> None:
+    assert (
+        CameraSensorComponent.ImageWriter.get_component_version(),
+        CameraSensorComponent.VideoWriter.get_component_version(),
+    ) == ("v1", "v2")
+    assert CameraSensorComponent.ImageWriter.get_component_name() == "cameras"
+    assert CameraSensorComponent.VideoWriter.get_component_name() == "cameras"

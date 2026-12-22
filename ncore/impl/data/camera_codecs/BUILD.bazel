@@ -115,6 +115,7 @@ pytest_test(
         "//ncore/impl/common:pylib_optional_deps",
         ":pylib",
         ":pylib_testing_fixtures",
+        "//ncore/impl/data/v4:pylib_components",
         # The optional dependency of the PyAV video decoder, the "pyav" extra
         requirement("av"),
         requirement("numpy"),

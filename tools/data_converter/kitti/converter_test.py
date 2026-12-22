@@ -29,8 +29,8 @@ from upath import UPath
 from ncore.data import IdealPinholeCameraModelParameters
 from ncore.data.stores import ZarrFormat
 from ncore.data.v4 import (
+    CameraSensorComponent,
     CuboidsComponent,
-    ImageCameraSensorComponent,
     IntrinsicsComponent,
     LidarSensorComponent,
     PosesComponent,
@@ -155,7 +155,7 @@ class TestKittiConverter(unittest.TestCase):
 
     def test_four_cameras_exist(self):
         """Verify all 4 camera readers exist with frames."""
-        camera_readers = self.reader.open_component_readers(ImageCameraSensorComponent.Reader)
+        camera_readers = self.reader.open_component_readers(CameraSensorComponent.Reader)
         expected_ids = {"camera_gray_left", "camera_gray_right", "camera_color_left", "camera_color_right"}
         self.assertEqual(set(camera_readers.keys()), expected_ids)
         for cam_id, cam_reader in camera_readers.items():

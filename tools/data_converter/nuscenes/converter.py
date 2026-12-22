@@ -41,9 +41,9 @@ from ncore.data import (
 )
 from ncore.data.camera_codecs import EncodedImage
 from ncore.data.v4 import (
+    CameraSensorComponent,
     ComponentGroupAssignments,
     CuboidsComponent,
-    ImageCameraSensorComponent,
     IntrinsicsComponent,
     LidarSensorComponent,
     MasksComponent,
@@ -715,7 +715,7 @@ class NuScenesConverter4(FileBasedDataConverter):
 
             # Register camera component writer
             camera_writer = store_writer.register_component_writer(
-                ImageCameraSensorComponent.Writer,
+                CameraSensorComponent.ImageWriter,
                 component_instance_name=ncore_cam_id,
                 group_name=component_groups.camera_component_groups.get(ncore_cam_id),
                 generic_meta_data={},

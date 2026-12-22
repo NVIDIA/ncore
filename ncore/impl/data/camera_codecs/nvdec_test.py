@@ -41,6 +41,7 @@ from ncore.impl.data.camera_codecs.testing import gpu_tests_enabled
 from ncore.impl.data.camera_codecs.testing_fixtures import (
     FIXTURES,
     NV12,
+    VideoByFrameIndex,
     load_fixture,
     md5,
     reference_p016,
@@ -51,9 +52,9 @@ from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
 from ncore.impl.data.camera_codecs.yuv import YuvToRgb
 from ncore.impl.data.types import DLPackArray
 from ncore.impl.data.v4.components import (
+    CameraSensorComponent,
     SequenceComponentGroupsReader,
     SequenceComponentGroupsWriter,
-    VideoCameraSensorComponent,
 )
 
 
@@ -62,6 +63,11 @@ def _reset_optional_dependencies() -> None:
     for dependency in vars(optional_deps).values():
         if isinstance(dependency, optional_deps.OptionalDependency):
             dependency.reset()
+
+
+def _video(reader: CameraSensorComponent.Reader) -> VideoByFrameIndex:
+    """The video storage of a video camera's reader, by frame index"""
+    return VideoByFrameIndex(reader)
 
 
 @pytest.fixture(autouse=True)
@@ -128,16 +134,16 @@ def test_bit_exact_yuv(name: str) -> None:
     count = reader.frames_count
     assert count == len(reference)
     for wanted in (list(range(count)), list(range(1, count, 3)), [count - 1, 2, 1, 5]):
-        assert _decode(decoder, reader.get_encoded_video_clips(wanted)) == {f: reference[f] for f in wanted}
+        assert _decode(decoder, _video(reader).get_encoded_video_clips(wanted)) == {f: reference[f] for f in wanted}
     # Single frames, as random reads: decoding stops at the frame, by a shared and by fresh decoders
     for frame in range(count):
-        (clip,) = reader.get_encoded_video_clips([frame])
+        (clip,) = _video(reader).get_encoded_video_clips([frame])
         assert _decode(decoder, [clip]) == _decode(_decoder(), [clip]) == {frame: reference[frame]}
     if name in ("h264_open_gop_bpyramid", "hevc_open_gop"):
         # Open GOPs: the clips of some GOPs decode from the GOP before (hold packets of its frames)
-        gops = range(1, reader.gop_of_frame(count - 1) + 1)
-        clips = [reader.get_encoded_video_clips(reader.frames_of_gop(gop))[0] for gop in gops]
-        previous_frames = [set(reader.frames_of_gop(gop - 1)) for gop in gops]
+        gops = range(1, _video(reader).gop_of_frame(count - 1) + 1)
+        clips = [_video(reader).get_encoded_video_clips(_video(reader).frames_of_gop(gop))[0] for gop in gops]
+        previous_frames = [set(_video(reader).frames_of_gop(gop - 1)) for gop in gops]
         assert any(previous & {p.frame_index for p in clip.packets} for clip, previous in zip(clips, previous_frames))
 
 
@@ -156,7 +162,7 @@ def test_decode_only_packets(name: str, case: str) -> None:
     reader, reference = write_fixture(name, decode_only)
     shared = _decoder()
     for wanted in (list(range(reader.frames_count)), [reader.frames_count - 1], list(range(1, reader.frames_count, 2))):
-        clips = reader.get_encoded_video_clips(wanted)
+        clips = _video(reader).get_encoded_video_clips(wanted)
         expected = {f: reference[f] for f in wanted}
         assert _decode(shared, clips) == expected
         assert {f: m for clip in clips for f, m in _decode(_decoder(), [clip]).items()} == expected
@@ -179,7 +185,7 @@ def test_rgb_reads(device_output: bool) -> None:
     again = reader.get_image(int(reader.frames_timestamps_us[last, 1]), decoders={"video": decoder})
     assert torch.equal(torch.from_dlpack(again).cpu(), YuvToRgb().nv12(nv12))
     full = nvdec.PyNvVideoCodecDecoder(conversion=YuvToRgb(sample_range=VideoEncoding.Color.Range.FULL))
-    (clip,) = reader.get_encoded_video_clips([last])
+    (clip,) = _video(reader).get_encoded_video_clips([last])
     expected = YuvToRgb(sample_range=VideoEncoding.Color.Range.FULL).nv12(nv12)
     assert torch.equal(torch.from_dlpack(full.decode_clip(clip)[0]), expected)
 
@@ -191,7 +197,7 @@ def test_decoding_stops_at_the_wanted_frames(name: str) -> None:
     reader, _ = write_fixture(name)
     stopped: List[bool] = []
     for frame in (0, reader.frames_count // 2):
-        (clip,) = reader.get_encoded_video_clips([frame])
+        (clip,) = _video(reader).get_encoded_video_clips([frame])
         with _ObservedSessions() as sessions:
             _decoder().decode_clip(clip)
         ((*fed,),) = sessions.fed
@@ -222,14 +228,14 @@ def test_automatic_caching_reads(name: str) -> None:
     """Single-frame reads with automatic caching, at GOP / sequence boundaries (B-frames, open GOPs): bit-exact images;
     sequential passes decode each frame once, random reads the read frame only"""
     reader, reference = write_fixture(name)
-    count, frames_of = reader.frames_count, reader.frames_of_gop
-    gops = range(reader.gop_of_frame(count - 1) + 1)
+    count, frames_of = reader.frames_count, _video(reader).frames_of_gop
+    gops = range(_video(reader).gop_of_frame(count - 1) + 1)
     starts, ends = [frames_of(gop)[0] for gop in gops], [frames_of(gop)[-1] for gop in gops]
 
     def read(
         frames: Sequence[int], cache: VideoFrameCache.Parameters = VideoFrameCache.Parameters()
     ) -> List[Tuple[int, ...]]:
-        reader.set_video_frame_cache(VideoFrameCache(cache))
+        _video(reader).set_video_frame_cache(VideoFrameCache(cache))
         decoder = _RecordingDecoder()
         for frame in frames:
             (image,) = reader.get_images([int(reader.frames_timestamps_us[frame, 1])], decoders={"video": decoder})
@@ -258,7 +264,7 @@ def test_automatic_caching_reads(name: str) -> None:
 def test_pickled_decoders_decode() -> None:
     """Decoders pickle (e.g., to spawned data loader workers) without their sessions: copies create their own"""
     reader, reference = write_fixture("h264_bframes")
-    (clip,) = reader.get_encoded_video_clips([3])
+    (clip,) = _video(reader).get_encoded_video_clips([3])
     with _ObservedSessions() as sessions:
         decoder = _decoder()
         _decode(decoder, [clip])
@@ -275,13 +281,13 @@ def test_streams_of_other_bit_depths_share_a_decoder() -> None:
     for _ in range(2):
         for name, (reader, reference) in readers.items():
             frame = reader.frames_count - 1
-            assert _decode(decoder, reader.get_encoded_video_clips([frame])) == {frame: reference[frame]}, name
+            assert _decode(decoder, _video(reader).get_encoded_video_clips([frame])) == {frame: reference[frame]}, name
 
 
 def test_concurrent_decodes() -> None:
     """Threads sharing a decoder decode concurrently, in sessions of their own, with the right images"""
     reader, reference = write_fixture("hevc_open_gop")
-    clips = [clip for frame in range(reader.frames_count) for clip in reader.get_encoded_video_clips([frame])]
+    clips = [clip for frame in range(reader.frames_count) for clip in _video(reader).get_encoded_video_clips([frame])]
     with _ObservedSessions() as sessions:
         decoder = _decoder(max_sessions=4)
         with concurrent.futures.ThreadPoolExecutor(16) as pool:
@@ -292,16 +298,16 @@ def test_concurrent_decodes() -> None:
 
 def test_builtin_decoder() -> None:
     reader, _ = write_fixture("h264_bframes")
-    assert isinstance(video_decoder(reader.video_encoding, None), nvdec.PyNvVideoCodecDecoder)
+    assert isinstance(video_decoder(_video(reader).encoding, None), nvdec.PyNvVideoCodecDecoder)
 
 
 def test_10bit_h264() -> None:
     """10-bit H.264 is stored; NVDEC of e.g. Ampere GPUs doesn't decode it: reads then raise LookupError naming why"""
     reader, reference = write_fixture("h264_10bit")
-    assert (reader.video_encoding.bit_depth, reader.frames_count) == (10, 24)
+    assert (_video(reader).encoding.bit_depth, reader.frames_count) == (10, 24)
     decoder = _decoder()
-    if decoder.supports(reader.video_encoding):
-        assert _decode(decoder, reader.get_encoded_video_clips(list(range(24)))) == dict(enumerate(reference))
+    if decoder.supports(_video(reader).encoding):
+        assert _decode(decoder, _video(reader).get_encoded_video_clips(list(range(24)))) == dict(enumerate(reference))
     else:
         with pytest.raises(LookupError, match="doesn't decode 10-bit h264 video"):
             reader.get_images([int(reader.frames_timestamps_us[0, 1])], decoders={"video": decoder})
@@ -315,7 +321,7 @@ def test_high_bit_depth_rgb(name: str, bit_depth: int) -> None:
     reference = reference_p016(name)
     last_y, last_uv = reference["last_y"].astype(np.int32), reference["last_uv"].astype(np.int32)
     p016 = torch.from_numpy(np.concatenate([last_y, last_uv.reshape(last_y.shape[0] // 2, -1)]))
-    expected = YuvToRgb().p016(p016, bit_depth, reader.video_encoding.color)
+    expected = YuvToRgb().p016(p016, bit_depth, _video(reader).encoding.color)
     last = int(reader.frames_timestamps_us[-1, 1])
     for device_output in (False, True):
         image = reader.get_image(last, decoders={"video": nvdec.PyNvVideoCodecDecoder(device_output=device_output)})
@@ -323,7 +329,7 @@ def test_high_bit_depth_rgb(name: str, bit_depth: int) -> None:
     # The test pattern at 8 bits (the high bits of the reference samples) converts to about the same colours
     shift = 16 - 8
     nv12 = torch.from_numpy(np.concatenate([last_y >> shift, (last_uv >> shift).reshape(last_y.shape[0] // 2, -1)]))
-    rgb8 = YuvToRgb().nv12(nv12.to(torch.uint8), reader.video_encoding.color)
+    rgb8 = YuvToRgb().nv12(nv12.to(torch.uint8), _video(reader).encoding.color)
     assert (expected.to(torch.int32) - rgb8.to(torch.int32)).abs().max() <= 6  # the dropped low bits
 
 
@@ -331,8 +337,8 @@ def test_forward_key_frames_are_stored() -> None:
     """AV1 forward key frames (hidden key frames, shown later): one GOP (containers mark the first packet only), all
     frames stored and indexed (not decoded here: they may crash NVDEC)"""
     reader, reference = write_fixture("av1_fwd_kf")
-    assert (reader.frames_count, len(reader._video_stream._gop_decode_start), len(reference)) == (24, 1, 24)
-    (clip,) = reader.get_encoded_video_clips([12])
+    assert (reader.frames_count, len(_video(reader)._gop_decode_start), len(reference)) == (24, 1, 24)
+    (clip,) = _video(reader).get_encoded_video_clips([12])
     assert len(clip.packets) == 24
 
 
@@ -378,7 +384,7 @@ def test_gpu_capabilities(codec: VideoEncoding.Codec, width: int, height: int, r
 def test_failed_decodes_drop_their_session() -> None:
     """A session failing to decode a clip isn't reused (it may hold state of the clip, e.g., buffered frames)"""
     reader, reference = write_fixture("h264_bframes")
-    (clip,) = reader.get_encoded_video_clips([3])
+    (clip,) = _video(reader).get_encoded_video_clips([3])
     fails = [True]
 
     class FailingOnce(NV12):
@@ -410,29 +416,29 @@ def _decode_in_fork() -> str:
 def test_forked_processes_fail_clearly() -> None:
     """Processes forked after the parent used CUDA can't decode: a clear error instead of CUDA errors / crashes"""
     reader, _ = write_fixture("h264_bframes")
-    (clip,) = reader.get_encoded_video_clips([0])
+    (clip,) = _video(reader).get_encoded_video_clips([0])
     _FORKED["decoding"] = (_decoder(), clip)
     _decode_in_fork()  # uses CUDA in this process
     with multiprocessing.get_context("fork").Pool(1) as pool:
         assert "forked after the parent used the GPU" in pool.apply(_decode_in_fork)
 
 
-def _store_demuxed(container: str) -> VideoCameraSensorComponent.Reader:
+def _store_demuxed(container: str) -> CameraSensorComponent.Reader:
     """Stores the video of a container file of the test data, demuxed by DemuxedVideo (frame timestamps by display
     rank)"""
     runfiles = Runfiles.Create()
     assert runfiles is not None
     video = nvdec.DemuxedVideo.create(runfiles.Rlocation(f"test-data-video/{container}") or "")
     frames = (
-        VideoCameraSensorComponent.Writer.Frame(
+        CameraSensorComponent.VideoWriter.Frame(
             packet, np.array([packet.display_rank * 1_000, packet.display_rank * 1_000 + 1], dtype=np.uint64)
         )
         for packet in video.packets()
     )
     writer = SequenceComponentGroupsWriter(UPath(tempfile.mkdtemp()), "seq", "seq", HalfClosedInterval(0, 10**8), {})
-    camera = writer.register_component_writer(VideoCameraSensorComponent.Writer, "camera")
+    camera = writer.register_component_writer(CameraSensorComponent.VideoWriter, "camera")
     camera.store_video(video.encoding, video.codec_config, frames)
-    reader = SequenceComponentGroupsReader(writer.finalize()).open_component_readers(VideoCameraSensorComponent.Reader)
+    reader = SequenceComponentGroupsReader(writer.finalize()).open_component_readers(CameraSensorComponent.Reader)
     return reader["camera"]
 
 
@@ -446,7 +452,7 @@ def test_containers_to_images(container: str) -> None:
     decoder = _decoder()
     timestamps = [int(t) for t in reader.frames_timestamps_us[:, 1]]
     batch = [md5(image) for image in reader.get_images(timestamps, decoders={"video": decoder})]
-    reader.set_video_frame_cache(VideoFrameCache(VideoFrameCache.Parameters(gops=0)))
+    _video(reader).set_video_frame_cache(VideoFrameCache(VideoFrameCache.Parameters(gops=0)))
     backwards = [md5(reader.get_image(t, decoders={"video": decoder})) for t in reversed(timestamps)]
     assert batch == backwards[::-1] == list(fixture["yuv_md5"])
 
@@ -471,4 +477,4 @@ def test_demuxed_formats(container: str, bit_depth: int, rejected: Optional[str]
             _store_demuxed(container)
     else:
         reader = _store_demuxed(container)
-        assert (reader.video_encoding.bit_depth, reader.frames_count) == (bit_depth, 24)
+        assert (_video(reader).encoding.bit_depth, reader.frames_count) == (bit_depth, 24)
