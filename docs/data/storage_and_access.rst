@@ -239,17 +239,20 @@ Reading Camera Images
 Cameras of all kinds (``camera_ids``, ``get_camera_sensor``) return the images of frames decoded (``get_image`` /
 ``get_images``, as :class:`~ncore.data.camera_codecs.DecodedImage`) and their masks decoded (``get_masks``); image
 cameras return them encoded as well, via their storage (``camera.image_storage.get_encoded_image``); all have
-``*_async`` variants. Decoded images hold the stored values; see :ref:`camera_codecs` for decoders and conversions:
+``*_async`` variants. Decoded images are RGB ``[H, W, 3]`` uint8 by default, or the decoded values
+(``form=ImageForm.NATIVE``; masks: their stored values); see :ref:`camera_codecs` for decoders and forms:
 
 .. code-block:: python
 
    import torch
 
+   from ncore.data.camera_codecs import ImageForm
+
    camera = loader.get_camera_sensor("camera_front")
-   image = camera.get_image(0)  # DecodedImage of shape [H, W, C]
+   image = camera.get_image(0)  # DecodedImage, RGB [H, W, 3] uint8
    array = image.to_numpy()  # read-only numpy array (CPU images)
    tensor = torch.from_dlpack(image)  # without copies
-   rgb = image.as_rgb()  # [H, W, 3] uint8 (grayscale / RGB / RGBA camera images)
+   native = camera.get_image(0, form=ImageForm.NATIVE)  # the decoded values, e.g. [H, W, 1] of grayscale cameras
    if (storage := camera.image_storage) is not None:  # image cameras
        encoded = storage.get_encoded_image(0)  # EncodedImage: data and encoding
 

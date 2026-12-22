@@ -15,26 +15,35 @@ Cameras store the image of each frame *encoded* (e.g., JPEG or PNG), as recorded
 encoded (:class:`EncodedImage`) or *decoded* (:class:`DecodedImage`), decoded by a pluggable decoder. Camera images,
 camera masks and image-encoded camera labels all decode with the ``"image"`` decoder.
 
-Decoders return the *stored values* of images as arrays ``[H, W, C]``, C the number of stored bands, without
-converting between colour models:
+Decoded images come in a *form* (:class:`ImageForm`), chosen per read and decoded to by the decoder:
 
-==========================================  ===========================================
-Stored image                                Decoded array
-==========================================  ===========================================
-JPEG, RGB PNG (the usual camera images)     ``[H, W, 3]`` uint8
-grayscale                                   ``[H, W, 1]`` uint8
-RGBA                                        ``[H, W, 4]`` uint8
-palette (e.g., masks)                       ``[H, W, 1]`` uint8 palette indices
-16-bit grayscale (e.g., depth labels)       ``[H, W, 1]`` uint16
-==========================================  ===========================================
+- :attr:`ImageForm.RGB8` (the default of camera reads): RGB ``[H, W, 3]`` uint8.
+- :attr:`ImageForm.NATIVE`: the decoded values without colour conversion (the form of masks and labels, which hold
+  values, not colours):
+
+  ==========================================  ===========================================
+  Source                                      NATIVE array
+  ==========================================  ===========================================
+  JPEG, RGB PNG (the usual camera images)     ``[H, W, 3]`` uint8
+  grayscale                                   ``[H, W, 1]`` uint8
+  RGBA                                        ``[H, W, 4]`` uint8
+  palette (e.g., masks)                       ``[H, W, 1]`` uint8 palette indices
+  16-bit grayscale (e.g., depth labels)       ``[H, W, 1]`` uint16
+  monochrome / 4:2:0 video                    ``[H, W, 1]`` luma (uint8; uint16 of 10 / 12-bit video)
+  4:4:4 video                                 ``[H, W, 3]`` Y, U, V (uint8; uint16 of 10 / 12-bit video)
+  ==========================================  ===========================================
+
+A :class:`DecodedImage` states its :attr:`~DecodedImage.form` and the :attr:`~DecodedImage.encoding` of its source (an
+:class:`ImageEncoding`, or the :class:`VideoEncoding` of a video camera: bit depth and chroma format of NATIVE video
+samples), so NATIVE images describe themselves.
 
 .. code-block:: python
 
    camera = loader.get_camera_sensor("camera_front")
-   image = camera.get_image(0)  # DecodedImage [H, W, C], cameras of all kinds
+   rgb = camera.get_image(0).to_numpy()  # [H, W, 3] uint8, read-only (cameras of all kinds)
+   native = camera.get_image(0, form=ImageForm.NATIVE)  # the decoded values, e.g. [H, W, 1] of grayscale cameras
    if camera.kind is CameraKind.IMAGE:  # image cameras store encoded images
        encoded = camera.image_storage.get_encoded_image(0)  # EncodedImage: data and encoding
-   rgb = image.as_rgb().to_numpy()  # [H, W, 3] uint8, read-only
 
 Encodings and Encoded Images
 ----------------------------
@@ -61,21 +70,29 @@ Camera component writers store frames from an :class:`EncodedImage` (storing the
 Decoders
 --------
 
-An :class:`ImageDecoder` decodes encoded images: ``supports(encoding)`` states whether it decodes an encoding, as a
-:class:`DecoderSupport` (true if it does, else ``DecoderSupport.no(reason)`` naming why not, for the errors of
-reads), and ``decode_images(images)`` returns one array per image, in their order: the stored values ``[H, W, C]`` as
-DLPack arrays (e.g., numpy arrays, torch tensors) in the memory of any device.
+An :class:`ImageDecoder` decodes encoded images to a form: ``supports(encoding, form=...)`` states whether it decodes
+an encoding to the form, as a :class:`DecoderSupport` (true if it does, else ``DecoderSupport.no(reason)`` naming why
+not, for the errors of reads), and ``decode_images(images, form=...)`` returns one array per image, in their order, in
+exactly that form, as DLPack arrays (e.g., numpy arrays, torch tensors) in the memory of any device. Reads don't
+convert: they return what the decoder returns. Decoders answer forms they don't decode to (also forms added in later
+versions) with ``DecoderSupport.no(reason)``.
 
-Reads without a decoder of the camera's kind, or with one not supporting the encoding, raise
+Reads without a decoder of the camera's kind, or with one not decoding the encoding to the form, raise
 :class:`UndecodableError`, a ``LookupError`` naming why (catch it rather than ``LookupError``, which also covers
 unknown frames and ids).
 
 The built-in :class:`PILImageDecoder` decodes with Pillow on the CPU. Pillow is optional (the ``pillow`` extra: ``pip
 install nvidia-ncore[pillow]``): without it, the decoder supports no encodings (its ``supports`` names the extra)
-and reads with it raise :class:`UndecodableError` naming the extra. It returns ``np.asarray`` of the image as Pillow
-opens it: read-only numpy arrays without copies (copy them before modifying them in place), with the values of NCore
-20.1. Pillow modes beyond the table above map as follows: bilevel images to 0 / 1, LA and CMYK images to their bands;
-other modes (e.g., LAB) raise ValueError.
+and reads with it raise :class:`UndecodableError` naming the extra. Its NATIVE images are ``np.asarray`` of the image
+as Pillow opens it: read-only numpy arrays without copies (copy them before modifying them in place), with the values
+of NCore 20.1. Pillow modes beyond the table above map as follows: bilevel images to 0 / 1, LA and CMYK images to their
+bands; other modes (e.g., LAB) raise ValueError. Its RGB8 images are the NATIVE ones converted by
+:class:`NativeToRgb`.
+
+:class:`NativeToRgb` converts NATIVE image channels to RGB8, as :class:`YuvToRgb` converts video samples: RGB as it is,
+grayscale repeated, gray with alpha / RGBA / RGBX without their last channel (views where it can), on numpy arrays and
+torch tensors (on their device). Other images (16-bit, float, CMYK, palette indices) raise ValueError: their RGB needs
+a palette, scaling or a colour model. RGB8 reads of such images raise it as well; read them as NATIVE.
 
 Custom decoders decode e.g. on the GPU (see `Writing a Custom Decoder`_).
 
@@ -94,12 +111,14 @@ it as ``decoders=``; sensors take it as default for their reads:
    camera = loader.get_camera_sensor("camera_front", decoders=decoders)  # per sensor object, when getting it
 
 Encoded images held in memory (e.g., read with ``get_encoded_image``) decode the same way:
-``image.decode(decoders)`` (``EncodedImage.decode_all(images, decoders)`` for several images of one encoding).
+``image.decode(decoders, form=...)`` (``EncodedImage.decode_all(images, decoders, form=...)`` for several images of one
+encoding; RGB8 by default).
 
 Per kind, the read's decoder takes precedence over the sensor's, which takes precedence over the built-in
 :class:`PILImageDecoder`. ``set_decoders`` changes the sensor object it is called on (and the reads of all code
 holding that object); for the choices of one consumer, get a sensor of its own with ``decoders=``. A decoder not
-supporting the camera's encoding makes reads raise UndecodableError: reads never fall back to other decoders.
+supporting the camera's encoding (or the read's form) makes reads raise UndecodableError: reads never fall back to other
+decoders.
 
 Decoded Images
 --------------
@@ -111,8 +130,7 @@ decoder's device:
 - ``to_numpy()`` / ``to_pil_image()``: images in CPU memory as numpy array (read-only for the PIL decoder) / PIL image
   (requires the ``pillow`` extra, else raises :class:`~ncore.data.OptionalDependencyError`)
   (other devices: TypeError).
-- ``as_rgb()``: camera images as RGB ``[H, W, 3]`` uint8 (RGB images as they are, grayscale repeated, RGBA without
-  alpha), an array of the image's library on its device. Not for masks or labels.
+- ``form`` / ``encoding``: the image's :class:`ImageForm` and the encoding of its source.
 
 numpy exports read-only arrays via DLPack from numpy 2 on, to consumers of DLPack 1.0 or newer: for other numpy
 versions and consumers, :class:`DecodedImage` exports a writable copy (made once per image). numpy < 1.22 (Python 3.8) has no DLPack: use ``torch.from_numpy(image.to_numpy().copy())`` there.
@@ -121,7 +139,7 @@ Masks and Labels
 ----------------
 
 Camera masks and image-encoded camera labels hold values (e.g., palette indices, class ids), not colours: they decode
-with the ``"image"`` decoder to their stored values, and never need ``as_rgb()``.
+with the ``"image"`` decoder to their stored values, as :attr:`ImageForm.NATIVE`.
 
 .. code-block:: python
 
@@ -146,11 +164,12 @@ of the dtype of the label schema.
 Writing a Custom Decoder
 ------------------------
 
-A decoder returns the stored values; it must not convert between colour models (e.g., palette images to colours, or
-dropping transparency, as OpenCV's ``imdecode`` does). Since reads raise UndecodableError for encodings a decoder
-doesn't support, a decoder for the camera images of a sequence handles masks and labels as well: delegate the images
-it doesn't decode to :class:`PILImageDecoder`, the reference of the stored values. E.g., JPEG camera images decoded on
-the GPU, everything else with Pillow:
+A decoder returns the requested form: NATIVE the decoded values, without converting between colour models (e.g.,
+palette images to colours, or dropping transparency, as OpenCV's ``imdecode`` does), and RGB8 its NATIVE image
+converted by :class:`NativeToRgb` (one line). Since reads raise UndecodableError for encodings a decoder doesn't
+support, a decoder for the camera images of a sequence handles masks and labels as well: delegate the images it doesn't
+decode to :class:`PILImageDecoder`, the reference of the decoded values. E.g., JPEG camera images decoded on the GPU,
+everything else with Pillow:
 
 .. code-block:: python
 
@@ -160,26 +179,36 @@ the GPU, everything else with Pillow:
    import torchvision.io
 
    from ncore.data import DLPackArray
-   from ncore.data.camera_codecs import DecoderSupport, EncodedImage, ImageDecoder, ImageEncoding, PILImageDecoder
+   from ncore.data.camera_codecs import (
+       DecoderSupport,
+       EncodedImage,
+       ImageDecoder,
+       ImageEncoding,
+       ImageForm,
+       NativeToRgb,
+       PILImageDecoder,
+   )
 
    class GpuJpegDecoder(ImageDecoder):
        def __init__(self) -> None:
            self._pil = PILImageDecoder()
+           self._to_rgb = NativeToRgb()
 
-       def supports(self, encoding: ImageEncoding) -> DecoderSupport:
-           if encoding.codec == ImageEncoding.Codec.JPEG:
+       def supports(self, encoding: ImageEncoding, *, form: ImageForm) -> DecoderSupport:
+           if encoding.codec == ImageEncoding.Codec.JPEG and form in (ImageForm.NATIVE, ImageForm.RGB8):
                return DecoderSupport.yes()
-           return self._pil.supports(encoding)
+           return self._pil.supports(encoding, form=form)
 
-       def decode_images(self, images: Sequence[EncodedImage]) -> List[DLPackArray]:
-           return [self._decode(image) for image in images]
+       def decode_images(self, images: Sequence[EncodedImage], *, form: ImageForm) -> List[DLPackArray]:
+           return [self._decode(image, form) for image in images]
 
-       def _decode(self, image: EncodedImage) -> DLPackArray:
+       def _decode(self, image: EncodedImage, form: ImageForm) -> DLPackArray:
            if image.encoding.codec != ImageEncoding.Codec.JPEG:
-               return self._pil.decode_images([image])[0]
+               return self._pil.decode_images([image], form=form)[0]
            data = torch.frombuffer(bytearray(image.data), dtype=torch.uint8)
            # [C, H, W] uint8 on the GPU -> [H, W, C]
-           return torchvision.io.decode_jpeg(data, device="cuda").permute(1, 2, 0)
+           native = torchvision.io.decode_jpeg(data, device="cuda").permute(1, 2, 0)
+           return self._to_rgb(native) if form is ImageForm.RGB8 else native
 
    camera = loader.get_camera_sensor("camera_front", decoders={"image": GpuJpegDecoder()})
 
@@ -189,8 +218,9 @@ Video Cameras
 -------------
 
 Video cameras store the video bitstream of their recording as is: H.264 / HEVC as Annex B, AV1 as OBUs, without
-re-encoding (layout in :ref:`data_formats`). Their decoded reads are the ones of image cameras and return RGB images
-``[H, W, 3]`` uint8; their encoded reads return :class:`EncodedVideoClip` s.
+re-encoding (layout in :ref:`data_formats`). Their decoded reads are the ones of image cameras: RGB images ``[H, W, 3]``
+uint8 by default, or their decoded YUV samples (:attr:`ImageForm.NATIVE`); their encoded reads return
+:class:`EncodedVideoClip` s.
 
 Reading
 ~~~~~~~
@@ -243,8 +273,8 @@ format mid-stream (repeated identical ones are fine).
      - yes
    * - Monochrome, 4:2:2, 4:4:4, other bit depths
      - no (``ValueError``)
-     - no
-     - no
+     - no (RGB8; NATIVE of monochrome / 4:4:4, see `Video Decoders`_)
+     - no (RGB8; NATIVE of monochrome / 4:4:4, see `Video Decoders`_)
    * - Odd width or height (AV1 can state them)
      - no (``ValueError``: 4:2:0 chroma covers 2x2 luma samples)
      - no
@@ -291,10 +321,29 @@ by the previous GOP of open GOPs. Each packet carries:
 Video Decoders
 ~~~~~~~~~~~~~~
 
-A :class:`VideoDecoder` states the encodings it decodes (``supports``) and decodes the wanted frames of a clip
-(``decode_clip``) to new RGB arrays ``[H, W, 3]`` uint8, in the order of ``clip.wanted_frame_indices``. As image
-decoders, their ``supports`` returns a :class:`DecoderSupport` naming why they don't decode an encoding, used in the
-:class:`UndecodableError` of reads.
+A :class:`VideoDecoder` states the encodings and forms it decodes (``supports(encoding, form=...)``) and decodes the
+wanted frames of a clip (``decode_clip(clip, form=...)``) to new arrays of exactly the form, in the order of
+``clip.wanted_frame_indices``: RGB8 ``[H, W, 3]`` uint8 (e.g., converted by :class:`YuvToRgb`), or NATIVE, the decoded
+YUV samples (see :class:`ImageForm`). As image decoders, their ``supports`` returns a :class:`DecoderSupport` naming
+why they don't decode an encoding (or a form), used in the :class:`UndecodableError` of reads.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 35 35
+
+   * - Form
+     - NVDEC (``PyNvVideoCodecDecoder``)
+     - PyAV (``PyAVDecoder``)
+   * - ``RGB8``
+     - 4:2:0, 8 / 10 / 12 bits, of a YUV matrix
+     - 4:2:0, 8 / 10 / 12 bits, of a YUV matrix
+   * - ``NATIVE``
+     - monochrome, 4:2:0, 4:4:4 of 8 / 10 / 12 bits, as far as the GPU's NVDEC decodes them (e.g., Ampere GPUs: no
+       monochrome; ``supports`` names why)
+     - monochrome, 4:2:0, 4:4:4 of 8 / 10 / 12 bits
+
+Videos of the identity matrix (``VideoEncoding.Color.Matrix.IDENTITY``: RGB coded as YUV 4:4:4, e.g. sRGB AV1 streams)
+don't decode to RGB8 (``supports`` names why): read them as NATIVE, whose 3 channels are the coded G, B, R planes.
 
 Decoders identify the image decoded from each packet by its display rank, never by its frame index: decoders
 reordering to display order assign the timestamps they were given in increasing order, which frame indices (-1) aren't.
@@ -348,12 +397,13 @@ range). :class:`YuvToRgb` (the ``conversion`` of the built-in decoders) converts
 
 - with the stated matrix / range, unstated ones as BT.709 / limited range, or with the matrix / range / rounding given;
 - in fixed point (identical on CPUs and GPUs);
-- from NV12 (8-bit) or P016 (10 / 12-bit, samples in the high bits) to 8-bit RGB.
+- from NV12 (8-bit) or P016 (10 / 12-bit, samples in the high bits) to 8-bit RGB;
+- of YUV matrices only (BT.709, BT.601): the identity matrix (RGB coded as YUV) raises ValueError.
 
 Frame Cache
 ~~~~~~~~~~~
 
-Reads decode each GOP of their frames once, and cache decoded images per camera and decoder in a
+Reads decode each GOP of their frames once, and cache decoded images per camera, decoder and form in a
 :class:`VideoFrameCache`, configured by :class:`VideoFrameCache.Parameters`:
 
 - ``gops``: the capacity in GOPs (default 2, 0: no caching; about ``gops * gop_length * W * H * 3`` bytes per camera
