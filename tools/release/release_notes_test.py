@@ -268,6 +268,110 @@ def test_publish_generated_notes(
     assert run(history, capsys, monkeypatch, "publish", version, f"v{version}") == EXPECTED_NOTES[version]
 
 
+def make_other_prerelease_history(path: Path) -> Repo:
+    """A final release, a pre-release of a version that is never released, then pre-releases of another version."""
+    repo = init_repo(path)
+    repo.commit("feat: initial")
+    repo.release("1.0.0")
+    repo.commit("feat(data): minor feature")
+    repo.release("1.1.0-alpha.1")
+    repo.commit("feat(data)!: breaking feature")
+    repo.release("2.0.0-alpha.1")
+    repo.commit("fix(data): alpha fix")
+    repo.release("2.0.0-alpha.2")
+    repo.commit("fix(data): rc fix")
+    repo.release("2.0.0-rc.1")
+    return repo
+
+
+MINOR = "- (**data**) minor feature (<id>) - @dev-one\n"
+BREAKING = "- **BREAKING** (**data**) breaking feature (<id>) - @dev-one\n"
+
+# GitHub release text of the releases after the pre-release of another version: pre-releases of other versions are not
+# previous pre-releases (no "since v1.1.0-alpha.1" change list or diff link)
+EXPECTED_OTHER_PRERELEASE_NOTES = {
+    # first pre-release of 2.0.0: a single change list since the previous final release
+    "2.0.0-alpha.1": f"""\
+### Changes since v1.0.0
+
+#### Added
+{BREAKING}{MINOR}
+**Full diff**: {URL}/v1.0.0...v2.0.0-alpha.1
+""",
+    # later pre-releases of 2.0.0: since the previous pre-release of 2.0.0, as without the other pre-release
+    "2.0.0-alpha.2": f"""\
+### Changes since v2.0.0-alpha.1
+
+#### Fixed
+- (**data**) alpha fix (<id>) - @dev-one
+
+<details>
+<summary>All changes since v1.0.0</summary>
+
+#### Added
+{BREAKING}{MINOR}
+#### Fixed
+- (**data**) alpha fix (<id>) - @dev-one
+
+</details>
+
+**Changes since v2.0.0-alpha.1**: {URL}/v2.0.0-alpha.1...v2.0.0-alpha.2  
+**Full diff**: {URL}/v1.0.0...v2.0.0-alpha.2
+""",
+    "2.0.0-rc.1": f"""\
+### Changes since v1.0.0
+
+#### Added
+{BREAKING}{MINOR}
+#### Fixed
+- (**data**) rc fix (<id>) - @dev-one
+- (**data**) alpha fix (<id>) - @dev-one
+
+### New since v2.0.0-alpha.2
+
+##### Fixed
+- (**data**) rc fix (<id>) - @dev-one
+
+**Changes since v2.0.0-alpha.2**: {URL}/v2.0.0-alpha.2...v2.0.0-rc.1  
+**Full diff**: {URL}/v1.0.0...v2.0.0-rc.1
+""",
+}
+
+
+@pytest.fixture(scope="module")
+def other_prerelease_history(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Repo]:
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("HOME", str(tmp_path_factory.mktemp("home")))
+        mp.setenv("GIT_CONFIG_NOSYSTEM", "1")
+        mp.delenv("GIT_CONFIG_GLOBAL", raising=False)
+        yield make_other_prerelease_history(tmp_path_factory.mktemp("other_prerelease") / "repo")
+
+
+@pytest.mark.parametrize("version", sorted(EXPECTED_OTHER_PRERELEASE_NOTES))
+def test_publish_after_prerelease_of_other_version(
+    version: str, other_prerelease_history: Repo, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    notes = run(other_prerelease_history, capsys, monkeypatch, "publish", version, f"v{version}")
+    assert notes == EXPECTED_OTHER_PRERELEASE_NOTES[version]
+
+
+def test_draft_after_prerelease_of_other_version(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = init_repo(tmp_path / "repo")
+    repo.commit("feat: initial")
+    repo.release("1.0.0")
+    repo.commit("feat(data): minor feature")
+    repo.release("1.1.0-alpha.1")
+    repo.commit("feat(data)!: breaking feature")
+    # (the cog bump post-bump hooks delete the tag of the release commit before drafting the notes)
+    repo.release("2.0.0-alpha.1", tag=False)
+    run(repo, capsys, monkeypatch, "draft", "2.0.0-alpha.1")
+    message = re.sub(r"\([0-9a-f]{7}\)", "(<id>)", repo.git("log", "-1", "--format=%B"))
+    message = re.sub(r"^(#{4,}) \S+ ", r"\1 ", message, flags=re.MULTILINE)
+    assert message == f"chore(version): v2.0.0-alpha.1\n\n### Changes since v1.0.0\n\n#### Added\n{BREAKING}{MINOR}\n"
+
+
 def test_changes(history: Repo, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
     notes = EXPECTED_NOTES["2.0.0-rc.1"]
     expected = notes[: notes.index("\n**Changes since")]
