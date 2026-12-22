@@ -66,7 +66,7 @@ class FakeDecoder(FakeVideoDecoder):
 class FakeSource:
     """A video of 3 GOPs of 4 frames each"""
 
-    def get_encoded_video_clips(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
+    def _clips(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
         by_gop: Dict[int, List[int]] = {}
         for frame in frame_indices:
             by_gop.setdefault(frame // 4, []).append(frame)
@@ -77,13 +77,13 @@ class FakeSource:
             for gop, frames in sorted(by_gop.items())
         ]
 
-    async def get_encoded_video_clips_async(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
-        return self.get_encoded_video_clips(frame_indices)
+    async def _clips_async(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
+        return self._clips(frame_indices)
 
-    def gop_of_frame(self, frame_index: int) -> int:
+    def _gop_of_frame_index(self, frame_index: int) -> int:
         return frame_index // 4
 
-    def frames_of_gop(self, gop: int) -> Sequence[int]:
+    def _frame_indices_of_gop(self, gop: int) -> Sequence[int]:
         return range(4 * gop, 4 * gop + 4)
 
 
@@ -268,9 +268,9 @@ def test_shared_decoder_reads_clips_concurrently() -> None:
     all_reading = threading.Barrier(len(reads), timeout=10)
 
     class MeetingSource(FakeSource):
-        def get_encoded_video_clips(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
+        def _clips(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
             all_reading.wait()  # all reads read their clips at the same time, or the barrier times out
-            return super().get_encoded_video_clips(frame_indices)
+            return super()._clips(frame_indices)
 
     frame_cache, decoder = _SourceCache(MeetingSource(), VideoFrameCache.Parameters(gops=0)), FakeDecoder()
     with concurrent.futures.ThreadPoolExecutor(len(reads)) as pool:
