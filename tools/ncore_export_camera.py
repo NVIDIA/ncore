@@ -264,7 +264,7 @@ class _FrameImage:
     def rgb(self) -> np.ndarray:
         """Returns the decoded (and rectified) image [H, W, 3] uint8"""
         if self._rgb is None:
-            rgb = self._sensor.get_image(self._frame_index).as_rgb().to_numpy()
+            rgb = self._sensor.get_image(self._frame_index).to_numpy()
             if self._rectificator is not None:
                 rgb = self._rectificator.apply(rgb).cpu().numpy().astype(np.uint8)
             self._rgb = rgb

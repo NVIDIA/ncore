@@ -68,7 +68,7 @@ from upath import UPath
 
 from ncore.impl.common.transformations import HalfClosedInterval, PoseGraphInterpolator
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
-from ncore.impl.data.camera_codecs.decoders import CameraDecoders
+from ncore.impl.data.camera_codecs.decoders import CameraDecoders, ImageForm
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoEncoding
 from ncore.impl.data.json_types import JsonDocument
@@ -511,17 +511,26 @@ class BaseCameraSensorProtocol(SensorProtocol, Protocol):
         raise NotImplementedError
 
     def get_images(
-        self, frame_indices: Sequence[int], *, decoders: Optional[CameraDecoders] = None
+        self,
+        frame_indices: Sequence[int],
+        *,
+        decoders: Optional[CameraDecoders] = None,
+        form: ImageForm = ImageForm.RGB8,
     ) -> List[DecodedImage]:
-        """Returns the decoded images of frames, in their order (see :mod:`ncore.data.camera_codecs`)"""
+        """Returns the decoded images of frames, in their order, in a form (RGB [H, W, 3] uint8 by default, or the
+        decoded values, see :class:`~ncore.data.camera_codecs.ImageForm`) decoded to by the decoder (see
+        :mod:`ncore.data.camera_codecs`)"""
         raise NotImplementedError
 
-    def get_image(self, frame_index: int, *, decoders: Optional[CameraDecoders] = None) -> DecodedImage:
+    def get_image(
+        self, frame_index: int, *, decoders: Optional[CameraDecoders] = None, form: ImageForm = ImageForm.RGB8
+    ) -> DecodedImage:
         """Returns the decoded image of a frame (see :meth:`get_images`)"""
-        return self.get_images([frame_index], decoders=decoders)[0]
+        return self.get_images([frame_index], decoders=decoders, form=form)[0]
 
     def get_masks(self, *, decoders: Optional[CameraDecoders] = None) -> Dict[str, DecodedImage]:
-        """Returns all named camera masks, their stored values decoded (see :mod:`ncore.data.camera_codecs`)"""
+        """Returns all named camera masks, their stored values decoded (:attr:`ImageForm.NATIVE
+        <ncore.data.camera_codecs.ImageForm.NATIVE>`, see :mod:`ncore.data.camera_codecs`)"""
         raise NotImplementedError
 
     def get_encoded_masks(self) -> Dict[str, EncodedImage]:
@@ -1162,14 +1171,20 @@ class AsyncBaseCameraSensorProtocol(AsyncSensorProtocol, BaseCameraSensorProtoco
         raise NotImplementedError
 
     async def get_images_async(
-        self, frame_indices: Sequence[int], *, decoders: Optional[CameraDecoders] = None
+        self,
+        frame_indices: Sequence[int],
+        *,
+        decoders: Optional[CameraDecoders] = None,
+        form: ImageForm = ImageForm.RGB8,
     ) -> List[DecodedImage]:
         """Asynchronous :meth:`get_images`"""
         raise NotImplementedError
 
-    async def get_image_async(self, frame_index: int, *, decoders: Optional[CameraDecoders] = None) -> DecodedImage:
+    async def get_image_async(
+        self, frame_index: int, *, decoders: Optional[CameraDecoders] = None, form: ImageForm = ImageForm.RGB8
+    ) -> DecodedImage:
         """Asynchronous :meth:`get_image`"""
-        return (await self.get_images_async([frame_index], decoders=decoders))[0]
+        return (await self.get_images_async([frame_index], decoders=decoders, form=form))[0]
 
     async def get_masks_async(self, *, decoders: Optional[CameraDecoders] = None) -> Dict[str, DecodedImage]:
         """Asynchronous :meth:`get_masks`"""

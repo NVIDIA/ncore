@@ -29,6 +29,7 @@ from typing import Dict, Generator, List, Optional, Protocol, Sequence, Set, Tup
 import numpy as np
 
 from ncore.impl.common.async_util import run_in_thread
+from ncore.impl.data.camera_codecs.support import ImageForm
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoDecoder
 from ncore.impl.data.types import DLPackArray
 
@@ -89,6 +90,20 @@ class VideoFrameCache:
 
         def _frame_indices_of_gop(self, gop: int) -> Sequence[int]: ...
 
+    class _FormDecoder:
+        """A decoder decoding to one form: the cache's unit of decoders (its images, read history and decodes in flight
+        are kept per decoder and form, so images of different forms of a frame never mix). One per decoder and form,
+        held by the cache (see :meth:`VideoFrameCache._form_decoder`), so ``id()`` identifies them."""
+
+        def __init__(self, decoder: VideoDecoder, form: ImageForm) -> None:
+            self.decoder, self.form = decoder, form
+
+        def __repr__(self) -> str:
+            return repr(self.decoder)
+
+        def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
+            return self.decoder.decode_clip(clip, form=self.form)
+
     class _GopImageCache:
         """The decoded images of the most recently used GOPs, per decoder.
 
@@ -98,11 +113,11 @@ class VideoFrameCache:
 
         def __init__(self, capacity: int) -> None:
             self._capacity = capacity
-            self._entries: collections.OrderedDict[Tuple[int, int], Tuple[VideoDecoder, Dict[int, DLPackArray]]] = (
-                collections.OrderedDict()
-            )
+            self._entries: collections.OrderedDict[
+                Tuple[int, int], Tuple[VideoFrameCache._FormDecoder, Dict[int, DLPackArray]]
+            ] = collections.OrderedDict()
 
-        def images(self, decoder: VideoDecoder, gop: int) -> Dict[int, DLPackArray]:
+        def images(self, decoder: VideoFrameCache._FormDecoder, gop: int) -> Dict[int, DLPackArray]:
             """Returns the cached images of a GOP by frame index (marking the GOP as recently used)"""
             key = (id(decoder), gop)
             entry = self._entries.get(key)
@@ -111,7 +126,7 @@ class VideoFrameCache:
             self._entries.move_to_end(key)
             return entry[1]
 
-        def insert(self, decoder: VideoDecoder, gop: int, frame_index: int, image: DLPackArray) -> None:
+        def insert(self, decoder: VideoFrameCache._FormDecoder, gop: int, frame_index: int, image: DLPackArray) -> None:
             """Caches an image, evicting the least recently used GOPs beyond the capacity"""
             key = (id(decoder), gop)
             entry = self._entries.get(key)
@@ -134,7 +149,10 @@ class VideoFrameCache:
             self._last_frames: collections.OrderedDict[Tuple[int, int], int] = collections.OrderedDict()
 
         def record(
-            self, source: VideoFrameCache._ClipSource, decoder: VideoDecoder, frame_indices: Sequence[int]
+            self,
+            source: VideoFrameCache._ClipSource,
+            decoder: VideoFrameCache._FormDecoder,
+            frame_indices: Sequence[int],
         ) -> bool:
             """Records a read of the current thread, returning whether it is sequential"""
             key = (id(decoder), threading.get_ident())
@@ -151,7 +169,7 @@ class VideoFrameCache:
     class _Decode:
         """A decode in flight whose images will be cached: reads of its frames wait for it instead of decoding them too"""
 
-        def __init__(self, decoder: VideoDecoder, frame_indices: Set[int], gops: Set[int]) -> None:
+        def __init__(self, decoder: VideoFrameCache._FormDecoder, frame_indices: Set[int], gops: Set[int]) -> None:
             self.keys = {(id(decoder), gop) for gop in gops}
             self.frame_indices = frame_indices
             self.done = threading.Event()
@@ -163,10 +181,12 @@ class VideoFrameCache:
             self._lock = lock
             self._decodes: Dict[Tuple[int, int], List[VideoFrameCache._Decode]] = {}
 
-        def of_gop(self, decoder: VideoDecoder, gop: int) -> List[VideoFrameCache._Decode]:
+        def of_gop(self, decoder: VideoFrameCache._FormDecoder, gop: int) -> List[VideoFrameCache._Decode]:
             return self._decodes.get((id(decoder), gop), [])
 
-        def register(self, decoder: VideoDecoder, frame_indices: Set[int], gops: Set[int]) -> VideoFrameCache._Decode:
+        def register(
+            self, decoder: VideoFrameCache._FormDecoder, frame_indices: Set[int], gops: Set[int]
+        ) -> VideoFrameCache._Decode:
             """Registers a decode (holding the lock: together with the plan that made it)"""
             decode = VideoFrameCache._Decode(decoder, frame_indices, gops)
             for key in decode.keys:
@@ -234,40 +254,77 @@ class VideoFrameCache:
         self._images = VideoFrameCache._GopImageCache(self._parameters.gops)
         self._history = VideoFrameCache._ReadHistory()
         self._pending = VideoFrameCache._PendingDecodes(self._lock)
+        # The decoders of the decoders and forms read with (see _form_decoder; as the read history, one per decoder and
+        # form read with: decoders are long-lived, reused across reads)
+        self._form_decoders: collections.OrderedDict[Tuple[int, ImageForm], VideoFrameCache._FormDecoder] = (
+            collections.OrderedDict()
+        )
 
     def _decode_images(
-        self, source: VideoFrameCache._ClipSource, frame_indices: Sequence[int], decoder: VideoDecoder
+        self, source: VideoFrameCache._ClipSource, frame_indices: Sequence[int], decoder: VideoDecoder, form: ImageForm
     ) -> Dict[int, DLPackArray]:
-        """Returns the images of frames of the video of ``source`` (a reader of the cache's video) by frame index
-        (shared with the cache: not to be modified in place)"""
-        images, missing, plan, decode = self._start_read(source, frame_indices, decoder)
+        """Returns the images of frames of the video of ``source`` (a reader of the cache's video) by frame index, in a
+        form (shared with the cache: not to be modified in place)"""
+        form_decoder = self._form_decoder(decoder, form)
+        images, missing, plan, decode = self._start_read(source, frame_indices, form_decoder)
         with self._pending.in_flight(decode):
             for clip in source._clips(sorted(plan.frame_indices)):
-                self._take(source, decoder, clip, decoder.decode_clip(clip), images, plan.caches)
+                self._take(source, form_decoder, clip, form_decoder.decode_clip(clip), images, plan.caches)
         if plan.awaited:
             self._pending.wait_for(plan.awaited)
-            for clip in source._clips(self._lookup_awaited(source, decoder, missing, images)):
-                self._take(source, decoder, clip, decoder.decode_clip(clip), images, caches=False)
+            for clip in source._clips(self._lookup_awaited(source, form_decoder, missing, images)):
+                self._take(source, form_decoder, clip, form_decoder.decode_clip(clip), images, caches=False)
         return {frame_index: images[frame_index] for frame_index in frame_indices}
 
     async def _decode_images_async(
-        self, source: VideoFrameCache._ClipSource, frame_indices: Sequence[int], decoder: VideoDecoder
+        self, source: VideoFrameCache._ClipSource, frame_indices: Sequence[int], decoder: VideoDecoder, form: ImageForm
     ) -> Dict[int, DLPackArray]:
         """Asynchronous :meth:`_decode_images`: reads the clips asynchronously (their GOPs concurrently, exact byte
         ranges), decodes on worker threads"""
-        images, missing, plan, decode = self._start_read(source, frame_indices, decoder)
+        form_decoder = self._form_decoder(decoder, form)
+        images, missing, plan, decode = self._start_read(source, frame_indices, form_decoder)
         with self._pending.in_flight(decode):
             for clip in await source._clips_async(sorted(plan.frame_indices)):
-                self._take(source, decoder, clip, await run_in_thread(decoder.decode_clip, clip), images, plan.caches)
+                self._take(
+                    source,
+                    form_decoder,
+                    clip,
+                    await run_in_thread(form_decoder.decode_clip, clip),
+                    images,
+                    plan.caches,
+                )
         if plan.awaited:
             # Waits on a thread: the decodes in flight may be of other threads, or of this loop's other reads
             await run_in_thread(self._pending.wait_for, plan.awaited)
-            for clip in await source._clips_async(self._lookup_awaited(source, decoder, missing, images)):
-                self._take(source, decoder, clip, await run_in_thread(decoder.decode_clip, clip), images, caches=False)
+            for clip in await source._clips_async(self._lookup_awaited(source, form_decoder, missing, images)):
+                self._take(
+                    source,
+                    form_decoder,
+                    clip,
+                    await run_in_thread(form_decoder.decode_clip, clip),
+                    images,
+                    caches=False,
+                )
         return {frame_index: images[frame_index] for frame_index in frame_indices}
 
+    def _form_decoder(self, decoder: VideoDecoder, form: ImageForm) -> VideoFrameCache._FormDecoder:
+        """The cache's decoder of a decoder and form (one per pair, kept with the cache: its ``id()`` keys the cache)"""
+        if self._pid != os.getpid():
+            self._reset()
+        with self._lock:
+            key = (id(decoder), ImageForm(form))
+            form_decoder = self._form_decoders.pop(key, None)
+            if form_decoder is None or form_decoder.decoder is not decoder:
+                form_decoder = VideoFrameCache._FormDecoder(decoder, ImageForm(form))
+            # The most recently used last; the least recently used beyond the history size forgotten (their cached
+            # images age out of the GOP cache)
+            self._form_decoders[key] = form_decoder
+            if len(self._form_decoders) > VideoFrameCache._HISTORY_SIZE:
+                self._form_decoders.popitem(last=False)
+            return form_decoder
+
     def _start_read(
-        self, source: VideoFrameCache._ClipSource, frame_indices: Sequence[int], decoder: VideoDecoder
+        self, source: VideoFrameCache._ClipSource, frame_indices: Sequence[int], decoder: VideoFrameCache._FormDecoder
     ) -> Tuple[Dict[int, DLPackArray], List[int], VideoFrameCache._DecodePlan, Optional[VideoFrameCache._Decode]]:
         """Starts a read: its cached images, the frames not cached, the plan of its decode, and its registration as
         decode in flight (if it caches)"""
@@ -290,7 +347,7 @@ class VideoFrameCache:
     def _lookup_awaited(
         self,
         source: VideoFrameCache._ClipSource,
-        decoder: VideoDecoder,
+        decoder: VideoFrameCache._FormDecoder,
         missing: List[int],
         images: Dict[int, DLPackArray],
     ) -> List[int]:
@@ -303,7 +360,7 @@ class VideoFrameCache:
     def _take(
         self,
         source: VideoFrameCache._ClipSource,
-        decoder: VideoDecoder,
+        decoder: VideoFrameCache._FormDecoder,
         clip: EncodedVideoClip,
         decoded: List[DLPackArray],
         images: Dict[int, DLPackArray],
@@ -326,7 +383,7 @@ class VideoFrameCache:
     def _lookup(
         self,
         source: VideoFrameCache._ClipSource,
-        decoder: VideoDecoder,
+        decoder: VideoFrameCache._FormDecoder,
         frame_indices: Sequence[int],
         images: Dict[int, DLPackArray],
     ) -> List[int]:
@@ -343,7 +400,7 @@ class VideoFrameCache:
     def _plan(
         self,
         source: VideoFrameCache._ClipSource,
-        decoder: VideoDecoder,
+        decoder: VideoFrameCache._FormDecoder,
         frame_indices: Sequence[int],
         missing: List[int],
         sequential: bool,

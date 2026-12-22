@@ -31,6 +31,7 @@ import torch
 from ncore.impl.common import optional_deps
 from ncore.impl.data.camera_codecs import decoders, nvdec
 from ncore.impl.data.camera_codecs.decoders import DecoderSupport, UndecodableError
+from ncore.impl.data.camera_codecs.support import ImageForm
 from ncore.impl.data.camera_codecs.testing import FakeVideoDecoder
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoDecoder, VideoEncoding
 from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
@@ -97,11 +98,28 @@ class _SourceCache:
     def __init__(self, source: FakeSource, parameters: Optional[VideoFrameCache.Parameters] = None) -> None:
         self._source, self.cache = source, VideoFrameCache(parameters)
 
-    def _decode_images(self, frame_indices: Sequence[int], decoder: VideoDecoder) -> Dict[int, DLPackArray]:
-        return self.cache._decode_images(self._source, frame_indices, decoder)
+    def _decode_images(
+        self, frame_indices: Sequence[int], decoder: VideoDecoder, form: ImageForm = ImageForm.RGB8
+    ) -> Dict[int, DLPackArray]:
+        return self.cache._decode_images(self._source, frame_indices, decoder, form)
 
 
 AUTO, ALWAYS = VideoFrameCache.Parameters(), VideoFrameCache.Parameters(mode=VideoFrameCache.Parameters.Mode.ALWAYS)
+
+
+def test_forms_are_cached_apart() -> None:
+    """The cache keeps the images of each form apart: a read of one form never returns cached images of another; each
+    form's images are cached (read once per form)"""
+    decoder = FakeDecoder()
+    cache = _SourceCache(FakeSource(), ALWAYS)
+    for _ in range(2):
+        rgb = cache._decode_images([1, 2], decoder, ImageForm.RGB8)
+        native = cache._decode_images([1, 2], decoder, ImageForm.NATIVE)
+        assert {frame: np.asarray(image).shape for frame, image in rgb.items()} == {1: (2, 4, 3), 2: (2, 4, 3)}
+        assert _values(native) == {frame: frame + FakeDecoder.NATIVE_OFFSET for frame in (1, 2)}
+        assert _values(rgb) == {1: 1, 2: 2}
+    assert decoder.wanted() == [[1, 2], [1, 2]]
+    assert [form for form in decoder.forms] == [ImageForm.RGB8, ImageForm.NATIVE]
 
 
 def test_batch_decodes_each_gop_once() -> None:
@@ -224,11 +242,11 @@ def test_reads_of_frames_being_decoded_wait_for_the_decode() -> None:
     decoding, release = threading.Event(), threading.Event()
 
     class BlockingDecoder(FakeDecoder):
-        def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
+        def decode_clip(self, clip: EncodedVideoClip, *, form: ImageForm) -> List[DLPackArray]:
             decoding.set()
             # A second decode (of a read not waiting) would block here as well: the reads then can't finish
             assert release.wait(timeout=10)
-            return super().decode_clip(clip)
+            return super().decode_clip(clip, form=form)
 
     decoder = BlockingDecoder()
     frame_cache = _SourceCache(FakeSource(), ALWAYS)
@@ -251,9 +269,9 @@ def test_reads_decode_concurrently(cache: VideoFrameCache.Parameters, frames: Tu
     both = threading.Barrier(2, timeout=10)
 
     class MeetingDecoder(FakeDecoder):
-        def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
+        def decode_clip(self, clip: EncodedVideoClip, *, form: ImageForm) -> List[DLPackArray]:
             both.wait()  # both reads decode at the same time, or the barrier times out
-            return super().decode_clip(clip)
+            return super().decode_clip(clip, form=form)
 
     frame_cache, decoder = _SourceCache(FakeSource(), cache), MeetingDecoder()
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
@@ -289,8 +307,8 @@ def test_forked_processes_reset_the_cache() -> None:
 
 def test_decoders_return_one_image_per_wanted_frame() -> None:
     class DroppingDecoder(FakeDecoder):
-        def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
-            return super().decode_clip(clip)[:-1]
+        def decode_clip(self, clip: EncodedVideoClip, *, form: ImageForm) -> List[DLPackArray]:
+            return super().decode_clip(clip, form=form)[:-1]
 
     with pytest.raises(RuntimeError, match="returned 1 images for 2 wanted frames"):
         _SourceCache(FakeSource())._decode_images([1, 2], DroppingDecoder())
@@ -299,10 +317,10 @@ def test_decoders_return_one_image_per_wanted_frame() -> None:
 class _StructuralDecoder:
     """A video decoder implementing the protocol structurally, without subclassing it (H.264)"""
 
-    def supports(self, encoding: VideoEncoding) -> DecoderSupport:
+    def supports(self, encoding: VideoEncoding, *, form: ImageForm) -> DecoderSupport:
         return DecoderSupport.yes() if encoding.codec is VideoEncoding.Codec.H264 else DecoderSupport.no("h264 only")
 
-    def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
+    def decode_clip(self, clip: EncodedVideoClip, *, form: ImageForm) -> List[DLPackArray]:
         return [np.full((2, 4, 3), frame, dtype=np.uint8) for frame in clip.wanted_frame_indices]
 
 
@@ -311,24 +329,24 @@ def test_structural_video_decoders() -> None:
     encodings"""
     decoder = _StructuralDecoder()
     assert _values(_SourceCache(FakeSource())._decode_images([1, 5], decoder)) == {1: 1, 5: 5}
-    assert decoders.video_decoder(ENCODING, {"video": decoder}) is decoder
+    assert decoders.video_decoder(ENCODING, {"video": decoder}, ImageForm.RGB8) is decoder
     av1 = VideoEncoding(VideoEncoding.Codec.AV1, 4, 2)
     with pytest.raises(LookupError) as raised:
-        decoders.video_decoder(av1, {"video": decoder})
-    assert str(raised.value) == f"The video decoder {decoder!r} doesn't decode {av1} video: h264 only"
+        decoders.video_decoder(av1, {"video": decoder}, ImageForm.RGB8)
+    assert str(raised.value) == f"The video decoder {decoder!r} doesn't decode {av1} video to rgb8: h264 only"
 
 
 def test_video_decoder_resolution() -> None:
     decoder = FakeDecoder()
-    assert decoders.video_decoder(ENCODING, {"video": decoder}) is decoder
+    assert decoders.video_decoder(ENCODING, {"video": decoder}, ImageForm.RGB8) is decoder
     with pytest.raises(LookupError, match="doesn't decode av1"):
-        decoders.video_decoder(VideoEncoding(VideoEncoding.Codec.AV1, 4, 2), {"video": decoder})
+        decoders.video_decoder(VideoEncoding(VideoEncoding.Codec.AV1, 4, 2), {"video": decoder}, ImageForm.RGB8)
     decoders._builtin_video_decoder.cache_clear()
     try:
         with unittest.mock.patch.object(optional_deps.importlib, "import_module", side_effect=ImportError) as imported:
             for _ in range(2):
                 with pytest.raises(LookupError, match=r"nvidia-ncore\[nvdec\]"):
-                    decoders.video_decoder(ENCODING, {"image": unittest.mock.Mock()})
+                    decoders.video_decoder(ENCODING, {"image": unittest.mock.Mock()}, ImageForm.RGB8)
         imported.assert_called_once()  # the failed import is not retried on every read
     finally:
         decoders._builtin_video_decoder.cache_clear()
@@ -385,7 +403,7 @@ def test_builtin_video_decoder_needs_cuda_and_pickles() -> None:
         with unittest.mock.patch.object(nvdec.FORK_GUARD, "check_not_forked"):
             for each in (decoder, copy):
                 with pytest.raises(RuntimeError, match="didn't return the wanted frames"):
-                    each.decode_clip(clip)
+                    each.decode_clip(clip, form=ImageForm.RGB8)
     assert [kwargs["gpuid"] for kwargs in sessions_created] == [1, 1]  # a session each
 
 
@@ -416,7 +434,7 @@ def test_builtin_video_decoder_decodes_concurrently() -> None:
         clip = EncodedVideoClip(ENCODING, b"", (Packet(0, 0, b"x"),), (0,))
         with unittest.mock.patch.object(nvdec.FORK_GUARD, "check_not_forked"):
             with concurrent.futures.ThreadPoolExecutor(6) as pool:
-                futures = [pool.submit(decoder.decode_clip, clip) for _ in range(6)]
+                futures = [pool.submit(decoder.decode_clip, clip, form=ImageForm.RGB8) for _ in range(6)]
                 for future in futures:
                     with pytest.raises(RuntimeError, match="didn't return the wanted frames"):
                         future.result(timeout=20)  # the fake sessions return no images
@@ -448,26 +466,26 @@ def test_builtin_video_decoder_rejects_other_image_sizes() -> None:
             decoder = nvdec.PyNvVideoCodecDecoder(gpu=0)
         with unittest.mock.patch.object(nvdec.FORK_GUARD, "check_not_forked"):
             with pytest.raises(RuntimeError, match="images of 2 x 2 samples for the 4x2 video .scalable"):
-                decoder.decode_clip(EncodedVideoClip(ENCODING, b"", (Packet(0, 0, b"x"),), (0,)))
+                decoder.decode_clip(EncodedVideoClip(ENCODING, b"", (Packet(0, 0, b"x"),), (0,)), form=ImageForm.RGB8)
 
 
 def test_unsupported_video_encodings_name_the_decoders_reason() -> None:
     """Reads with a video decoder not supporting the encoding raise UndecodableError naming its reason"""
 
     class Decoder(VideoDecoder):
-        def supports(self, encoding: VideoEncoding) -> DecoderSupport:
+        def supports(self, encoding: VideoEncoding, *, form: ImageForm) -> DecoderSupport:
             if encoding.codec is VideoEncoding.Codec.H264:
                 return DecoderSupport.yes()
             return DecoderSupport.no("decodes h264 video only")
 
-        def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
+        def decode_clip(self, clip: EncodedVideoClip, *, form: ImageForm) -> List[DLPackArray]:
             raise AssertionError("not decoded")
 
     av1 = VideoEncoding(VideoEncoding.Codec.AV1, 4, 2)
-    assert Decoder().supports(ENCODING) and not Decoder().supports(av1)
+    assert Decoder().supports(ENCODING, form=ImageForm.RGB8) and not Decoder().supports(av1, form=ImageForm.RGB8)
     with pytest.raises(UndecodableError) as raised:
-        decoders.video_decoder(av1, {"video": Decoder()})
-    assert str(raised.value).endswith(f"doesn't decode {av1} video: decodes h264 video only")
+        decoders.video_decoder(av1, {"video": Decoder()}, ImageForm.RGB8)
+    assert str(raised.value).endswith(f"doesn't decode {av1} video to rgb8: decodes h264 video only")
 
 
 def test_missing_video_decoder_raises_undecodable_error() -> None:
@@ -478,7 +496,7 @@ def test_missing_video_decoder_raises_undecodable_error() -> None:
             with pytest.raises(
                 UndecodableError, match="No video decoder .the built-in one is unavailable: .*nvdec"
             ) as raised:
-                decoders.video_decoder(ENCODING, None)
+                decoders.video_decoder(ENCODING, None, ImageForm.RGB8)
         assert isinstance(raised.value, LookupError)
     finally:
         decoders._builtin_video_decoder.cache_clear()

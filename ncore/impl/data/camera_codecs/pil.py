@@ -23,7 +23,8 @@ import numpy as np
 
 from ncore.impl.common.optional_deps import PILLOW
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageDecoder, ImageEncoding
-from ncore.impl.data.camera_codecs.support import DecoderSupport
+from ncore.impl.data.camera_codecs.native import NativeToRgb
+from ncore.impl.data.camera_codecs.support import DecoderSupport, ImageForm
 from ncore.impl.data.types import DLPackArray
 
 
@@ -32,9 +33,12 @@ class PILImageDecoder(ImageDecoder):
     ``pip install nvidia-ncore[pillow]``; without it, it decodes no images and reads with it raise
     :class:`~ncore.data.camera_codecs.UndecodableError` naming the extra).
 
-    Returns read-only numpy arrays [H, W, C] of the images as Pillow opens them, without copies: palette images as
-    their indices, bilevel images as uint8 0 / 1, 16-bit images as uint16 (Pillow < 11: int32), multi-band images as
-    their stored bands (e.g., CMYK). Raises ValueError for other modes (e.g., LAB).
+    Returns read-only numpy arrays. :attr:`~ncore.data.camera_codecs.ImageForm.NATIVE`: [H, W, C] of the images as
+    Pillow opens them, without copies: palette images as their indices, bilevel images as uint8 0 / 1, 16-bit images
+    as uint16 (Pillow < 11: int32), multi-band images as their stored bands (e.g., CMYK). Raises ValueError for other
+    modes (e.g., LAB). :attr:`~ncore.data.camera_codecs.ImageForm.RGB8`: the native image converted by
+    :class:`~ncore.data.camera_codecs.NativeToRgb` (ValueError for images it doesn't convert, e.g., 16-bit or palette
+    images).
     """
 
     #: PIL modes of images returned as their stored bands (others raise ValueError)
@@ -47,9 +51,11 @@ class PILImageDecoder(ImageDecoder):
             # Registers Pillow's image plugins (once per process)
             PIL.Image.init()
 
-    def supports(self, encoding: ImageEncoding) -> DecoderSupport:
-        """Returns whether the decoder decodes images of the encoding, else why not: Pillow isn't installed (the
-        ``pillow`` extra), or has no plugin of the encoding"""
+    def supports(self, encoding: ImageEncoding, *, form: ImageForm) -> DecoderSupport:
+        """Returns whether the decoder decodes images of the encoding to the form, else why not: Pillow isn't
+        installed (the ``pillow`` extra), has no plugin of the encoding, or the form is unknown"""
+        if form not in (ImageForm.NATIVE, ImageForm.RGB8):
+            return DecoderSupport.no(f"no {form!r} form")
         if not (pillow := PILLOW.available()):
             return DecoderSupport.no(f"The built-in image decoder {pillow.reason}")
         import PIL.Image
@@ -58,9 +64,20 @@ class PILImageDecoder(ImageDecoder):
             return DecoderSupport.yes()
         return DecoderSupport.no(f"the installed Pillow has no {encoding.codec.value} plugin")
 
-    def decode_images(self, images: Sequence[EncodedImage]) -> List[DLPackArray]:
-        """Returns the decoded images, decoded one by one (see the class documentation)"""
-        return [self._decode(image) for image in images]
+    def decode_images(self, images: Sequence[EncodedImage], *, form: ImageForm) -> List[DLPackArray]:
+        """Returns the decoded images in the form, decoded one by one (see the class documentation)"""
+        if form not in (ImageForm.NATIVE, ImageForm.RGB8):
+            raise ValueError(f"PILImageDecoder has no {form!r} form")
+        native = [self._decode(image) for image in images]
+        if form is ImageForm.NATIVE:
+            return native
+        return [PILImageDecoder._read_only(_TO_RGB(image)) for image in native]
+
+    @staticmethod
+    def _read_only(array: DLPackArray) -> DLPackArray:
+        """The array, read-only (as all arrays the decoder returns; views of read-only arrays already are)"""
+        cast(np.ndarray, array).flags.writeable = False
+        return array
 
     @staticmethod
     def _decode(image: EncodedImage) -> DLPackArray:
@@ -80,3 +97,7 @@ class PILImageDecoder(ImageDecoder):
         # Also the converted copies: all decoded arrays are read-only
         array.flags.writeable = False
         return cast(DLPackArray, array)
+
+
+#: The RGB conversion of native images
+_TO_RGB = NativeToRgb()

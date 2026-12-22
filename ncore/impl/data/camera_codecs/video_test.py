@@ -43,7 +43,7 @@ _EXPECTED = {
     "av1_bt709_full": (192, 144, "yuv420", 8, "bt709", "full"),
     "av1_mono": (100, 60, "mono", 8, "unspecified", "full"),
     "av1_none": (192, 144, "yuv420", 8, "unspecified", "limited"),
-    "av1_srgb": (100, 60, "yuv444", 8, "unspecified", "full"),
+    "av1_srgb": (100, 60, "yuv444", 8, "identity", "full"),
     "av1_timing_decoder_model": (100, 60, "yuv420", 8, "unspecified", "limited"),
     "av1_timing_equal_interval": (100, 60, "yuv420", 8, "unspecified", "limited"),
     "av1_two_operating_points": (100, 60, "yuv420", 8, "unspecified", "limited"),
@@ -96,14 +96,24 @@ def test_encoding_attrs() -> None:
     assert encoding._to_attrs() == attrs
     assert VideoEncoding._from_attrs(attrs) == encoding
     encoding._check_supported()
+    encoding._check_camera_supported()
     dataclasses.replace(encoding, bit_depth=10)._check_supported()
+    # Stored: monochrome, 4:2:0 and 4:4:4 of 8 to 12 bits (odd sizes of other than 4:2:0); video cameras: 4:2:0 only
+    for chroma_format in (VideoEncoding.ChromaFormat.MONO, VideoEncoding.ChromaFormat.YUV444):
+        for bit_depth in (8, 10, 12):
+            stored = dataclasses.replace(encoding, chroma_format=chroma_format, bit_depth=bit_depth, width=63)
+            stored._check_supported()
+            with pytest.raises(ValueError, match="of a video camera, only yuv420"):
+                stored._check_camera_supported()
     for invalid in (
         dataclasses.replace(encoding, width=63),
+        dataclasses.replace(encoding, width=0, chroma_format=VideoEncoding.ChromaFormat.YUV444),
         dataclasses.replace(encoding, chroma_format=VideoEncoding.ChromaFormat.YUV422),
         dataclasses.replace(encoding, bit_depth=9),
     ):
-        with pytest.raises(ValueError):
-            invalid._check_supported()
+        for check in (invalid._check_supported, invalid._check_camera_supported):
+            with pytest.raises(ValueError):
+                check()
 
 
 def test_clip_wanted_frames() -> None:

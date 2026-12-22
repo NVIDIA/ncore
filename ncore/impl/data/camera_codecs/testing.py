@@ -20,15 +20,15 @@ from __future__ import annotations
 
 import os
 
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 
 from upath import UPath
 
 from ncore.impl.common.transformations import HalfClosedInterval
-from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
-from ncore.impl.data.camera_codecs.support import DecoderSupport
+from ncore.impl.data.camera_codecs.image import EncodedImage, ImageDecoder, ImageEncoding
+from ncore.impl.data.camera_codecs.support import DecoderSupport, ImageForm
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoDecoder, VideoEncoding, VideoPacket
 from ncore.impl.data.types import DLPackArray, IdealPinholeCameraModelParameters, ShutterType
 
@@ -47,9 +47,48 @@ def gpu_tests_enabled() -> bool:
     return os.environ.get("NCORE_NO_GPU_TESTS", "0") not in ("1", "true", "True", "TRUE") and torch.cuda.is_available()
 
 
+class FakeImageDecoder(ImageDecoder):
+    """Decodes images of one codec to arrays filled with ``value``: RGB8 as [2, 3, 3] uint8, NATIVE as [2, 3, 1] uint16
+    of ``value`` + :attr:`NATIVE_OFFSET` (distinct per form), recording the forms requested (``forms``: also of
+    ``supports``)"""
+
+    #: The offset of the values of NATIVE images (telling them apart from RGB8 images)
+    NATIVE_OFFSET = 1000
+
+    def __init__(
+        self,
+        codec: ImageEncoding.Codec,
+        value: int,
+        forms: Sequence[ImageForm] = (ImageForm.RGB8, ImageForm.NATIVE),
+    ) -> None:
+        self.codec, self.value = codec, value
+        self.forms: List[ImageForm] = []
+        self._supported_forms = tuple(forms)
+
+    def supports(self, encoding: ImageEncoding, *, form: ImageForm) -> DecoderSupport:
+        self.forms.append(form)
+        if form not in self._supported_forms:
+            return DecoderSupport.no(f"no {form.value} form")
+        if encoding.codec == self.codec:
+            return DecoderSupport.yes()
+        return DecoderSupport.no(f"only {self.codec.value}")
+
+    def decode_images(self, images: Sequence[EncodedImage], *, form: ImageForm) -> List[DLPackArray]:
+        if form not in self._supported_forms:
+            raise ValueError(f"no {form.value} form")
+        self.forms.append(form)
+        if form is ImageForm.NATIVE:
+            return [np.full((2, 3, 1), self.value + FakeImageDecoder.NATIVE_OFFSET, dtype=np.uint16) for _ in images]
+        return [np.full((2, 3, 3), self.value, dtype=np.uint8) for _ in images]
+
+
 class FakeVideoDecoder(VideoDecoder):
-    """Decodes each wanted frame to an image [height, width, 3] filled with ``scale`` * its frame index + ``offset``,
-    recording the clips it decodes"""
+    """Decodes each wanted frame to an image filled with ``scale`` * its frame index + ``offset``: RGB8 as [height,
+    width, 3] uint8, NATIVE as [height, width, 1] uint16 of the value + :attr:`NATIVE_OFFSET` (distinct per form),
+    recording the clips it decodes and the forms requested (``forms``: also of ``supports``)"""
+
+    #: The offset of the values of NATIVE images (telling them apart from RGB8 images)
+    NATIVE_OFFSET = 1000
 
     def __init__(
         self,
@@ -57,18 +96,30 @@ class FakeVideoDecoder(VideoDecoder):
         scale: int = 10,
         shape: Sequence[int] = (4, 8),
         codecs: Optional[Sequence[VideoEncoding.Codec]] = None,
+        forms: Sequence[ImageForm] = (ImageForm.RGB8, ImageForm.NATIVE),
     ) -> None:
         self.clips: List[EncodedVideoClip] = []
+        self.forms: List[ImageForm] = []
         self._offset, self._scale, self._shape, self._codecs = offset, scale, tuple(shape), codecs
+        self._supported_forms = tuple(forms)
 
-    def supports(self, encoding: VideoEncoding) -> DecoderSupport:
+    def supports(self, encoding: VideoEncoding, *, form: ImageForm) -> DecoderSupport:
+        self.forms.append(form)
+        if form not in self._supported_forms:
+            return DecoderSupport.no(f"no {form.value} form")
         if self._codecs is None or encoding.codec in self._codecs:
             return DecoderSupport.yes()
         return DecoderSupport.no(f"only {', '.join(codec.value for codec in self._codecs)} video")
 
-    def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
+    def decode_clip(self, clip: EncodedVideoClip, *, form: ImageForm) -> List[DLPackArray]:
+        if form not in self._supported_forms:
+            raise ValueError(f"no {form.value} form")
+        self.forms.append(form)
         self.clips.append(clip)
         value = self._scale * np.array(clip.wanted_frame_indices) + self._offset
+        if form is ImageForm.NATIVE:
+            native = value + FakeVideoDecoder.NATIVE_OFFSET
+            return [np.full((*self._shape, 1), frame_value, dtype=np.uint16) for frame_value in native]
         return [np.full((*self._shape, 3), frame_value, dtype=np.uint8) for frame_value in value]
 
     def wanted(self) -> List[List[int]]:
@@ -135,3 +186,65 @@ def write_image_and_video_camera_sequence(
         H264_8X4_ENCODING, H264_8X4_CONFIG, frames
     )
     return writer.finalize()
+
+
+def lossless_hevc_clip(
+    chroma_format: VideoEncoding.ChromaFormat,
+    bit_depth: int,
+    width: int = 160,
+    height: int = 144,
+    frames: int = 6,
+    identity_matrix: bool = False,
+) -> Tuple[EncodedVideoClip, List[List[np.ndarray]]]:
+    """Encodes random samples of the format losslessly with x265 (PyAV's FFmpeg, B-frames and two GOPs), returning the
+    clip of all frames (all wanted) and the encoded sample planes of each frame by frame index (uint8 / uint16 of the
+    bit depth, as stored). The NATIVE form of decoders is the decoded samples: lossless video decodes to them.
+
+    ``identity_matrix``: 4:4:4 video stating the identity matrix (RGB coded as YUV, full range; its planes as coded)."""
+    import fractions
+
+    import av
+    import av.video.codeccontext
+
+    names = {
+        VideoEncoding.ChromaFormat.MONO: "gray",
+        VideoEncoding.ChromaFormat.YUV420: "yuv420p",
+        VideoEncoding.ChromaFormat.YUV444: "yuv444p",
+    }
+    pixel_format = names[chroma_format] + ("" if bit_depth == 8 else f"{bit_depth}le")
+    if identity_matrix:
+        assert chroma_format is VideoEncoding.ChromaFormat.YUV444
+        pixel_format = pixel_format.replace("yuv444p", "gbrp")
+    context = av.CodecContext.create("libx265", "w")
+    assert isinstance(context, av.video.codeccontext.VideoCodecContext)
+    context.width, context.height, context.pix_fmt = width, height, pixel_format
+    context.time_base = fractions.Fraction(1, 30)
+    parameters = "lossless=1:log-level=error:keyint=3:min-keyint=3:bframes=2:open-gop=0"
+    context.options = {"x265-params": parameters + (":colormatrix=gbr:range=full" if identity_matrix else "")}
+    rng = np.random.default_rng(bit_depth * 10 + len(pixel_format))
+    sample_type = np.uint8 if bit_depth == 8 else np.uint16
+    stored, packets = [], []
+    for index in range(frames):
+        frame = av.VideoFrame(width, height, pixel_format)
+        planes = []
+        for plane in frame.planes:
+            samples = rng.integers(0, 1 << bit_depth, (plane.height, plane.width)).astype(sample_type)
+            buffer = np.zeros((plane.height, plane.line_size // samples.itemsize), sample_type)
+            buffer[:, : plane.width] = samples
+            plane.update(buffer.tobytes())
+            planes.append(samples)
+        frame.pts = index
+        stored.append(planes)
+        packets += context.encode(frame)
+    packets += context.encode(None)
+    first = bytes(packets[0])
+    codec_config, first = VideoEncoding.split_codec_config(VideoEncoding.Codec.HEVC, first)
+    encoding = VideoEncoding.parse(VideoEncoding.Codec.HEVC, codec_config)
+    assert (encoding.chroma_format, encoding.bit_depth) == (chroma_format, bit_depth), encoding
+    if identity_matrix:
+        assert encoding.color.matrix is VideoEncoding.Color.Matrix.IDENTITY, encoding
+    clip_packets = tuple(
+        EncodedVideoClip.Packet(int(packet.pts), int(packet.pts), first if index == 0 else bytes(packet))
+        for index, packet in enumerate(packets)
+    )
+    return EncodedVideoClip(encoding, codec_config, clip_packets, tuple(range(frames))), stored

@@ -64,7 +64,7 @@ from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.common.util import MD5Hasher, unpack_optional
 from ncore.impl.data import nodes, stores, types, util
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
-from ncore.impl.data.camera_codecs.decoders import CameraDecoders, video_decoder
+from ncore.impl.data.camera_codecs.decoders import CameraDecoders, ImageForm, video_decoder
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoEncoding, VideoPacket
 from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
@@ -1322,14 +1322,14 @@ class MasksComponent:
             self, camera_id: str, mask_name: str, *, decoders: Optional[CameraDecoders] = None
         ) -> DecodedImage:
             """Returns a constant named camera mask, its stored values decoded (see :mod:`ncore.data.camera_codecs`)"""
-            return self.get_camera_encoded_mask(camera_id, mask_name).decode(decoders)
+            return self.get_camera_encoded_mask(camera_id, mask_name).decode(decoders, form=ImageForm.NATIVE)
 
         async def get_camera_mask_async(
             self, camera_id: str, mask_name: str, *, decoders: Optional[CameraDecoders] = None
         ) -> DecodedImage:
             """Asynchronous :meth:`get_camera_mask` (decoded on a worker thread)"""
             image = await self.get_camera_encoded_mask_async(camera_id, mask_name)
-            return await run_in_thread(image.decode, decoders)
+            return await run_in_thread(image.decode, decoders, form=ImageForm.NATIVE)
 
         def get_camera_masks(
             self, camera_id: str, *, decoders: Optional[CameraDecoders] = None
@@ -2140,20 +2140,27 @@ class _VideoStream:
             return [self._clip(*clip, dict(zip(gops, data))) for clip in clips]
 
         def _get_images(
-            self, frame_indices: Sequence[int], decoders: Optional[CameraDecoders] = None
+            self, frame_indices: Sequence[int], decoders: Optional[CameraDecoders], form: ImageForm
         ) -> List[DecodedImage]:
-            """The decoded images of frames by frame index, in their order (via the frame cache)"""
-            images = self._frame_cache._decode_images(self, frame_indices, video_decoder(self._encoding, decoders))
-            return [DecodedImage.shared(images[frame_index]) for frame_index in frame_indices]
+            """The decoded images of frames by frame index, in their order, in a form (via the frame cache)"""
+            decoder = video_decoder(self._encoding, decoders, form)
+            images = self._frame_cache._decode_images(self, frame_indices, decoder, form)
+            return [
+                DecodedImage.shared(images[frame_index], form=form, encoding=self._encoding)
+                for frame_index in frame_indices
+            ]
 
         async def _get_images_async(
-            self, frame_indices: Sequence[int], decoders: Optional[CameraDecoders] = None
+            self, frame_indices: Sequence[int], decoders: Optional[CameraDecoders], form: ImageForm
         ) -> List[DecodedImage]:
             """Asynchronous :meth:`_get_images`: reads the clips asynchronously (exact byte ranges), decodes on worker
             threads"""
-            decoder = video_decoder(self._encoding, decoders)
-            images = await self._frame_cache._decode_images_async(self, frame_indices, decoder)
-            return [DecodedImage.shared(images[frame_index]) for frame_index in frame_indices]
+            decoder = video_decoder(self._encoding, decoders, form)
+            images = await self._frame_cache._decode_images_async(self, frame_indices, decoder, form)
+            return [
+                DecodedImage.shared(images[frame_index], form=form, encoding=self._encoding)
+                for frame_index in frame_indices
+            ]
 
 
 class CameraSensorComponent:
@@ -2277,6 +2284,8 @@ class CameraSensorComponent:
             def store_frame(frame: CameraSensorComponent.VideoWriter.Frame, timestamps: npt.NDArray[np.uint64]) -> None:
                 self._store_base_frame(timestamps, frame.generic_data, frame.generic_meta_data)
 
+            # Video cameras store 4:2:0 video (their decoded reads convert it to RGB)
+            encoding._check_camera_supported()
             self._video_stream.store(encoding, codec_config, frames, store_frame)
             return self
 
@@ -2387,40 +2396,54 @@ class CameraSensorComponent:
             return self._video_storage
 
         def get_images(
-            self, timestamps_us: Sequence[int], *, decoders: Optional[CameraDecoders] = None
+            self,
+            timestamps_us: Sequence[int],
+            *,
+            decoders: Optional[CameraDecoders] = None,
+            form: ImageForm = ImageForm.RGB8,
         ) -> List[DecodedImage]:
-            """Returns the decoded images of frames, in their order (see :mod:`ncore.data.camera_codecs`)"""
+            """Returns the decoded images of frames, in their order, in a form (RGB [H, W, 3] uint8 by default, or the
+            decoded values, see :class:`~ncore.data.camera_codecs.ImageForm`) decoded to by the decoder (see
+            :mod:`ncore.data.camera_codecs`)"""
+            form = ImageForm(form)
             if self._video_storage is not None:
                 frame_indices = [self._frame_index(timestamp_us) for timestamp_us in timestamps_us]
-                return self._video_storage._get_images(frame_indices, decoders)
+                return self._video_storage._get_images(frame_indices, decoders, form)
             image_storage = cast(CameraSensorComponent.ImageStorageReader, self._image_storage)
             return EncodedImage.decode_all(
-                [image_storage.get_encoded_image(timestamp_us) for timestamp_us in timestamps_us], decoders
+                [image_storage.get_encoded_image(timestamp_us) for timestamp_us in timestamps_us], decoders, form=form
             )
 
         async def get_images_async(
-            self, timestamps_us: Sequence[int], *, decoders: Optional[CameraDecoders] = None
+            self,
+            timestamps_us: Sequence[int],
+            *,
+            decoders: Optional[CameraDecoders] = None,
+            form: ImageForm = ImageForm.RGB8,
         ) -> List[DecodedImage]:
             """Asynchronous :meth:`get_images`: reads concurrently (video cameras: their clips, exact byte ranges),
             decodes on worker threads"""
+            form = ImageForm(form)
             if self._video_storage is not None:
                 frame_indices = [self._frame_index(timestamp_us) for timestamp_us in timestamps_us]
-                return await self._video_storage._get_images_async(frame_indices, decoders)
+                return await self._video_storage._get_images_async(frame_indices, decoders, form)
             image_storage = cast(CameraSensorComponent.ImageStorageReader, self._image_storage)
             images = await asyncio.gather(
                 *(image_storage.get_encoded_image_async(timestamp_us) for timestamp_us in timestamps_us)
             )
-            return await run_in_thread(EncodedImage.decode_all, list(images), decoders)
+            return await run_in_thread(EncodedImage.decode_all, list(images), decoders, form=form)
 
-        def get_image(self, timestamp_us: int, *, decoders: Optional[CameraDecoders] = None) -> DecodedImage:
+        def get_image(
+            self, timestamp_us: int, *, decoders: Optional[CameraDecoders] = None, form: ImageForm = ImageForm.RGB8
+        ) -> DecodedImage:
             """Returns the decoded image of a frame (see :meth:`get_images`)"""
-            return self.get_images([timestamp_us], decoders=decoders)[0]
+            return self.get_images([timestamp_us], decoders=decoders, form=form)[0]
 
         async def get_image_async(
-            self, timestamp_us: int, *, decoders: Optional[CameraDecoders] = None
+            self, timestamp_us: int, *, decoders: Optional[CameraDecoders] = None, form: ImageForm = ImageForm.RGB8
         ) -> DecodedImage:
             """Asynchronous :meth:`get_image`"""
-            return (await self.get_images_async([timestamp_us], decoders=decoders))[0]
+            return (await self.get_images_async([timestamp_us], decoders=decoders, form=form))[0]
 
 
 class LidarSensorComponent:
@@ -3293,7 +3316,7 @@ class CameraLabelsComponent:
 
             def _decode_image(self, raw_bytes: bytes, decoders: Optional[CameraDecoders]) -> npt.NDArray[Any]:
                 schema = self._descriptor.label_schema
-                array = self._encoded_image(raw_bytes).decode(decoders).to_numpy()
+                array = self._encoded_image(raw_bytes).decode(decoders, form=ImageForm.NATIVE).to_numpy()
                 return np.asarray(array[..., 0] if array.shape[-1] == 1 else array, dtype=schema.dtype)
 
             def get_encoded_data(self) -> Optional[EncodedImage]:

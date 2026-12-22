@@ -29,6 +29,7 @@ py_library(
         "decoded_images.py",
         "decoders.py",
         "image.py",
+        "native.py",
         "nvdec.py",
         "pil.py",
         "pyav.py",
@@ -114,6 +115,7 @@ pytest_test(
     deps = [
         "//ncore/impl/common:pylib_optional_deps",
         ":pylib",
+        ":pylib_testing",
         ":pylib_testing_fixtures",
         "//ncore/impl/data/v4:pylib_components",
         # The optional dependency of the PyAV video decoder, the "pyav" extra

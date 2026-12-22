@@ -32,9 +32,9 @@ from upath import UPath
 
 from ncore.impl.common.optional_deps import NVDEC, TORCH
 from ncore.impl.data.camera_codecs.cuda import FORK_GUARD
-from ncore.impl.data.camera_codecs.support import DecoderSupport
+from ncore.impl.data.camera_codecs.support import DecoderSupport, ImageForm
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoDecoder, VideoEncoding, VideoPacket
-from ncore.impl.data.camera_codecs.yuv import YuvToRgb
+from ncore.impl.data.camera_codecs.yuv import YuvToRgb, rgb8_support
 from ncore.impl.data.types import DLPackArray
 from ncore.impl.data.util import local_file_path
 
@@ -93,8 +93,8 @@ class PyNvVideoCodecDecoder(VideoDecoder):
         self._sessions: Dict[PyNvVideoCodecDecoder._SessionKey, List[Any]] = {}
         self._slots: Dict[PyNvVideoCodecDecoder._SessionKey, threading.BoundedSemaphore] = {}
         self._lock = threading.Lock()
-        # The NVDEC capabilities of GPUs by GPU, codec and bit depth, queried once
-        self._caps: Dict[Tuple[int, VideoEncoding.Codec, int], Dict[str, int]] = {}
+        # The NVDEC capabilities of GPUs by GPU, codec, chroma format and bit depth, queried once
+        self._caps: Dict[Tuple[int, VideoEncoding.Codec, VideoEncoding.ChromaFormat, int], Dict[str, int]] = {}
 
     def __getstate__(self) -> Dict[str, Any]:
         state = ("_gpu", "_device_output", "_conversion", "_max_sessions")
@@ -107,33 +107,71 @@ class PyNvVideoCodecDecoder(VideoDecoder):
     def __repr__(self) -> str:
         return f"PyNvVideoCodecDecoder(gpu={self._gpu}, device_output={self._device_output})"
 
-    def supports(self, encoding: VideoEncoding) -> DecoderSupport:
-        """Returns whether the decoder decodes videos of the encoding on its GPU, else why not. Its YUV to RGB
-        conversion takes 4:2:0 video of 8 to 12 bits, and the GPU's NVDEC states the codecs, bit depths and resolutions
-        it decodes (e.g., GPUs decoding 10-bit HEVC and AV1, but not 10-bit H.264)."""
-        return self._support(encoding)
+    def supports(self, encoding: VideoEncoding, *, form: ImageForm) -> DecoderSupport:
+        """Returns whether the decoder decodes videos of the encoding to the form on its GPU, else why not. Its YUV to
+        RGB conversion (RGB8) takes 4:2:0 video of 8 to 12 bits of a YUV matrix; NATIVE takes monochrome, 4:2:0 and
+        4:4:4 video of 8 to 12 bits. The GPU's NVDEC states the codecs, chroma formats, bit depths and resolutions it
+        decodes (e.g., GPUs decoding 10-bit HEVC and AV1, but not 10-bit H.264, or no monochrome video)."""
+        return self._support(encoding, form)
 
-    def _support(self, encoding: VideoEncoding) -> DecoderSupport:
-        if encoding.chroma_format is not VideoEncoding.ChromaFormat.YUV420 or encoding.bit_depth not in (8, 10, 12):
-            return DecoderSupport.no("only yuv420 video of 8, 10 or 12 bits")
+    #: The chroma formats of NATIVE images
+    _NATIVE_CHROMA_FORMATS = (
+        VideoEncoding.ChromaFormat.MONO,
+        VideoEncoding.ChromaFormat.YUV420,
+        VideoEncoding.ChromaFormat.YUV444,
+    )
+    #: PyNvVideoCodec's chroma formats (cudaVideoChromaFormat member names)
+    _CHROMA_FORMATS = {
+        VideoEncoding.ChromaFormat.MONO: "Monochrome",
+        VideoEncoding.ChromaFormat.YUV420: "420",
+        VideoEncoding.ChromaFormat.YUV444: "444",
+    }
+
+    @staticmethod
+    def _form_support(encoding: VideoEncoding, form: ImageForm) -> DecoderSupport:
+        """Whether the form takes videos of the encoding (before the GPU's capabilities)"""
+        if form is ImageForm.RGB8:
+            return rgb8_support(encoding)
+        if form is not ImageForm.NATIVE:
+            return DecoderSupport.no(f"no {form!r} form")
+        if encoding.chroma_format not in PyNvVideoCodecDecoder._NATIVE_CHROMA_FORMATS or encoding.bit_depth not in (
+            8,
+            10,
+            12,
+        ):
+            return DecoderSupport.no("only mono or yuv420 or yuv444 video of 8, 10 or 12 bits decodes to native")
+        return DecoderSupport.yes()
+
+    def _support(self, encoding: VideoEncoding, form: ImageForm) -> DecoderSupport:
+        if not (support := PyNvVideoCodecDecoder._form_support(encoding, form)):
+            return support
         TORCH.require("The NVDEC video decoder")
         import torch
 
         gpu = torch.cuda.current_device() if self._gpu is None else self._gpu
-        key = (gpu, encoding.codec, encoding.bit_depth)
+        key = (gpu, encoding.codec, encoding.chroma_format, encoding.bit_depth)
         with self._lock:
             caps = self._caps.get(key)
         if caps is None:
-            caps = NVDEC.module().GetDecoderCaps(
+            module = NVDEC.module()
+            caps = module.GetDecoderCaps(
                 gpuid=gpu,
-                codec=getattr(NVDEC.module().cudaVideoCodec, encoding.codec.name),
+                codec=getattr(module.cudaVideoCodec, encoding.codec.name),
+                chromaformat=module.cudaVideoChromaFormat.__members__[
+                    PyNvVideoCodecDecoder._CHROMA_FORMATS[encoding.chroma_format]
+                ],
                 bitdepth=encoding.bit_depth,
             )
             with self._lock:
                 self._caps[key] = caps
         if not caps["supported"]:
+            chroma = (
+                ""
+                if encoding.chroma_format is VideoEncoding.ChromaFormat.YUV420
+                else f"{encoding.chroma_format.value} "
+            )
             return DecoderSupport.no(
-                f"NVDEC of GPU {gpu} doesn't decode {encoding.bit_depth}-bit {encoding.codec.value} video"
+                f"NVDEC of GPU {gpu} doesn't decode {encoding.bit_depth}-bit {chroma}{encoding.codec.value} video"
             )
         if not (
             caps["width_min"] <= encoding.width <= caps["width_max"]
@@ -146,7 +184,12 @@ class PyNvVideoCodecDecoder(VideoDecoder):
             )
         return DecoderSupport.yes()
 
-    def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
+    def decode_clip(self, clip: EncodedVideoClip, *, form: ImageForm) -> List[DLPackArray]:
+        """Decodes the wanted frames of a clip in the form (see :meth:`VideoDecoder.decode_clip`)"""
+        if not (support := PyNvVideoCodecDecoder._form_support(clip.encoding, form)):
+            raise ValueError(
+                f"PyNvVideoCodecDecoder doesn't decode {clip.encoding} video to {form!r}: {support.reason}"
+            )
         TORCH.require("The NVDEC video decoder")
         import torch
 
@@ -169,15 +212,15 @@ class PyNvVideoCodecDecoder(VideoDecoder):
                 )
                 FORK_GUARD.mark_cuda_used()
             # A failed decode leaves state of the clip in its session (e.g., buffered frames): the session is dropped
-            images = self._decode(session, clip)
+            images = self._decode(session, clip, form)
             with self._lock:
                 idle_sessions.append(session)
         if missing := [frame for frame in clip.wanted_frame_indices if frame not in images]:
             raise RuntimeError(f"NVDEC didn't return the wanted frames {missing} of the clip")
         return [images[frame] for frame in clip.wanted_frame_indices]
 
-    def _decode(self, session: Any, clip: EncodedVideoClip) -> Dict[int, DLPackArray]:
-        """Decodes the wanted frames of a clip in a session, returning their RGB images by frame index.
+    def _decode(self, session: Any, clip: EncodedVideoClip, form: ImageForm) -> Dict[int, DLPackArray]:
+        """Decodes the wanted frames of a clip in a session, returning their images in the form by frame index.
 
         Packets are fed with their display ranks as timestamps: NVDEC outputs images in display order and assigns
         them the timestamps it was given in increasing order, so the ranks (unique and increasing in display order,
@@ -195,7 +238,12 @@ class PyNvVideoCodecDecoder(VideoDecoder):
             for frame in frames:
                 frame_index = frame_of_rank.get(frame.getPTS(), -1)
                 if frame_index in wanted:
-                    images[frame_index] = self._rgb(frame, clip.encoding)
+                    samples = self._samples(frame, clip.encoding)
+                    images[frame_index] = (
+                        self._rgb(samples, clip.encoding)
+                        if form is ImageForm.RGB8
+                        else self._planes(samples, clip.encoding)
+                    )
 
         last_wanted_rank = max(packet.display_rank for packet in clip.packets if packet.frame_index in wanted)
         ranks_to_feed = {packet.display_rank for packet in clip.packets if packet.display_rank <= last_wanted_rank}
@@ -215,28 +263,64 @@ class PyNvVideoCodecDecoder(VideoDecoder):
         convert_wanted(session.Decode(end_of_stream))
         return images
 
-    def _rgb(self, frame: Any, encoding: VideoEncoding) -> DLPackArray:
-        """Returns the RGB image of a decoded frame: NV12 of 8-bit video, P016 (16-bit samples, MSB-aligned) of video of more
-        bits (a new array: the decoder reuses its surfaces)"""
+    @staticmethod
+    def _samples(frame: Any, encoding: VideoEncoding) -> Any:
+        """Returns the samples of a decoded frame (a view of the decoder's surface, torch): NV12 / P016 of 4:2:0
+        video, YUV444 / YUV444_16Bit (planar) of 4:4:4 video, [H * rows, W] (16-bit samples MSB-aligned)"""
         TORCH.require("The NVDEC video decoder")
         import torch
 
         samples = torch.from_dlpack(frame)
         if samples.element_size() == 2 and samples.stride(1) != 1:
-            # PyNvVideoCodec <= 3.0 exports P016 frames with byte strides as element strides: the samples are
-            # contiguous rows nevertheless
-            samples = torch.as_strided(samples, samples.shape, (samples.stride(0), 1))
-        shape = (encoding.height * 3 // 2, encoding.width)
-        if samples.numel() != shape[0] * shape[1]:  # e.g., the base layer of scalable AV1
+            # PyNvVideoCodec < 3.0 exports 16-bit frames with byte strides as element strides: the column stride of
+            # P016 frames, both strides of 4:4:4 frames (YUV444_16Bit). The samples are contiguous rows nevertheless.
+            row_stride = samples.stride(0)
+            if encoding.chroma_format is VideoEncoding.ChromaFormat.YUV444:
+                row_stride //= 2
+            samples = torch.as_strided(samples, samples.shape, (row_stride, 1))
+        height, width = encoding.height, encoding.width
+        # Monochrome video: luma only, or NV12-shaped surfaces with constant chroma (its layout depends on the GPU's
+        # NVDEC, untested: no monochrome decoding on the GPUs of the tests)
+        candidates = {
+            VideoEncoding.ChromaFormat.YUV420: (height * 3 // 2,),
+            VideoEncoding.ChromaFormat.YUV444: (height * 3,),
+            VideoEncoding.ChromaFormat.MONO: (height, height * 3 // 2),
+        }[encoding.chroma_format]
+        rows = next((rows for rows in candidates if samples.numel() == rows * width), None)
+        if rows is None:  # e.g., the base layer of scalable AV1
             raise RuntimeError(
-                f"NVDEC returned images of {samples.shape[-1]} x {samples.shape[0] * 2 // 3} samples for the "
-                f"{encoding.width}x{encoding.height} video (scalable video isn't supported)"
+                f"NVDEC returned images of {samples.shape[-1]} x {samples.numel() // samples.shape[-1] * 2 // 3} "
+                f"samples for the {width}x{height} video (scalable video isn't supported)"
             )
+        return samples.reshape(rows, width)
+
+    def _rgb(self, samples: Any, encoding: VideoEncoding) -> DLPackArray:
+        """Returns the RGB image of a 4:2:0 frame's samples (a new array: the decoder reuses its surfaces)"""
         if encoding.bit_depth == 8:
-            rgb = self._conversion.nv12(samples.reshape(shape), encoding.color)
+            rgb = self._conversion.nv12(samples, encoding.color)
         else:
-            rgb = self._conversion.p016(samples.reshape(shape), encoding.bit_depth, encoding.color)
+            rgb = self._conversion.p016(samples, encoding.bit_depth, encoding.color)
         return rgb if self._device_output else rgb.cpu().numpy()
+
+    def _planes(self, samples: Any, encoding: VideoEncoding) -> DLPackArray:
+        """Returns the NATIVE image of a frame's samples (a new array: the decoder reuses its surfaces): [H, W, C] of
+        the samples' bit depth (uint8; uint16 of more bits, shifted from MSB-aligned; device output of torch < 2.3,
+        which has no uint16: int16 of the same values)"""
+        TORCH.require("The NVDEC video decoder")
+        import torch
+
+        height = encoding.height
+        planes = 3 if encoding.chroma_format is VideoEncoding.ChromaFormat.YUV444 else 1
+        image = samples[: height * planes].reshape(planes, height, encoding.width).permute(1, 2, 0)
+        if encoding.bit_depth == 8:
+            image = image.to(torch.uint8, copy=True).contiguous()
+        else:
+            # 16-bit samples as int32 (torch < 2.3 has no uint16 arithmetic), shifted to their bit depth
+            shifted = (image.to(torch.int32) & 0xFFFF) >> (16 - encoding.bit_depth)
+            if not self._device_output:
+                return shifted.cpu().numpy().astype(np.uint16)
+            image = shifted.to(getattr(torch, "uint16", torch.int16)).contiguous()
+        return image if self._device_output else image.cpu().numpy()
 
 
 class DemuxedVideo:

@@ -18,7 +18,7 @@ import io
 import tempfile
 import unittest
 
-from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, cast
+from typing import Any, Dict, List, Literal, Optional, Tuple, cast
 
 import numpy as np
 import PIL.Image as PILImage
@@ -33,12 +33,12 @@ import ncore.data as ncore_data
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.common.util import unpack_optional
 from ncore.impl.data import compat
-from ncore.impl.data.camera_codecs.decoders import CameraDecoders, DecoderSupport
-from ncore.impl.data.camera_codecs.image import EncodedImage, ImageDecoder, ImageEncoding
+from ncore.impl.data.camera_codecs.decoders import CameraDecoders, ImageForm
+from ncore.impl.data.camera_codecs.image import ImageEncoding
+from ncore.impl.data.camera_codecs.testing import FakeImageDecoder
 from ncore.impl.data.compat import RayBundleSensorPointCloudsSourceAdapter, SensorProtocol
 from ncore.impl.data.types import (
     CameraLabelDescriptor,
-    DLPackArray,
     LabelCategory,
     LabelEncoding,
     LabelSchema,
@@ -62,17 +62,8 @@ from ncore.impl.data.v4.components import (
 )
 
 
-class _ValueDecoder(ImageDecoder):
-    """An image decoder of one codec, decoding to arrays of one value"""
-
-    def __init__(self, codec: ImageEncoding.Codec, value: int) -> None:
-        self.codec, self.value = codec, value
-
-    def supports(self, encoding: ImageEncoding) -> DecoderSupport:
-        return DecoderSupport.yes() if encoding.codec == self.codec else DecoderSupport.no(f"only {self.codec.value}")
-
-    def decode_images(self, images: Sequence[EncodedImage]) -> List[DLPackArray]:
-        return [np.full((2, 3, 1), self.value, dtype=np.uint8) for _ in images]
+_ValueDecoder = FakeImageDecoder
+_NATIVE = FakeImageDecoder.NATIVE_OFFSET
 
 
 #: The image reads of NCore 20.1 removed in 21.0 (replaced by the camera codecs' reads): (owner, name)
@@ -210,15 +201,25 @@ class TestCompatV4(unittest.TestCase):
         camera = _image_camera(self.loader, "camera_front_wide_120fov")
         encoded = camera.image_storage.get_encoded_image(1)
         self.assertEqual(encoded.encoding, camera.image_storage.encoding)
-        expected = np.asarray(PILImage.open(io.BytesIO(encoded.data)))
-        np.testing.assert_array_equal(camera.get_image(1).to_numpy(), expected)
-        np.testing.assert_array_equal(asyncio.run(camera.get_image_async(1)).to_numpy(), expected)
+        expected = np.asarray(PILImage.open(io.BytesIO(encoded.data)))  # (RGB: RGB8 and NATIVE alike)
+        for form in ImageForm:
+            image = camera.get_image(1, form=form)
+            self.assertEqual((image.form, image.encoding), (form, camera.image_storage.encoding))
+            np.testing.assert_array_equal(image.to_numpy(), expected)
+            image = asyncio.run(camera.get_image_async(1, form=form))
+            self.assertEqual((image.form, image.encoding), (form, camera.image_storage.encoding))
+            np.testing.assert_array_equal(image.to_numpy(), expected)
+        self.assertEqual([image.form for image in camera.get_images([0, 1])], [ImageForm.RGB8] * 2)
         self.assertEqual([image.shape for image in camera.get_images([0, 1])], [expected.shape] * 2)
 
         codec = camera.image_storage.encoding.codec
         sensor = _image_camera(self.loader, "camera_front_wide_120fov", decoders={"image": _ValueDecoder(codec, 1)})
         self.assertEqual(sensor.get_image(0).to_numpy()[0, 0, 0], 1)
         self.assertEqual(asyncio.run(sensor.get_images_async([0]))[0].to_numpy()[0, 0, 0], 1)
+        # The form reaches the decoder, sync and async
+        self.assertEqual(sensor.get_image(0, form=ImageForm.NATIVE).to_numpy()[0, 0, 0], 1 + _NATIVE)
+        native = asyncio.run(sensor.get_images_async([0], form=ImageForm.NATIVE))[0]
+        self.assertEqual((native.form, int(native.to_numpy()[0, 0, 0])), (ImageForm.NATIVE, 1 + _NATIVE))
         read: CameraDecoders = {"image": _ValueDecoder(codec, 2)}
         self.assertEqual(sensor.get_image(0, decoders=read).to_numpy()[0, 0, 0], 2)
         self.assertEqual(asyncio.run(sensor.get_images_async([0], decoders=read))[0].to_numpy()[0, 0, 0], 2)
@@ -238,7 +239,9 @@ class TestCompatV4(unittest.TestCase):
             (asyncio.run(camera.get_masks_async(decoders=read)), 4),
         ):
             self.assertEqual(list(masks), list(expected))
-            self.assertEqual({int(mask.to_numpy()[0, 0, 0]) for mask in masks.values()}, {value})
+            # Masks are their stored values: NATIVE
+            self.assertEqual({int(mask.to_numpy()[0, 0, 0]) for mask in masks.values()}, {value + _NATIVE})
+            self.assertEqual({mask.form for mask in masks.values()}, {ImageForm.NATIVE})
         camera.set_decoders(None)
         masks = asyncio.run(camera.get_masks_async())
         for name, mask in masks.items():

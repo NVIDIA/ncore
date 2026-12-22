@@ -37,7 +37,7 @@ from upath import UPath
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.common.util import unpack_optional
 from ncore.impl.data import nodes, stores
-from ncore.impl.data.camera_codecs.decoders import CameraDecoders, DecoderSupport
+from ncore.impl.data.camera_codecs.decoders import CameraDecoders, DecoderSupport, ImageForm
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageDecoder, ImageEncoding
 from ncore.impl.data.itar import IndexedTarArchive
 from ncore.impl.data.json_types import JsonDocument
@@ -4394,15 +4394,17 @@ class TestCameraImages(unittest.TestCase):
 
 
 class _FixedDecoder(ImageDecoder):
-    """An image decoder of one codec, decoding to arrays of 7"""
+    """An image decoder of one codec, decoding to arrays of 7 (NATIVE, [4, 6, 1]) or 8 (RGB8, [4, 6, 3])"""
 
     def __init__(self, codec: ImageEncoding.Codec) -> None:
         self.codec = codec
 
-    def supports(self, encoding: ImageEncoding) -> DecoderSupport:
+    def supports(self, encoding: ImageEncoding, *, form: ImageForm) -> DecoderSupport:
         return DecoderSupport.yes() if encoding.codec == self.codec else DecoderSupport.no(f"only {self.codec.value}")
 
-    def decode_images(self, images: Sequence[EncodedImage]) -> List[DLPackArray]:
+    def decode_images(self, images: Sequence[EncodedImage], *, form: ImageForm) -> List[DLPackArray]:
+        if form is ImageForm.RGB8:
+            return [np.full((4, 6, 3), 8, dtype=np.uint8) for _ in images]
         return [np.full((4, 6, 1), 7, dtype=np.uint8) for _ in images]
 
 
@@ -4490,7 +4492,14 @@ class TestMasksAndImageLabels(unittest.TestCase):
         decoded = self.masks_reader.get_camera_mask(
             "camera", "palette", decoders={"image": _FixedDecoder(ImageEncoding.Codec.PNG)}
         )
-        self.assertEqual(decoded.to_numpy()[0, 0, 0], 7)
+        # Masks are their stored values: NATIVE
+        self.assertEqual(
+            (decoded.form, decoded.shape, int(decoded.to_numpy()[0, 0, 0])), (ImageForm.NATIVE, (4, 6, 1), 7)
+        )
+        self.assertEqual(
+            {mask.form for mask in masks.values()} | {mask.form for mask in async_masks.values()}, {ImageForm.NATIVE}
+        )
+        self.assertEqual({mask.encoding for mask in masks.values()}, {ImageEncoding(ImageEncoding.Codec.PNG)})
 
     def test_labels(self) -> None:
         for timestamp_us, image in zip((1, 2), self.images.values()):
@@ -4502,6 +4511,7 @@ class TestMasksAndImageLabels(unittest.TestCase):
         decoders: CameraDecoders = {"image": _FixedDecoder(ImageEncoding.Codec.PNG)}
         label = self.labels_reader.get_label(1)
         for data in (label.get_data(decoders=decoders), asyncio.run(label.get_data_async(decoders=decoders))):
+            # Labels are their stored values: NATIVE (single-band as [H, W])
             self.assertEqual(data.shape, (4, 6))
             self.assertTrue((data == 7).all())
 

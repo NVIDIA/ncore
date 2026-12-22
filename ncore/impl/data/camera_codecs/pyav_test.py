@@ -16,11 +16,12 @@
 """The PyAV CPU video decoder on the test videos (no GPU required)"""
 
 import concurrent.futures
+import dataclasses
 import importlib
 import pickle
 import unittest.mock
 
-from typing import Dict, Iterator, List
+from typing import Dict, Iterator, List, cast
 
 import numpy as np
 import pytest
@@ -28,6 +29,8 @@ import torch
 
 from ncore.impl.common import optional_deps
 from ncore.impl.data.camera_codecs.pyav import PyAVDecoder
+from ncore.impl.data.camera_codecs.support import ImageForm
+from ncore.impl.data.camera_codecs.testing import lossless_hevc_clip
 from ncore.impl.data.camera_codecs.testing_fixtures import (
     FIXTURES,
     FIXTURES_BEYOND_NVDEC,
@@ -66,7 +69,7 @@ def _decode(decoder: PyAVDecoder, clips: List[EncodedVideoClip]) -> Dict[int, st
     return {
         frame: md5(image)
         for clip in clips
-        for frame, image in zip(clip.wanted_frame_indices, decoder.decode_clip(clip))
+        for frame, image in zip(clip.wanted_frame_indices, decoder.decode_clip(clip, form=ImageForm.RGB8))
     }
 
 
@@ -77,7 +80,7 @@ def test_bit_exact_yuv(name: str) -> None:
     reader, reference = write_fixture(name)
     decoder = PyAVDecoder(conversion=NV12())
     count = reader.frames_count
-    assert count == len(reference) and decoder.supports(_video(reader).encoding)
+    assert count == len(reference) and decoder.supports(_video(reader).encoding, form=ImageForm.RGB8)
     for wanted in (list(range(count)), list(range(1, count, 3)), [count - 1, 2, 1, 5]):
         assert _decode(decoder, _video(reader).get_encoded_video_clips(wanted)) == {
             frame: reference[frame] for frame in wanted
@@ -141,21 +144,24 @@ def test_concurrent_decodes_and_pickles() -> None:
         (VideoEncoding(VideoEncoding.Codec.AV1, 64, 32, bit_depth=12), None),
         (
             VideoEncoding(VideoEncoding.Codec.H264, 64, 32, VideoEncoding.ChromaFormat.YUV422),
-            "only yuv420 video of 8, 10 or 12 bits",
+            "only yuv420 video of 8, 10 or 12 bits decodes to rgb8",
         ),
-        (VideoEncoding(VideoEncoding.Codec.H264, 64, 32, bit_depth=14), "only yuv420 video of 8, 10 or 12 bits"),
+        (
+            VideoEncoding(VideoEncoding.Codec.H264, 64, 32, bit_depth=14),
+            "only yuv420 video of 8, 10 or 12 bits decodes to rgb8",
+        ),
     ],
 )
 def test_supported_encodings(encoding: VideoEncoding, reason: str) -> None:
     decoder = PyAVDecoder()
-    support = decoder.supports(encoding)
+    support = decoder.supports(encoding, form=ImageForm.RGB8)
     assert (support.reason, bool(support)) == (reason, reason is None)
 
 
 def test_codecs_without_ffmpeg_decoders() -> None:
     av = importlib.import_module("av")
     with unittest.mock.patch.object(av, "codecs_available", av.codecs_available - {"libdav1d"}):
-        reason = PyAVDecoder().supports(VideoEncoding(VideoEncoding.Codec.AV1, 64, 32)).reason
+        reason = PyAVDecoder().supports(VideoEncoding(VideoEncoding.Codec.AV1, 64, 32), form=ImageForm.RGB8).reason
     assert reason == "the installed FFmpeg has no libdav1d decoder"
 
 
@@ -168,3 +174,70 @@ def test_pyav_is_an_extra() -> None:
             match=r"^The PyAV video decoder requires av: pip install nvidia-ncore\[pyav\]$",
         ):
             PyAVDecoder()
+
+
+_NATIVE_FORMATS = [
+    (chroma_format, bit_depth)
+    for chroma_format in (
+        VideoEncoding.ChromaFormat.MONO,
+        VideoEncoding.ChromaFormat.YUV420,
+        VideoEncoding.ChromaFormat.YUV444,
+    )
+    for bit_depth in (8, 10, 12)
+]
+
+
+def _expected_planes(planes: List[np.ndarray], chroma_format: VideoEncoding.ChromaFormat) -> np.ndarray:
+    """The NATIVE image of encoded sample planes: 4:2:0 its luma plane only"""
+    return np.stack(planes[:1] if chroma_format is VideoEncoding.ChromaFormat.YUV420 else planes, axis=-1)
+
+
+@pytest.mark.parametrize("chroma_format, bit_depth", _NATIVE_FORMATS)
+def test_native_form_is_bit_exact(chroma_format: VideoEncoding.ChromaFormat, bit_depth: int) -> None:
+    """NATIVE: the decoded samples of lossless video are the encoded ones, at their bit depth (mono [H, W, 1], 4:2:0
+    its luma [H, W, 1], 4:4:4 [H, W, 3]); also of wanted frames of a later GOP"""
+    clip, stored = lossless_hevc_clip(chroma_format, bit_depth)
+    decoder = PyAVDecoder()
+    assert decoder.supports(clip.encoding, form=ImageForm.NATIVE)
+    for wanted in (clip.wanted_frame_indices, (4,)):
+        images = decoder.decode_clip(dataclasses.replace(clip, wanted_frame_indices=wanted), form=ImageForm.NATIVE)
+        for frame, image in zip(wanted, images):
+            expected = _expected_planes(stored[frame], chroma_format)
+            assert isinstance(image, np.ndarray)
+            assert image.dtype == expected.dtype, (image.dtype, expected.dtype)
+            np.testing.assert_array_equal(image, expected)
+
+
+def test_supports_matrix() -> None:
+    """RGB8 of 4:2:0 video of a YUV matrix, NATIVE of mono, 4:2:0 and 4:4:4 video (8 to 12 bits); unknown forms named"""
+    decoder = PyAVDecoder()
+    for chroma_format in VideoEncoding.ChromaFormat:
+        for bit_depth in (8, 10, 12, 14):
+            encoding = VideoEncoding(VideoEncoding.Codec.HEVC, 64, 32, chroma_format, bit_depth)
+            known = bit_depth != 14 and chroma_format is not VideoEncoding.ChromaFormat.YUV422
+            rgb8 = known and chroma_format is VideoEncoding.ChromaFormat.YUV420
+            assert bool(decoder.supports(encoding, form=ImageForm.RGB8)) is rgb8, encoding
+            assert bool(decoder.supports(encoding, form=ImageForm.NATIVE)) is known, encoding
+    encoding = VideoEncoding(VideoEncoding.Codec.HEVC, 64, 32)
+    support = decoder.supports(encoding, form=cast(ImageForm, "future"))
+    assert not support and support.reason == "no 'future' form"
+    clip, _ = lossless_hevc_clip(VideoEncoding.ChromaFormat.YUV444, 8)
+    with pytest.raises(ValueError, match="doesn't decode .* video to rgb8"):
+        decoder.decode_clip(clip, form=ImageForm.RGB8)
+
+
+def test_identity_matrix_video() -> None:
+    """RGB coded as YUV 4:4:4 (the identity matrix, e.g. of sRGB AV1 streams): not converted to RGB8 (named why), its
+    NATIVE samples are the coded G, B, R planes"""
+    color = VideoEncoding.Color(VideoEncoding.Color.Matrix.IDENTITY, VideoEncoding.Color.Range.FULL)
+    for chroma_format in (VideoEncoding.ChromaFormat.YUV444, VideoEncoding.ChromaFormat.YUV420):
+        encoding = VideoEncoding(VideoEncoding.Codec.AV1, 64, 32, chroma_format, color=color)
+        support = PyAVDecoder().supports(encoding, form=ImageForm.RGB8)
+        assert not support and "rgb8" in str(support.reason), (chroma_format, support)
+    # A lossless HEVC stream of the identity matrix: NATIVE returns its coded planes (FFmpeg decodes it as gbrp)
+    clip, stored = lossless_hevc_clip(VideoEncoding.ChromaFormat.YUV444, 8, identity_matrix=True)
+    assert clip.encoding.color == color
+    assert not PyAVDecoder().supports(clip.encoding, form=ImageForm.RGB8)
+    images = PyAVDecoder().decode_clip(clip, form=ImageForm.NATIVE)
+    for frame, image in zip(clip.wanted_frame_indices, images):
+        np.testing.assert_array_equal(np.asarray(image), np.stack(stored[frame], axis=-1))

@@ -17,11 +17,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple, Union
 
 import numpy as np
 
 from ncore.impl.common.optional_deps import PILLOW
+from ncore.impl.data.camera_codecs.support import ImageForm
 from ncore.impl.data.types import DLPackArray
 
 
@@ -30,9 +31,13 @@ if TYPE_CHECKING:
 
     from typing_extensions import CapsuleType
 
+    from ncore.impl.data.camera_codecs.image import ImageEncoding
+    from ncore.impl.data.camera_codecs.video import VideoEncoding
+
 
 class DecodedImage:
-    """A decoded camera image: the array [H, W, C] returned by its decoder, in the decoder's device memory.
+    """A decoded camera image: the array [H, W, C] returned by its decoder, in the decoder's device memory, in its
+    :attr:`form` (:class:`ImageForm`), decoded from a source of :attr:`encoding`.
 
     Decoded images are DLPack arrays: consume them, e.g., via ``torch.from_dlpack(image)``, without copies (images
     shared with other reads, i.e., of video cameras, export a private copy, made once per image).
@@ -43,26 +48,42 @@ class DecodedImage:
     #: numpy exports read-only arrays via DLPack from numpy 2 on, to consumers of DLPack 1.0 or newer only
     _NUMPY_EXPORTS_READ_ONLY = np.lib.NumpyVersion(np.__version__) >= "2.0.0"
 
-    def __init__(self, array: DLPackArray) -> None:
+    def __init__(self, array: DLPackArray, *, form: ImageForm, encoding: Union[ImageEncoding, VideoEncoding]) -> None:
         self._array = array
+        self._form = ImageForm(form)
+        self._encoding = encoding
         # Shared with other reads (e.g., cached video images): DLPack consumers get a private copy, as they may write
         self._shared = False
         # The copy exported via DLPack: of shared arrays, or of read-only numpy arrays numpy < 2 can't export
         self._writable: Optional[DLPackArray] = None
 
     @classmethod
-    def shared(cls, array: DLPackArray) -> DecodedImage:
+    def shared(
+        cls, array: DLPackArray, *, form: ImageForm, encoding: Union[ImageEncoding, VideoEncoding]
+    ) -> DecodedImage:
         """An image of an array shared with other reads (e.g., images cached by readers of video cameras).
 
         DLPack consumers get a private copy (made once), ``to_numpy()`` returns a read-only view. Readers returning
         arrays they keep return images of this kind.
         """
-        image = cls(array)
+        image = cls(array, form=form, encoding=encoding)
         image._shared = True
         return image
 
     def __repr__(self) -> str:
-        return f"DecodedImage(shape={self.shape})"
+        return f"DecodedImage(shape={self.shape}, form={self._form.value})"
+
+    @property
+    def form(self) -> ImageForm:
+        """The form of the image: RGB [H, W, 3] uint8 (:attr:`ImageForm.RGB8`) or the decoded values
+        (:attr:`ImageForm.NATIVE`, described by :attr:`encoding`)"""
+        return self._form
+
+    @property
+    def encoding(self) -> Union[ImageEncoding, VideoEncoding]:
+        """The encoding of the image's source: an :class:`ImageEncoding` (images, masks, labels) or the
+        :class:`VideoEncoding` of a video camera (e.g., the bit depth and chroma format of NATIVE video samples)"""
+        return self._encoding
 
     @property
     def shape(self) -> Tuple[int, ...]:
@@ -115,24 +136,6 @@ class DecodedImage:
         if self._shared:
             array.flags.writeable = False  # a view of the shared array
         return array
-
-    def as_rgb(self) -> DecodedImage:
-        """Returns the camera image as RGB [H, W, 3] uint8: RGB images as they are (the usual case), grayscale repeated
-        to 3 channels, RGBA without alpha; as an array of the image's library on its device. Raises ValueError
-        otherwise. Not for masks or labels, which hold stored values."""
-        # Indexing and dtypes of numpy arrays and torch tensors alike
-        array: Any = self._array
-        shape = self.shape
-        if not str(array.dtype).endswith("uint8") or len(shape) != 3 or shape[-1] not in (1, 3, 4):
-            raise ValueError(f"Only uint8 camera images [H, W, 1 | 3 | 4] convert to RGB, got {array.dtype} {self!r}")
-        if shape[-1] == 3:
-            return self
-        # Grayscale to a new array, RGBA to a view, shared like the image
-        if shape[-1] == 1:
-            return DecodedImage(array[..., [0, 0, 0]])
-        rgb = DecodedImage(array[..., :3])
-        rgb._shared = self._shared
-        return rgb
 
     def to_pil_image(self) -> PILImage.Image:
         """Returns the image as PIL image (C = 1 as single-band image, e.g., mode "L" for uint8). Raises TypeError for

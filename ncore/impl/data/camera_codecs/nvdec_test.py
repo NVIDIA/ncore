@@ -16,6 +16,7 @@
 """The NVDEC video decoder on the test videos (requires an NVIDIA GPU)"""
 
 import concurrent.futures
+import dataclasses
 import importlib
 import multiprocessing
 import pickle
@@ -24,7 +25,7 @@ import tempfile
 import types
 import unittest.mock
 
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, cast
 
 import numpy as np
 import pytest
@@ -36,8 +37,8 @@ from upath import UPath
 from ncore.impl.common import optional_deps
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.data.camera_codecs import nvdec
-from ncore.impl.data.camera_codecs.decoders import video_decoder
-from ncore.impl.data.camera_codecs.testing import gpu_tests_enabled
+from ncore.impl.data.camera_codecs.decoders import ImageForm, video_decoder
+from ncore.impl.data.camera_codecs.testing import gpu_tests_enabled, lossless_hevc_clip
 from ncore.impl.data.camera_codecs.testing_fixtures import (
     FIXTURES,
     NV12,
@@ -123,7 +124,11 @@ class _ObservedSessions:
 
 
 def _decode(decoder: nvdec.PyNvVideoCodecDecoder, clips: List[EncodedVideoClip]) -> Dict[int, str]:
-    return {f: md5(image) for clip in clips for f, image in zip(clip.wanted_frame_indices, decoder.decode_clip(clip))}
+    return {
+        f: md5(image)
+        for clip in clips
+        for f, image in zip(clip.wanted_frame_indices, decoder.decode_clip(clip, form=ImageForm.RGB8))
+    }
 
 
 @pytest.mark.parametrize("name", FIXTURES)
@@ -187,7 +192,7 @@ def test_rgb_reads(device_output: bool) -> None:
     full = nvdec.PyNvVideoCodecDecoder(conversion=YuvToRgb(sample_range=VideoEncoding.Color.Range.FULL))
     (clip,) = _video(reader).get_encoded_video_clips([last])
     expected = YuvToRgb(sample_range=VideoEncoding.Color.Range.FULL).nv12(nv12)
-    assert torch.equal(torch.from_dlpack(full.decode_clip(clip)[0]), expected)
+    assert torch.equal(torch.from_dlpack(full.decode_clip(clip, form=ImageForm.RGB8)[0]), expected)
 
 
 @pytest.mark.parametrize("name", FIXTURES)
@@ -199,7 +204,7 @@ def test_decoding_stops_at_the_wanted_frames(name: str) -> None:
     for frame in (0, reader.frames_count // 2):
         (clip,) = _video(reader).get_encoded_video_clips([frame])
         with _ObservedSessions() as sessions:
-            _decoder().decode_clip(clip)
+            _decoder().decode_clip(clip, form=ImageForm.RGB8)
         ((*fed,),) = sessions.fed
         ranks = [rank for _, rank, _ in clip.packets]
         wanted_rank = next(rank for index, rank, _ in clip.packets if index == frame)
@@ -218,9 +223,9 @@ class _RecordingDecoder(nvdec.PyNvVideoCodecDecoder):
         super().__init__(conversion=NV12())
         self.wanted: List[Tuple[int, ...]] = []
 
-    def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
+    def decode_clip(self, clip: EncodedVideoClip, *, form: ImageForm) -> List[DLPackArray]:
         self.wanted.append(clip.wanted_frame_indices)
-        return super().decode_clip(clip)
+        return super().decode_clip(clip, form=form)
 
 
 @pytest.mark.parametrize("name", ["h264_bframes", "h264_open_gop_bpyramid", "hevc_open_gop", "av1"])
@@ -298,7 +303,7 @@ def test_concurrent_decodes() -> None:
 
 def test_builtin_decoder() -> None:
     reader, _ = write_fixture("h264_bframes")
-    assert isinstance(video_decoder(_video(reader).encoding, None), nvdec.PyNvVideoCodecDecoder)
+    assert isinstance(video_decoder(_video(reader).encoding, None, ImageForm.RGB8), nvdec.PyNvVideoCodecDecoder)
 
 
 def test_10bit_h264() -> None:
@@ -306,7 +311,7 @@ def test_10bit_h264() -> None:
     reader, reference = write_fixture("h264_10bit")
     assert (_video(reader).encoding.bit_depth, reader.frames_count) == (10, 24)
     decoder = _decoder()
-    if decoder.supports(_video(reader).encoding):
+    if decoder.supports(_video(reader).encoding, form=ImageForm.RGB8):
         assert _decode(decoder, _video(reader).get_encoded_video_clips(list(range(24)))) == dict(enumerate(reference))
     else:
         with pytest.raises(LookupError, match="doesn't decode 10-bit h264 video"):
@@ -366,18 +371,18 @@ _CAPS = {
     ],
 )
 def test_gpu_capabilities(codec: VideoEncoding.Codec, width: int, height: int, reason: str) -> None:
-    """The decoder supports the codecs and resolutions the GPU's NVDEC decodes (queried once per GPU, codec and bit
-    depth); reads of others raise LookupError naming why"""
-    caps = unittest.mock.Mock(side_effect=lambda gpuid, codec, bitdepth: _CAPS[str(codec).split(".")[-1]])
+    """The decoder supports the codecs and resolutions the GPU's NVDEC decodes (queried once per GPU, codec, chroma
+    format and bit depth); reads of others raise LookupError naming why"""
+    caps = unittest.mock.Mock(side_effect=lambda gpuid, codec, chromaformat, bitdepth: _CAPS[str(codec).split(".")[-1]])
     with unittest.mock.patch.object(importlib.import_module("PyNvVideoCodec"), "GetDecoderCaps", caps):
         decoder = nvdec.PyNvVideoCodecDecoder(gpu=0)
         encoding = VideoEncoding(codec, width, height)
-        support = decoder.supports(encoding)
+        support = decoder.supports(encoding, form=ImageForm.RGB8)
         assert (support.reason, bool(support)) == (reason, reason is None)
         if reason:
             with pytest.raises(LookupError, match=re.escape(reason)):
-                video_decoder(encoding, {"video": decoder})
-        decoder.supports(encoding)
+                video_decoder(encoding, {"video": decoder}, ImageForm.RGB8)
+        decoder.supports(encoding, form=ImageForm.RGB8)
     caps.assert_called_once()
 
 
@@ -396,7 +401,7 @@ def test_failed_decodes_drop_their_session() -> None:
     with _ObservedSessions() as sessions:
         decoder = _decoder(FailingOnce())
         with pytest.raises(ValueError, match="conversion failed"):
-            decoder.decode_clip(clip)
+            decoder.decode_clip(clip, form=ImageForm.RGB8)
         assert _decode(decoder, [clip]) == {3: reference[3]}
     assert len(sessions.fed) == 2
 
@@ -407,7 +412,7 @@ _FORKED: Dict[str, Tuple[nvdec.PyNvVideoCodecDecoder, EncodedVideoClip]] = {}
 def _decode_in_fork() -> str:
     decoder, clip = _FORKED["decoding"]
     try:
-        decoder.decode_clip(clip)
+        decoder.decode_clip(clip, form=ImageForm.RGB8)
     except RuntimeError as error:
         return str(error)
     return "decoded"
@@ -478,3 +483,76 @@ def test_demuxed_formats(container: str, bit_depth: int, rejected: Optional[str]
     else:
         reader = _store_demuxed(container)
         assert (_video(reader).encoding.bit_depth, reader.frames_count) == (bit_depth, 24)
+
+
+_NATIVE_FORMATS = [
+    (chroma_format, bit_depth)
+    for chroma_format in (
+        VideoEncoding.ChromaFormat.MONO,
+        VideoEncoding.ChromaFormat.YUV420,
+        VideoEncoding.ChromaFormat.YUV444,
+    )
+    for bit_depth in (8, 10, 12)
+]
+
+
+@pytest.mark.parametrize("device_output", [False, True])
+@pytest.mark.parametrize("chroma_format, bit_depth", _NATIVE_FORMATS)
+def test_native_form_is_bit_exact(
+    chroma_format: VideoEncoding.ChromaFormat, bit_depth: int, device_output: bool
+) -> None:
+    """NATIVE: the samples NVDEC decodes from lossless video are the encoded ones, at their bit depth (shifted from
+    the MSB-aligned surfaces; mono [H, W, 1], 4:2:0 its luma [H, W, 1], 4:4:4 [H, W, 3]); formats the GPU's NVDEC
+    doesn't decode are skipped with the decoder's reason"""
+    clip, stored = lossless_hevc_clip(chroma_format, bit_depth)
+    decoder = _decoder(device_output=device_output)
+    if not (support := decoder.supports(clip.encoding, form=ImageForm.NATIVE)):
+        # (the exception of pytest.skip: ty mistypes calls of pytest.skip)
+        raise pytest.skip.Exception(f"NVDEC: {support.reason}")
+    for wanted in (clip.wanted_frame_indices, (4,)):
+        images = decoder.decode_clip(dataclasses.replace(clip, wanted_frame_indices=wanted), form=ImageForm.NATIVE)
+        for frame, image in zip(wanted, images):
+            planes = stored[frame][:1] if chroma_format is VideoEncoding.ChromaFormat.YUV420 else stored[frame]
+            expected = np.stack(planes, axis=-1)
+            if device_output:
+                assert isinstance(image, torch.Tensor) and image.is_cuda
+                array = image.cpu().numpy().view(expected.dtype)
+            else:
+                assert isinstance(image, np.ndarray)
+                array = image
+            assert array.dtype == expected.dtype and array.shape == expected.shape, (array.dtype, array.shape)
+            np.testing.assert_array_equal(array, expected)
+
+
+def test_supports_matrix() -> None:
+    """RGB8 of 4:2:0 video only, NATIVE of mono, 4:2:0 and 4:4:4 video (as far as the GPU's NVDEC decodes them);
+    unknown forms named. The GPU's capabilities are queried per chroma format."""
+    decoder = _decoder()
+    module = optional_deps.NVDEC.module()
+    for chroma_format in VideoEncoding.ChromaFormat:
+        encoding = VideoEncoding(VideoEncoding.Codec.HEVC, 256, 144, chroma_format)
+        rgb8 = decoder.supports(encoding, form=ImageForm.RGB8)
+        planes = decoder.supports(encoding, form=ImageForm.NATIVE)
+        if chroma_format is not VideoEncoding.ChromaFormat.YUV420:
+            assert not rgb8 and rgb8.reason == "only yuv420 video of 8, 10 or 12 bits decodes to rgb8", rgb8
+        if chroma_format is VideoEncoding.ChromaFormat.YUV422:
+            assert not planes and "only mono or yuv420 or yuv444" in str(planes.reason), planes
+            continue
+        caps = module.GetDecoderCaps(
+            gpuid=torch.cuda.current_device(),
+            codec=module.cudaVideoCodec.HEVC,
+            chromaformat=module.cudaVideoChromaFormat.__members__[
+                nvdec.PyNvVideoCodecDecoder._CHROMA_FORMATS[chroma_format]
+            ],
+            bitdepth=8,
+        )
+        assert bool(planes) is bool(caps["supported"]), (chroma_format, planes, caps)
+        if not caps["supported"]:
+            assert planes.reason == f"NVDEC of GPU 0 doesn't decode 8-bit {chroma_format.value} hevc video", planes
+    unknown = decoder.supports(VideoEncoding(VideoEncoding.Codec.HEVC, 256, 144), form=cast(ImageForm, "future"))
+    assert not unknown and unknown.reason == "no 'future' form"
+    # The identity matrix (RGB coded as YUV): not converted to RGB8
+    identity = VideoEncoding.Color(VideoEncoding.Color.Matrix.IDENTITY, VideoEncoding.Color.Range.FULL)
+    for chroma_format in (VideoEncoding.ChromaFormat.YUV420, VideoEncoding.ChromaFormat.YUV444):
+        encoding = VideoEncoding(VideoEncoding.Codec.HEVC, 256, 144, chroma_format, color=identity)
+        assert not decoder.supports(encoding, form=ImageForm.RGB8)
