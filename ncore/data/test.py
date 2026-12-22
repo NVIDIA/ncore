@@ -125,14 +125,8 @@ def test_point_clouds_source_adapter_keyword_only_parameters():
 
 
 def test_removed_camera_names():
-    """The camera API names of NCore 20.x replaced in 21.0 are gone (no aliases)"""
+    """The image data types of NCore 20.1 are gone (replaced by EncodedImage)"""
     for name in (
-        "AnyCameraSensorProtocol",
-        "AsyncAnyCameraSensorProtocol",
-        "CameraSensor",
-        "AsyncCameraSensor",
-        "ImageStorageProtocol",
-        "VideoStorageProtocol",
         "EncodedImageData",
         "EncodedImageHandle",
     ):

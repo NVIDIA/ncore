@@ -83,7 +83,7 @@ def test_parse_errors() -> None:
 
 
 def test_encoding_attrs() -> None:
-    """The stored layout of encodings (as written by NCore 20.2 since the first video cameras)"""
+    """The stored layout of encodings (the attributes of stored videos, see the data formats)"""
     encoding = VideoEncoding(VideoEncoding.Codec.HEVC, 64, 32, color=Color(Color.Matrix.BT601, Color.Range.FULL))
     attrs: JsonDocument = {
         "codec": "hevc",
