@@ -70,7 +70,9 @@ Reads without a decoder of the camera's kind, or with one not supporting the enc
 :class:`UndecodableError`, a ``LookupError`` naming why (catch it rather than ``LookupError``, which also covers
 unknown frames and ids).
 
-The built-in :class:`PILImageDecoder` decodes with Pillow on the CPU. It returns ``np.asarray`` of the image as Pillow
+The built-in :class:`PILImageDecoder` decodes with Pillow on the CPU. Pillow is optional (the ``pillow`` extra: ``pip
+install nvidia-ncore[pillow]``): without it, the decoder supports no encodings (its ``supports`` names the extra)
+and reads with it raise :class:`UndecodableError` naming the extra. It returns ``np.asarray`` of the image as Pillow
 opens it: read-only numpy arrays without copies (copy them before modifying them in place), with the values of NCore
 20.1. Pillow modes beyond the table above map as follows: bilevel images to 0 / 1, LA and CMYK images to their bands;
 other modes (e.g., LAB) raise ValueError.
@@ -107,6 +109,7 @@ decoder's device:
 
 - DLPack: ``torch.from_dlpack(image)`` (or any DLPack consumer) uses the array without copies, on its device.
 - ``to_numpy()`` / ``to_pil_image()``: images in CPU memory as numpy array (read-only for the PIL decoder) / PIL image
+  (requires the ``pillow`` extra, else raises :class:`~ncore.data.OptionalDependencyError`)
   (other devices: TypeError).
 - ``as_rgb()``: camera images as RGB ``[H, W, 3]`` uint8 (RGB images as they are, grayscale repeated, RGBA without
   alpha), an array of the image's library on its device. Not for masks or labels.

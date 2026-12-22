@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 import numpy as np
 
+from ncore.impl.common.optional_deps import PILLOW
 from ncore.impl.data.types import DLPackArray
 
 
@@ -135,8 +136,10 @@ class DecodedImage:
 
     def to_pil_image(self) -> PILImage.Image:
         """Returns the image as PIL image (C = 1 as single-band image, e.g., mode "L" for uint8). Raises TypeError for
-        images in the memory of other devices."""
+        images in the memory of other devices, :class:`~ncore.data.OptionalDependencyError` without Pillow (the
+        ``pillow`` extra: ``pip install nvidia-ncore[pillow]``)."""
         array = self.to_numpy()
-        import PIL.Image as PILImage  # Pillow is imported on use
+        PILLOW.require("Converting images to PIL images")
+        import PIL.Image
 
-        return PILImage.fromarray(array[..., 0] if array.shape[-1] == 1 else array)
+        return PIL.Image.fromarray(array[..., 0] if array.shape[-1] == 1 else array)

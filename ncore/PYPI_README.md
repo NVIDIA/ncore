@@ -17,8 +17,11 @@ A unified data format and library for autonomous vehicle and robotics sensor dat
 ## Installation
 
 ```bash
-pip install nvidia-ncore
+pip install "nvidia-ncore[pillow]"
 ```
+
+The `pillow` extra installs the built-in image decoder; see the installation docs for the other extras (video
+decoders).
 
 ## Documentation
 

@@ -23,4 +23,11 @@ EXTRA_REQUIRES = {
     # - pyav: PyAV, the CPU decoder (12 is the oldest PyAV with wheels of the supported pythons; no upper bound, local
     #   rebuilds as e.g. 19.1.0+lgpl1 included)
     "pyav": ["av>=12"],
+    # the built-in image decoder of image cameras, masks and image-encoded labels, and PIL images of decoded images:
+    # - pillow: Pillow (12.2.0 fixes CVE-2026-42311, an out-of-bounds write in decode.c / encode.c; 12.x dropped
+    #   python 3.8, whose last compatible version is 10.4.0)
+    "pillow": [
+        "pillow>=12.2.0; python_version>='3.9'",
+        "pillow; python_version<'3.9'",
+    ],
 }

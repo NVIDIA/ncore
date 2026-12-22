@@ -204,6 +204,21 @@ Other Changes
   ``in_band_encodings`` / ``check_supported`` and ``VideoFrameCache.decode_images`` (``_async``), which only the
   component readers / writers use. Writers check the encodings they store, as before.
 
+Optional Dependencies
+---------------------
+
+* Pillow is optional: install ``nvidia-ncore[pillow]`` to decode images (camera images, masks, image-encoded labels)
+  with the built-in decoder, :class:`~ncore.data.camera_codecs.PILImageDecoder`, or to use ``to_pil_image()``. Without
+  it, NCore imports, reads and writes all data and decodes with image decoders passed to the reads; reads with the
+  built-in image decoder raise :class:`~ncore.data.camera_codecs.UndecodableError`, ``to_pil_image()`` raises
+  :class:`~ncore.data.OptionalDependencyError`, both naming the extra.
+* Uses of an optional dependency that isn't installed (Pillow, PyAV, PyNvVideoCodec) raise
+  :class:`~ncore.data.OptionalDependencyError`, an ``ImportError`` naming the extra installing it (e.g., ``The PyAV
+  video decoder requires av: pip install nvidia-ncore[pyav]``).
+* Without Pillow, ``PILImageDecoder().supports(encoding)`` returns ``DecoderSupport.no(...)`` naming the extra.
+* The wheel requires ``cbor2>=5.9.0`` (Python 3.9 and above), a version with fixes of known vulnerabilities, and the
+  ``pillow`` extra ``pillow>=12.2.0`` likewise.
+
 Removed Deprecated APIs
 -----------------------
 

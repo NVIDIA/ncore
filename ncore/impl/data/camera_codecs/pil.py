@@ -20,15 +20,17 @@ import io
 from typing import List, Sequence, cast
 
 import numpy as np
-import PIL.Image as PILImage
 
+from ncore.impl.common.optional_deps import PILLOW
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageDecoder, ImageEncoding
 from ncore.impl.data.camera_codecs.support import DecoderSupport
 from ncore.impl.data.types import DLPackArray
 
 
 class PILImageDecoder(ImageDecoder):
-    """Decodes images with Pillow on the CPU (the built-in image decoder).
+    """Decodes images with Pillow on the CPU (the built-in image decoder, requires the ``pillow`` extra:
+    ``pip install nvidia-ncore[pillow]``; without it, it decodes no images and reads with it raise
+    :class:`~ncore.data.camera_codecs.UndecodableError` naming the extra).
 
     Returns read-only numpy arrays [H, W, C] of the images as Pillow opens them, without copies: palette images as
     their indices, bilevel images as uint8 0 / 1, 16-bit images as uint16 (Pillow < 11: int32), multi-band images as
@@ -39,12 +41,20 @@ class PILImageDecoder(ImageDecoder):
     _MODES = ("1", "L", "P", "LA", "PA", "RGB", "RGBA", "RGBX", "RGBa", "CMYK", "YCbCr", "I", "F")
 
     def __init__(self) -> None:
-        # Registers Pillow's image plugins (once per process)
-        PILImage.init()
+        if PILLOW.available():
+            import PIL.Image
+
+            # Registers Pillow's image plugins (once per process)
+            PIL.Image.init()
 
     def supports(self, encoding: ImageEncoding) -> DecoderSupport:
-        """Returns whether the installed Pillow opens images of the encoding, else why not"""
-        if encoding.codec.value.upper() in PILImage.OPEN:
+        """Returns whether the decoder decodes images of the encoding, else why not: Pillow isn't installed (the
+        ``pillow`` extra), or has no plugin of the encoding"""
+        if not (pillow := PILLOW.available()):
+            return DecoderSupport.no(f"The built-in image decoder {pillow.reason}")
+        import PIL.Image
+
+        if encoding.codec.value.upper() in PIL.Image.OPEN:
             return DecoderSupport.yes()
         return DecoderSupport.no(f"the installed Pillow has no {encoding.codec.value} plugin")
 
@@ -54,7 +64,10 @@ class PILImageDecoder(ImageDecoder):
 
     @staticmethod
     def _decode(image: EncodedImage) -> DLPackArray:
-        with PILImage.open(io.BytesIO(image.data), formats=[image.encoding.codec.value.upper()]) as decoded:
+        PILLOW.require("The built-in image decoder")
+        import PIL.Image
+
+        with PIL.Image.open(io.BytesIO(image.data), formats=[image.encoding.codec.value.upper()]) as decoded:
             if decoded.mode not in PILImageDecoder._MODES and not decoded.mode.startswith("I;16"):
                 raise ValueError(f"Unsupported image mode {decoded.mode!r}")
             array = np.asarray(decoded)

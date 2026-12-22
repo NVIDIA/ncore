@@ -19,7 +19,7 @@ import concurrent.futures
 import logging
 
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 from unittest import mock
 
 import numpy as np
@@ -95,9 +95,16 @@ def test_video_camera_shown(tmp_path: Path) -> None:
 def test_video_camera_without_video_decoder(tmp_path: Path) -> None:
     """Without a video decoder (the built-in one without the nvdec extra), video cameras are reported once and not
     shown, image cameras still are"""
+    import_module = optional_deps.importlib.import_module
+
+    def without_nvdec(name: str) -> Any:
+        if name == "PyNvVideoCodec":
+            raise ImportError("no nvdec extra")
+        return import_module(name)
+
     decoders._builtin_video_decoder.cache_clear()
     try:
-        with mock.patch.object(optional_deps.importlib, "import_module", side_effect=ImportError("no nvdec extra")):
+        with mock.patch.object(optional_deps.importlib, "import_module", side_effect=without_nvdec):
             client = _show_cameras(tmp_path, None)
     finally:
         decoders._builtin_video_decoder.cache_clear()
