@@ -12,7 +12,7 @@ The NCore Python APIs are provided as ``pip``-installable wheels published to
 
 .. code-block:: bash
 
-   pip install nvidia-ncore
+   pip install "nvidia-ncore[pillow]"  # with the built-in image decoder (see the extras below)
 
 ``nvidia-ncore`` supports Python 3.8 and above. It works with zarr-python 2 and zarr-python 3 (see
 :ref:`zarr_versions`); zarr-python 3 requires Python 3.11 or above, and is installed by default there (pin
@@ -25,7 +25,14 @@ Pre-releases are only installed with ``--pre`` or an exact version:
 
    pip install --pre nvidia-ncore
 
-Two extras install the video decoders of video cameras (see :ref:`video_cameras`):
+Extras install optional dependencies:
+
+- ``pillow``: the built-in image decoder (`Pillow <https://pypi.org/project/pillow>`_), which decodes image cameras,
+  masks and image-encoded labels unless reads pass their own image decoder (see :ref:`camera_codecs`), and
+  ``DecodedImage.to_pil_image()``. Without it, NCore reads and writes all data, but decoded reads of images need an
+  image decoder of their own.
+
+The video decoders of video cameras (see :ref:`video_cameras`):
 
 - ``nvdec``: the GPU decoder (NVDEC via `PyNvVideoCodec <https://pypi.org/project/PyNvVideoCodec>`_, an NVIDIA GPU and
   Python 3.10 or above), the default video decoder;
@@ -33,7 +40,8 @@ Two extras install the video decoders of video cameras (see :ref:`video_cameras`
 
 .. code-block:: bash
 
-   pip install "nvidia-ncore[nvdec]"
+   pip install "nvidia-ncore[pillow]"
+   pip install "nvidia-ncore[pillow,nvdec]"
    pip install "nvidia-ncore[pyav]"
 
 Uses of an optional dependency that isn't installed raise :class:`~ncore.data.OptionalDependencyError` (an

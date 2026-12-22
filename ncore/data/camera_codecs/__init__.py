@@ -26,29 +26,15 @@ Writers of video cameras demux container files with :meth:`DemuxedVideo.create` 
 :meth:`VideoEncoding.split_codec_config`).
 """
 
-from typing import TYPE_CHECKING, Any
-
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
 from ncore.impl.data.camera_codecs.decoders import CameraDecoders, DecoderSupport, UndecodableError
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageDecoder, ImageEncoding
 from ncore.impl.data.camera_codecs.nvdec import DemuxedVideo, PyNvVideoCodecDecoder
+from ncore.impl.data.camera_codecs.pil import PILImageDecoder
 from ncore.impl.data.camera_codecs.pyav import PyAVDecoder
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoDecoder, VideoEncoding, VideoPacket
 from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
 from ncore.impl.data.camera_codecs.yuv import YuvToRgb
-
-
-if TYPE_CHECKING:
-    from ncore.impl.data.camera_codecs.pil import PILImageDecoder
-
-
-def __getattr__(name: str) -> Any:
-    # Imported on use: the decoder imports Pillow
-    if name == "PILImageDecoder":
-        from ncore.impl.data.camera_codecs.pil import PILImageDecoder
-
-        return PILImageDecoder
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 __all__ = [

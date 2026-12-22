@@ -92,6 +92,8 @@ py_library(
         "//tools:pylib_colormaps",
         requirement("numpy"),
         requirement("opencv_python_headless"),
+        # DecodedImage.to_pil_image (the "pillow" extra of the wheel)
+        requirement("pillow"),
         requirement("scipy"),
         requirement("torch"),
         requirement("viser"),

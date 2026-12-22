@@ -18,6 +18,7 @@ import os
 import subprocess
 import sys
 
+from pathlib import Path
 from typing import Any, Dict, List, Sequence, Tuple, cast
 
 import numpy as np
@@ -325,3 +326,96 @@ def test_decoder_parameters_are_keyword_only() -> None:
     for decoder in (PyNvVideoCodecDecoder, PyAVDecoder):
         parameters = list(inspect.signature(decoder.__init__).parameters.values())[1:]
         assert parameters and all(p.kind is p.KEYWORD_ONLY for p in parameters), decoder
+
+
+_WITHOUT_PILLOW = r"""
+import asyncio, io, json, sys
+
+sys.modules["PIL"] = None  # Pillow not installed: importing it raises ImportError
+
+import numpy as np
+
+import ncore.data, ncore.data.v4, ncore.data.camera_codecs, ncore.geometry, ncore.sensors  # noqa
+from ncore.data import OptionalDependencyError
+from ncore.data.camera_codecs import DecodedImage, EncodedImage, UndecodableError, VideoEncoding
+from ncore.impl.data.camera_codecs import decoders
+from ncore.impl.data.camera_codecs.testing import FakeVideoDecoder
+
+results = {}
+jpeg = EncodedImage(bytes.fromhex(sys.argv[1]), "jpeg")
+try:
+    jpeg.decode()
+except UndecodableError as error:
+    results["decode"] = str(error)
+try:
+    DecodedImage(np.zeros((2, 3, 1), dtype=np.uint8)).to_pil_image()
+except OptionalDependencyError as error:
+    results["to_pil_image"] = [str(error), isinstance(error, ImportError)]
+
+
+class Decoder(ncore.data.camera_codecs.ImageDecoder):
+    def supports(self, encoding):
+        return ncore.data.camera_codecs.DecoderSupport.yes()
+
+    def decode_images(self, images):
+        return [np.full((2, 3, 1), 5, dtype=np.uint8) for _ in images]
+
+
+# Custom image decoders and video decoders don't need Pillow
+results["custom"] = int(jpeg.decode({"image": Decoder()}).to_numpy()[0, 0, 0])
+encoding = VideoEncoding(VideoEncoding.Codec.H264, 8, 4)
+results["video"] = decoders.video_decoder(encoding, {"video": FakeVideoDecoder()}).supports(encoding).reason
+# The built-in image decoder states why it doesn't decode (Pillow missing)
+support = ncore.data.camera_codecs.PILImageDecoder().supports(jpeg.encoding)
+results["pil_support"] = [bool(support), support.reason]
+# Sequences open; image cameras state up front why they don't decode, video cameras decode
+from upath import UPath
+from ncore.data.v4 import SequenceComponentGroupsReader, SequenceLoaderV4
+
+loader = SequenceLoaderV4(
+    SequenceComponentGroupsReader([UPath(path) for path in json.loads(sys.argv[2])]),
+    masks_component_group_name=None,
+    cuboids_component_group_name=None,
+)
+image_camera = loader.get_camera_sensor("image_camera")
+results["image_camera"] = [image_camera.image_storage.encoding.codec.value]
+try:
+    image_camera.get_image(0)
+except UndecodableError as error:
+    results["image_camera"].append(str(error))
+video_camera = loader.get_camera_sensor("video_camera", decoders={"video": FakeVideoDecoder()})
+results["video_camera"] = int(video_camera.get_image(0).to_numpy()[0, 0, 0])
+print(json.dumps(results))
+"""
+
+
+def test_without_pillow(tmp_path: Path) -> None:
+    """Without Pillow (the pillow extra), NCore imports, the built-in image decoder supports no encodings (naming the
+    extra), image reads with it raise UndecodableError and to_pil_image() OptionalDependencyError, both naming the
+    extra; custom image decoders and video decoders work"""
+    import json
+
+    from ncore.impl.data.camera_codecs.testing import write_image_and_video_camera_sequence
+
+    jpeg = io.BytesIO()
+    PILImage.fromarray(np.zeros((4, 6, 3), dtype=np.uint8)).save(jpeg, format="jpeg")
+    groups = [str(group) for group in write_image_and_video_camera_sequence(str(tmp_path))]
+    path = [entry for entry in sys.path if not os.path.isfile(os.path.join(entry, "types.py"))]
+    environment = {**os.environ, "PYTHONPATH": os.pathsep.join(path)}
+    result = subprocess.run(
+        [sys.executable, "-c", _WITHOUT_PILLOW, jpeg.getvalue().hex(), json.dumps(groups)],
+        env=environment,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    results = json.loads(result.stdout.splitlines()[-1])
+    hint = "requires PIL: pip install nvidia-ncore[pillow]"
+    assert "decode" in results and hint in results["decode"], results
+    assert results["to_pil_image"] == [f"Converting images to PIL images {hint}", True], results
+    assert results["video"] is None and results["custom"] == 5
+    assert results["video_camera"] == 0
+    reason = f"The built-in image decoder {hint}"
+    assert results["pil_support"] == [False, reason], results
+    codec, error = results["image_camera"]
+    assert codec == "png" and error.endswith(f"doesn't decode png images: {reason}"), results

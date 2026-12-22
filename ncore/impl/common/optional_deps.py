@@ -90,3 +90,5 @@ class OptionalDependency:
 PYAV = OptionalDependency("av", extra="pyav")
 #: The NVDEC video decoder and demuxing videos
 NVDEC = OptionalDependency("PyNvVideoCodec", extra="nvdec")
+#: The built-in image decoder and PIL images of decoded images
+PILLOW = OptionalDependency("PIL", extra="pillow")

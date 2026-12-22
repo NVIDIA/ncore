@@ -60,9 +60,12 @@ pytest_test(
     srcs = ["camera_codecs_test.py"],
     deps = [
         ":pylib",
+        ":pylib_testing",
         "//ncore/data:pylib",
         "//ncore/data/camera_codecs:pylib",
         "//ncore/data/v4:pylib",
+        "//ncore/geometry:pylib",
+        "//ncore/sensors:pylib",
         requirement("numpy"),
         requirement("pillow"),
         requirement("torch"),
