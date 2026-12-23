@@ -284,9 +284,9 @@ Writers
   ``CameraSensorComponent.ImageWriter.store_image``, ``LidarSensorComponent.Writer.store_frame``,
   ``RadarSensorComponent.Writer.store_frame`` and the ``SequenceComponentGroupsWriter`` constructor, as for
   ``PointCloudsComponent.Writer.store_pc`` and ``CameraLabelsComponent.Writer.store_label`` already.
-* ``MasksComponent.Writer.store_camera_masks`` takes :class:`~ncore.data.camera_codecs.EncodedImage` values (was PIL
-  images): encode PIL images first, e.g. ``image.save(buffer, format="png")``, then
-  ``EncodedImage(buffer.getvalue(), "png")``. They are stored as they are.
+* ``MasksComponent.Writer.store_camera_masks`` takes arrays or :class:`~ncore.data.camera_codecs.EncodedImage` values
+  (was PIL images): pass PIL images as arrays (``np.asarray(image)``), encoded as PNG, or encoded as
+  ``EncodedImage`` s, stored as they are (e.g., palette images, whose palette arrays don't keep).
 * Camera writers reject image codecs outside :class:`~ncore.data.camera_codecs.ImageEncoding.Codec` and store the
   normalized codec name (e.g., ``"jpg"`` as ``"jpeg"``).
 

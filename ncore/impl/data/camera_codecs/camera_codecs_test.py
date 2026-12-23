@@ -413,6 +413,18 @@ except UndecodableError as error:
     results["image_camera"].append(str(error))
 video_camera = loader.get_camera_sensor("video_camera", decoders={"video": FakeVideoDecoder()})
 results["video_camera"] = int(video_camera.get_image(0).to_numpy()[0, 0, 0])
+# Storing mask arrays encodes them with Pillow; encoded masks store without it
+import tempfile
+from ncore.data.v4 import MasksComponent, SequenceComponentGroupsWriter
+from ncore.impl.common.transformations import HalfClosedInterval
+
+writer = SequenceComponentGroupsWriter(UPath(tempfile.mkdtemp()), "seq", "seq", HalfClosedInterval(0, 10), {})
+masks_writer = writer.register_component_writer(MasksComponent.Writer, "default", "masks")
+try:
+    masks_writer.store_camera_masks("camera", {"ego": np.zeros((2, 3), dtype=bool)})
+except OptionalDependencyError as error:
+    results["mask_array"] = str(error)
+masks_writer.store_camera_masks("camera", {"ego": jpeg})
 print(json.dumps(results))
 """
 
@@ -443,6 +455,7 @@ def test_without_pillow(tmp_path: Path) -> None:
     assert results["to_pil_image"] == [f"Converting images to PIL images {hint}", True], results
     assert results["video"] is None and results["custom"] == 5
     assert results["video_camera"] == 0
+    assert results["mask_array"] == f"Storing mask arrays {hint}", results
     reason = f"The built-in image decoder {hint}"
     assert results["pil_support"] == [False, reason], results
     codec, error = results["image_camera"]

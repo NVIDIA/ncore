@@ -150,13 +150,14 @@ with the ``"image"`` decoder to their stored values, as :attr:`ImageForm.NATIVE`
    label = labels.get_label(timestamp_us).get_data()  # [H, W] / [H, W, C] of the label schema's dtype
 
 Masks are stored encoded, as frames: ``get_encoded_masks()`` (sensors) / ``get_camera_encoded_mask(s)(...)``
-(``MasksComponent.Reader``) return them as stored, and ``MasksComponent.Writer.store_camera_masks`` stores
-:class:`EncodedImage` values as they are (encode PIL images first, e.g. as PNG), so copies are byte-identical
-(palettes included):
+(``MasksComponent.Reader``) return them as stored. ``MasksComponent.Writer.store_camera_masks`` stores arrays
+encoded losslessly as PNG (bool, uint8 or uint16 masks; Pillow required, the ``pillow`` extra), and
+:class:`EncodedImage` values as they are, so copies are byte-identical (palettes included):
 
 .. code-block:: python
 
-   writer.store_camera_masks("camera_front", masks_reader.get_camera_encoded_masks("camera_front"))
+   writer.store_camera_masks("camera_front", {"ego": ego_mask})  # e.g., a bool [H, W] array
+   writer.store_camera_masks("camera_front", masks_reader.get_camera_encoded_masks("camera_front"))  # a copy
 
 Label reads (``get_data(decoders=...)``, ``get_labels_data``) return arrays of the decoder that decoded them, as camera
 reads: numpy arrays of raw labels and CPU decoders (``PILImageDecoder``, ``PyAVDecoder``; as NCore 20.1), GPU tensors of

@@ -98,3 +98,29 @@ class PILImageDecoder(ImageDecoder):
         array.flags.writeable = False
         return cast(DLPackArray, array)
 
+
+def _encode_png(array: np.ndarray, user: str) -> EncodedImage:
+    """Returns the array encoded losslessly as PNG with Pillow, as ``PIL.Image.fromarray(array).save(buffer,
+    format="png")`` encodes it (a trailing channel of size 1 dropped): bool [H, W] (bilevel), uint8 [H, W] / [H, W, 2 |
+    3 | 4] (gray, gray with alpha, RGB, RGBA), uint16 [H, W]. Raises ValueError for other arrays (their values don't
+    round-trip through PNG), :class:`~ncore.data.OptionalDependencyError` without Pillow (``user`` requires it).
+    """
+    shape, dtype = array.shape, array.dtype
+    if array.ndim == 3 and shape[-1] == 1:
+        array = array[..., 0]
+    channels = 1 if array.ndim == 2 else (shape[-1] if array.ndim == 3 else 0)
+    if not (
+        (dtype == np.bool_ and channels == 1)
+        or (dtype == np.uint8 and channels in (1, 2, 3, 4))
+        or (dtype == np.uint16 and channels == 1)
+    ):
+        raise ValueError(
+            f"Arrays encoded as PNG are bool [H, W], uint8 [H, W] / [H, W, 2 | 3 | 4] or uint16 [H, W] (a trailing "
+            f"channel of size 1 allowed), got {dtype} {shape}"
+        )
+    PILLOW.require(user)
+    import PIL.Image
+
+    with io.BytesIO() as buffer:
+        PIL.Image.fromarray(np.ascontiguousarray(array)).save(buffer, format="png")
+        return EncodedImage(buffer.getvalue(), ImageEncoding.Codec.PNG)
