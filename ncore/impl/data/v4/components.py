@@ -38,6 +38,7 @@ from typing import (
     Dict,
     Generator,
     Iterable,
+    Iterator,
     List,
     Literal,
     Mapping,
@@ -66,7 +67,7 @@ from ncore.impl.data import nodes, stores, types, util
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
 from ncore.impl.data.camera_codecs.decoders import CameraDecoders, ImageForm, video_decoder
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
-from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoEncoding, VideoPacket
+from ncore.impl.data.camera_codecs.video import EncodedVideo, EncodedVideoClip, VideoEncoding, VideoPacket
 from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
 from ncore.impl.data.compat import CameraKind
 from ncore.impl.data.itar import DEFAULT_INDEX_TAIL_READ_SIZE, IndexTailRetention, check_index_tail_retention
@@ -1820,13 +1821,13 @@ class _VideoStream:
             """Stores the video: its packets in decode order, starting with a keyframe, each with the frame it is
             (consumed lazily, holding two GOPs in memory at a time).
 
-            Packets with frame timestamps within the sequence time range are frames, stored by ``store_frame`` (with
-            their timestamps); the others are stored as decode-only packets where needed to decode frames. GOPs without
-            frames are dropped, except before open GOPs with frames. Leading frames of an open first GOP can't be
-            decoded and are decode-only.
+            Packets with frame timestamps are frames, stored by ``store_frame`` (with their timestamps); packets without
+            (None) are stored as decode-only packets where needed to decode frames. GOPs without frames are dropped,
+            except before open GOPs with frames. Leading frames of an open first GOP can't be decoded and are
+            decode-only. Raises ValueError for frames with timestamps outside of the sequence time range.
             """
             if self._video_attrs is not None:
-                raise ValueError("store_video() can only be called once")
+                raise ValueError("The video of a camera is stored once")
             if not codec_config:
                 raise ValueError("Missing codec configuration (parameter sets / sequence header)")
             # The stream's format is the one its configuration states, also in in-band configurations of packets
@@ -1860,11 +1861,15 @@ class _VideoStream:
                 decodable = previous is not None or packet.display_rank >= first_rank
                 frame_timestamps_us = None
                 timestamps = frame.frame_timestamps_us
-                if (
-                    timestamps is not None
-                    and decodable
-                    and all(int(timestamp_us) in self._sequence_timestamp_interval_us for timestamp_us in timestamps)
+                if timestamps is not None and not all(
+                    int(timestamp_us) in self._sequence_timestamp_interval_us for timestamp_us in timestamps
                 ):
+                    raise ValueError(
+                        f"The frame of display rank {packet.display_rank} ({[int(t) for t in timestamps]}) is outside "
+                        f"of the sequence time range {self._sequence_timestamp_interval_us} (make frames outside of it "
+                        "decode-only explicitly)"
+                    )
+                if timestamps is not None and decodable:
                     store_frame(frame, timestamps)
                     frame_timestamps_us = (int(timestamps[0]), int(timestamps[1]))
                 gop.append(self._StoredPacket(packet.data, frame_timestamps_us, packet.display_rank))
@@ -2163,6 +2168,49 @@ class _VideoStream:
             ]
 
 
+class _DisplayOrderData:
+    """Per-frame data given in display order (lazy iterables, one entry per frame of a video), taken by frame index as
+    the packets come in decode order: buffers only the entries of frames displayed before frames already taken (the
+    reorder within GOPs)"""
+
+    def __init__(self, frame_count: int, **iterables: Optional[Iterable[Any]]) -> None:
+        self._frame_count = frame_count
+        self._iterators = {name: iter(values) for name, values in iterables.items() if values is not None}
+        #: The entries read ahead, by frame index, and the number of entries read of each iterable
+        self._buffered: Dict[int, Dict[str, Any]] = {}
+        self._read = 0
+
+    def of_frame(self, index: int) -> Dict[str, Any]:
+        """The entries of a frame (by display index) of each iterable"""
+        if not self._iterators:
+            return {}
+        while self._read <= index:
+            entries = {}
+            for name, iterator in self._iterators.items():
+                entry = next(iterator, _MISSING)
+                if entry is _MISSING:
+                    raise ValueError(
+                        f"The {name} has {self._read} entries, but the video {self._frame_count} frames (one per frame)"
+                    )
+                entries[name] = entry
+            self._buffered[self._read] = entries
+            self._read += 1
+        return self._buffered.pop(index)
+
+    def checked(self, frames: Iterable[_T]) -> Iterator[_T]:
+        """The frames, then raises ValueError if an iterable has more entries than the video frames"""
+        yield from frames
+        for name, iterator in self._iterators.items():
+            if next(iterator, _MISSING) is not _MISSING:
+                raise ValueError(f"The {name} has more entries than the video's {self._frame_count} frames")
+
+
+#: The end of an iterator
+_MISSING = object()
+
+_T = TypeVar("_T")
+
+
 class CameraSensorComponent:
     """Camera sensor data component: cameras storing each frame as an encoded image (*image cameras*, component
     version v1) or the video bitstream of their recording as is (*video cameras*, component version v2: H.264 / HEVC /
@@ -2237,8 +2285,8 @@ class CameraSensorComponent:
         """Writer of video cameras: the camera's video bitstream as recorded (see :meth:`store_video`)"""
 
         @dataclass(frozen=True)
-        class Frame:
-            """A packet of the video to store, and the camera frame it is (see :meth:`store_video`)"""
+        class _Frame:
+            """A packet of the video to store, and the camera frame it is (see :meth:`_store_packets`)"""
 
             packet: VideoPacket
             #: Start / end timestamps of the frame [2] uint64 (None, or outside of the sequence time range: a
@@ -2264,24 +2312,71 @@ class CameraSensorComponent:
 
         def store_video(
             self,
-            encoding: VideoEncoding,
-            codec_config: bytes,
-            frames: Iterable[CameraSensorComponent.VideoWriter.Frame],
+            video: EncodedVideo,
+            *,
+            generic_data: Optional[Iterable[Optional[Dict[str, npt.NDArray[Any]]]]] = None,
+            generic_meta_data: Optional[Iterable[Optional[JsonDocumentLike]]] = None,
         ) -> "Self":
-            """Stores the camera's video: its packets in decode order, starting with a keyframe, each with the camera
-            frame it is (consumed lazily, holding two GOPs in memory at a time).
+            """Stores the camera's video (e.g., of a container file, see
+            :meth:`~ncore.data.camera_codecs.EncodedVideo.create`) with the timestamps of its frames and the frames to
+            store (:meth:`~ncore.data.camera_codecs.EncodedVideo.with_frame_timestamps`).
 
-            Packets with frame timestamps within the sequence time range are frames of the camera; the others are
-            stored as decode-only packets where needed to decode frames. GOPs without frames are dropped, except before
-            open GOPs with frames. Leading frames of an open first GOP can't be decoded and are decode-only.
+            .. code-block:: python
+
+                video = EncodedVideo.create("camera_front.mp4")
+                writer.store_video(video.with_frame_timestamps(frame_timestamps_us))
+
+            The kept frames are frames of the camera; the decode-only ones are stored where needed to decode them. GOPs
+            without frames are dropped, except before open GOPs with frames; leading frames of an open first GOP can't
+            be decoded and are decode-only. Override the colour description the stream states (e.g., its sample range)
+            with :meth:`~ncore.data.camera_codecs.EncodedVideo.with_color`. The packets and per-frame data are consumed
+            lazily (holding two GOPs in memory at a time).
 
             Args:
-                encoding: The encoding of the video
-                codec_config: H.264 / HEVC parameter sets (Annex B), AV1 sequence header OBU
-                frames: The packets of the video in decode order, each with the camera frame it is (if any: see above)
-            """
+                video: The camera's video, with frame timestamps
+                generic_data: Generic data of each frame of the video in display order, one entry per frame (aligned
+                    with the frame timestamps; the entries of decode-only frames are ignored). None: none
+                generic_meta_data: Meta-data of each frame of the video in display order, as ``generic_data``
 
-            def store_frame(frame: CameraSensorComponent.VideoWriter.Frame, timestamps: npt.NDArray[np.uint64]) -> None:
+            The frames kept are the ones within ``keep`` of the frame timestamps, by default the sequence time range of
+            the writer. Raises ValueError for videos without frame timestamps, kept frames outside of the sequence time
+            range (naming the frame), videos of which no frame is kept (naming the ranges), per-frame data of fewer /
+            more entries than frames, and videos video cameras don't store (other than 4:2:0 video of 8, 10 or 12
+            bits).
+            """
+            interval = self._sequence_timestamp_interval_us
+            rows = video._kept_timestamps(interval)
+            data = _DisplayOrderData(len(rows), generic_data=generic_data, generic_meta_data=generic_meta_data)
+
+            def frame(
+                packet: VideoPacket, index: int, timestamps: Optional[npt.NDArray[np.uint64]]
+            ) -> CameraSensorComponent.VideoWriter._Frame:
+                if timestamps is not None and not (int(timestamps[0]) in interval and int(timestamps[1]) in interval):
+                    raise ValueError(
+                        f"Frame {index} (display order) [{int(timestamps[0])}, {int(timestamps[1])}] is kept but "
+                        f"outside of the sequence time range {interval} (keep only frames of the sequence: "
+                        "with_frame_timestamps(..., keep=None))"
+                    )
+                per_frame = data.of_frame(index)
+                return CameraSensorComponent.VideoWriter._Frame(
+                    packet, timestamps, per_frame.get("generic_data"), per_frame.get("generic_meta_data")
+                )
+
+            frames = (frame(packet, index, timestamps) for packet, index, timestamps in video._timestamped_frames(rows))
+            return self._store_packets(video.encoding, video.codec_config, data.checked(frames))
+
+        def _store_packets(
+            self,
+            encoding: VideoEncoding,
+            codec_config: bytes,
+            frames: Iterable[CameraSensorComponent.VideoWriter._Frame],
+        ) -> "Self":
+            """Stores the camera's video: its packets in decode order, starting with a keyframe, each with the camera
+            frame it is (consumed lazily, holding two GOPs in memory at a time; see :meth:`store_video`)"""
+
+            def store_frame(
+                frame: CameraSensorComponent.VideoWriter._Frame, timestamps: npt.NDArray[np.uint64]
+            ) -> None:
                 self._store_base_frame(timestamps, frame.generic_data, frame.generic_meta_data)
 
             # Video cameras store 4:2:0 video (their decoded reads convert it to RGB)

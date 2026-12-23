@@ -13,63 +13,66 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Video encodings, packets and encoded video clips of video cameras (documented in :mod:`ncore.data.camera_codecs`)"""
+"""Video encodings, packets, encoded videos and encoded video clips of video cameras (documented in
+:mod:`ncore.data.camera_codecs`)"""
 
 from __future__ import annotations
 
-import enum
+import collections.abc
+import dataclasses
+import itertools
+import os
 
 from dataclasses import dataclass, field
-from typing import Iterator, List, NamedTuple, Protocol, Tuple, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Iterable,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Protocol,
+    Sequence,
+    Tuple,
+    TypeVar,
+    Union,
+    cast,
+)
 
-from ncore.impl.data.camera_codecs import bitstream
+import numpy as np
+
+from upath import UPath
+
+from ncore.impl.common.transformations import HalfClosedInterval
+from ncore.impl.data.camera_codecs import bitstream, video_formats
 from ncore.impl.data.camera_codecs.support import DecoderSupport, ImageForm
 from ncore.impl.data.json_types import JsonDocument
 from ncore.impl.data.types import DLPackArray
+
+
+if TYPE_CHECKING:
+    import numpy.typing as npt
 
 
 @dataclass(frozen=True)
 class VideoEncoding:
     """The encoding of the video of a video camera"""
 
-    class Codec(str, enum.Enum):
-        """Video codecs (values as stored)"""
-
-        H264 = "h264"
-        HEVC = "hevc"
-        AV1 = "av1"
-
-    class ChromaFormat(str, enum.Enum):
-        """Chroma subsampling of video frames (values as stored; video cameras store 4:2:0 video)"""
-
-        MONO = "mono"
-        YUV420 = "yuv420"
-        YUV422 = "yuv422"
-        YUV444 = "yuv444"
+    #: Video codecs (stored by name)
+    Codec = video_formats.Codec
+    #: Chroma subsampling of video frames (stored by name; video cameras store 4:2:0 video)
+    ChromaFormat = video_formats.ChromaFormat
 
     @dataclass(frozen=True)
     class Color:
         """The colour description of a video as stated by its stream (see :meth:`parse`)"""
 
-        class Matrix(str, enum.Enum):
-            """The YUV to RGB matrix (values as stored)"""
-
-            BT709 = "bt709"
-            BT601 = "bt601"
-            #: The identity matrix: RGB coded as YUV 4:4:4 (Y = G, U = B, V = R, e.g. of sRGB AV1 streams); the YUV to RGB
-            #: conversion doesn't convert it
-            IDENTITY = "identity"
-            #: Not stated by the stream, or another matrix
-            UNSPECIFIED = "unspecified"
-
-        class Range(str, enum.Enum):
-            """The value range of the YUV samples (values as stored)"""
-
-            #: Luma in [16, 235], chroma in [16, 240] (8-bit), the usual range of camera video
-            LIMITED = "limited"
-            #: Samples in [0, 255] (8-bit)
-            FULL = "full"
-            UNSPECIFIED = "unspecified"
+        #: The YUV to RGB matrix (stored by name)
+        Matrix = video_formats.Matrix
+        #: The value range of the YUV samples (stored by name)
+        Range = video_formats.Range
 
         matrix: VideoEncoding.Color.Matrix = Matrix.UNSPECIFIED
         sample_range: VideoEncoding.Color.Range = Range.UNSPECIFIED
@@ -85,9 +88,9 @@ class VideoEncoding:
         return f"{self.codec.value} {self.width}x{self.height} {self.chroma_format.value} {self.bit_depth}-bit"
 
     @staticmethod
-    def split_codec_config(codec: VideoEncoding.Codec, first_packet: bytes) -> Tuple[bytes, bytes]:
-        """Splits the first packet of a video, as demuxed from containers (e.g., MP4), into (codec configuration,
-        packet), as :meth:`~ncore.data.v4.CameraSensorComponent.VideoWriter.store_video` takes them.
+    def _split_codec_config(codec: VideoEncoding.Codec, first_packet: bytes) -> Tuple[bytes, bytes]:
+        """Splits the first packet of a video, as demuxed from containers (e.g., MP4) or output by encoders, into (codec
+        configuration, packet) (see :meth:`EncodedVideo.of_packets`).
 
         H.264 / HEVC (Annex B): the parameter sets, wherever they are in the packet (encoders commonly place access
         unit delimiters or SEI units first, which stay in the packet, in order). AV1: the sequence header OBU (the
@@ -168,12 +171,12 @@ class VideoEncoding:
     def _to_attrs(self) -> JsonDocument:
         """Returns the encoding as stored (attributes of video cameras, see :ref:`data_formats`)"""
         return {
-            "codec": self.codec.value,
+            "codec": self.codec.name,
             "width": self.width,
             "height": self.height,
-            "chroma_format": self.chroma_format.value,
+            "chroma_format": self.chroma_format.name,
             "bit_depth": self.bit_depth,
-            "color": {"matrix": self.color.matrix.value, "range": self.color.sample_range.value},
+            "color": {"matrix": self.color.matrix.name, "range": self.color.sample_range.name},
         }
 
     @staticmethod
@@ -181,12 +184,15 @@ class VideoEncoding:
         """Returns the encoding of stored attributes (see :meth:`_to_attrs`)"""
         color = cast(JsonDocument, attrs["color"])
         return VideoEncoding(
-            VideoEncoding.Codec(attrs["codec"]),
+            video_formats.resolve_name(VideoEncoding.Codec, cast(str, attrs["codec"])),
             cast(int, attrs["width"]),
             cast(int, attrs["height"]),
-            VideoEncoding.ChromaFormat(attrs["chroma_format"]),
+            video_formats.resolve_name(VideoEncoding.ChromaFormat, cast(str, attrs["chroma_format"])),
             cast(int, attrs["bit_depth"]),
-            VideoEncoding.Color(VideoEncoding.Color.Matrix(color["matrix"]), VideoEncoding.Color.Range(color["range"])),
+            VideoEncoding.Color(
+                video_formats.resolve_name(VideoEncoding.Color.Matrix, cast(str, color["matrix"])),
+                video_formats.resolve_name(VideoEncoding.Color.Range, cast(str, color["range"])),
+            ),
         )
 
 
@@ -228,6 +234,308 @@ class EncodedVideoClip:
         frames = {packet.frame_index for packet in self.packets if packet.frame_index >= 0}
         if list(wanted) != sorted(set(wanted)) or not frames.issuperset(wanted):
             raise ValueError(f"Wanted frames {wanted} are not ascending frames of the clip's packets")
+
+
+class _Packets:
+    """The packets of a video of :meth:`EncodedVideo.of_packets`: the first one read up front (its codec configuration
+    split off), the others as iterated. Sequences and callables are iterated anew per pass; other iterables (e.g.,
+    generators) once."""
+
+    def __init__(self, source: Any, codec_config: Optional[bytes]) -> None:
+        self._factory: Optional[Callable[[], Iterator[VideoPacket]]]
+        #: The number of packets, if known (sequences)
+        self.count: Optional[int] = None
+        if isinstance(source, collections.abc.Sequence):
+            self._factory, self.count = (lambda: iter(source)), len(source)
+        elif callable(source):
+            self._factory = lambda: iter(source())
+        else:
+            self._factory = None
+        iterator = self._factory() if self._factory is not None else iter(source)
+        first = next(iterator, None)
+        if first is None:
+            raise ValueError("The video has no packets")
+        if not first.is_keyframe:
+            raise ValueError("The first packet of a video must be a keyframe")
+        if codec_config is None:
+            codec_config, data = _split_off_codec_config(first.data)
+            first = dataclasses.replace(first, data=data)
+        #: The codec configuration of the video
+        self.codec_config: bytes = codec_config
+        self._first = first
+        self._pending: Optional[Iterator[VideoPacket]] = iterator
+
+    def __call__(self) -> Iterator[VideoPacket]:
+        iterator, self._pending = self._pending, None
+        if iterator is None:
+            if self._factory is None:
+                raise ValueError(
+                    "The packets of the video (a one-shot iterator) were read already: pass a sequence or a callable "
+                    "returning the packets to read them more than once"
+                )
+            iterator = self._factory()
+            next(iterator, None)  # (the first packet, read up front)
+        return itertools.chain([self._first], iterator)
+
+
+class EncodedVideo:
+    """An encoded video stream: its encoding, codec configuration and packets (in decode order, with display ranks), as
+    video cameras store it, without re-encoding.
+
+    Created from a container file (:meth:`create`, e.g., an MP4 file) or the packets of an encoder or demuxer
+    (:meth:`of_packets`); the timestamps of its frames (the packets in display order) and the frames to store are
+    attached with :meth:`with_frame_timestamps`, and it is stored with ``CameraSensorComponent.VideoWriter.store_video``.
+    :meth:`with_color` overrides the colour description the stream states (e.g., its sample range).
+
+    .. code-block:: python
+
+        # frames within the sequence time range are stored, the others decode-only
+        video = EncodedVideo.create("camera_front.mp4").with_frame_timestamps(frame_timestamps_us)
+        writer.store_video(video)
+
+    The packets are read when iterated (:meth:`packets`, stores): container files and re-iterable packet sources per
+    pass, one packet in memory at a time.
+    """
+
+    def __init__(
+        self,
+        encoding: VideoEncoding,
+        codec_config: bytes,
+        packets: Callable[[], Iterator[VideoPacket]],
+        packet_count: Optional[int] = None,
+        frame_timestamps_us: Optional[npt.NDArray[np.int64]] = None,
+        keep: Optional[HalfClosedInterval] = None,
+    ) -> None:
+        """Internal: create encoded videos with :meth:`create` / :meth:`of_packets`"""
+        #: The encoding of the video (of the format its codec configuration states)
+        self.encoding = encoding
+        #: Parameter sets (H.264 / HEVC, Annex B) / sequence header (AV1)
+        self.codec_config = codec_config
+        self._read_packets = packets
+        #: The number of packets, if known before reading them (container files, sequences of packets)
+        self._packet_count = packet_count
+        #: The start / end timestamps [N, 2] int64 of the frames in display order, see :meth:`with_frame_timestamps`
+        #: (None: not attached), and the frames to keep (None: the writer's sequence time range), resolved when stored
+        #: (:meth:`_kept_timestamps`)
+        self._frame_timestamps_us = frame_timestamps_us
+        self._keep = keep
+
+    def __repr__(self) -> str:
+        count = "" if self._packet_count is None else f", {self._packet_count} packets"
+        return f"EncodedVideo({self.encoding}{count})"
+
+    @classmethod
+    def create(cls, path: Union[str, os.PathLike, UPath]) -> EncodedVideo:
+        """Returns the encoded video of a container file (e.g., MP4, MKV), demuxed with PyNvVideoCodec's demuxer (the
+        ``nvdec`` extra, no GPU needed) or, without it, PyAV's (the ``pyav`` extra); both give the same packets byte for
+        byte (raises :class:`~ncore.data.OptionalDependencyError`, an ImportError, without either). The container is
+        read once for the encoding and the display order of the packets (the ranks of their presentation timestamps),
+        and once per :meth:`packets` streaming the packets (one in memory at a time): the file must stay unchanged until
+        the video is stored (e.g., encoders write each video to a path of its own).
+
+        Args:
+            path: The container file: a local file (str, ``pathlib`` or local ``UPath`` path)
+
+        Raises ValueError for remote paths, streams of other codecs, without packets, or with packets without
+        presentation timestamps (their display order is unknown); reading the packets raises ValueError if the file
+        changed since (size, modification time, number of packets).
+        """
+        from ncore.impl.data.camera_codecs.demux import demux_file
+        from ncore.impl.data.util import local_file_path
+
+        return demux_file(local_file_path(path))
+
+    @classmethod
+    def of_packets(
+        cls,
+        packets: Union[Sequence[VideoPacket], Callable[[], Iterable[VideoPacket]], Iterable[VideoPacket]],
+        *,
+        codec_config: Optional[bytes] = None,
+    ) -> EncodedVideo:
+        """Returns the encoded video of the packets of an encoder or demuxer (e.g., of an encoder library). Only the
+        first packet is read up front (the codec, encoding and codec configuration are the ones its configuration
+        states); the others are read when iterated, i.e. while stored: they don't need to fit into memory.
+
+        .. code-block:: python
+
+            # packets of an encoder in decode order: data, keyframe flag, display rank: the frame's position in display
+            # order (0 to N - 1). Presentation timestamps of any time base (e.g., 1/90000) rank by sorting:
+            pts = [int(p.pts) for p in encoded]
+            rank = {timestamp: index for index, timestamp in enumerate(sorted(pts))}
+            video = EncodedVideo.of_packets([VideoPacket(bytes(p), p.is_keyframe, rank[int(p.pts)]) for p in encoded])
+
+        Args:
+            packets: The packets in decode order (H.264 / HEVC: Annex B, AV1: OBUs), each with the position of its frame
+                in display order (``display_rank``: 0 to N - 1, each once; not a presentation timestamp). A sequence or a callable returning the packets
+                is read once per pass (:meth:`packets`, stores); other iterables (e.g., generators) once only: the
+                video is then stored once.
+            codec_config: H.264 / HEVC parameter sets (Annex B), AV1 sequence header OBU (None: split off the first
+                packet, which carries them as encoders and demuxers output it)
+
+        Raises ValueError for streams of no H.264, HEVC or AV1 codec configuration, videos without packets, and first
+        packets that aren't keyframes; stores raise for display ranks that aren't 0 to N - 1 once each.
+        """
+        source = _Packets(packets, codec_config)
+        return cls(_stated_encoding(source.codec_config), source.codec_config, source, source.count)
+
+    def packets(self) -> Iterator[VideoPacket]:
+        """Returns the packets of the video in decode order, with their display ranks (read lazily, one packet in memory;
+        videos of one-shot iterators: once only)"""
+        return self._read_packets()
+
+    def with_color(
+        self,
+        *,
+        matrix: Optional[VideoEncoding.Color.Matrix] = None,
+        sample_range: Optional[VideoEncoding.Color.Range] = None,
+    ) -> EncodedVideo:
+        """Returns the video with another colour description than the stream states (stored as the camera's), e.g., of
+        streams of full range samples stating limited range:
+
+        .. code-block:: python
+
+            video = EncodedVideo.create("camera_front.mp4").with_color(sample_range=VideoEncoding.Color.Range.FULL)
+
+        Args:
+            matrix: The YUV matrix (None: unchanged)
+            sample_range: The sample range (None: unchanged)
+        """
+        color = self.encoding.color
+        color = dataclasses.replace(
+            color,
+            matrix=color.matrix if matrix is None else VideoEncoding.Color.Matrix(matrix),
+            sample_range=color.sample_range if sample_range is None else VideoEncoding.Color.Range(sample_range),
+        )
+        return self._replace(encoding=dataclasses.replace(self.encoding, color=color))
+
+    def with_frame_timestamps(
+        self, frame_timestamps_us: npt.ArrayLike, *, keep: Optional[HalfClosedInterval] = None
+    ) -> EncodedVideo:
+        """Returns the video with the start / end timestamps of its frames (its packets in display order) and the frames
+        to store.
+
+        .. code-block:: python
+
+            # all frames of the recording; frames not fully within the writer's sequence time range are decode-only
+            video = video.with_frame_timestamps(frame_timestamps_us)
+
+        Args:
+            frame_timestamps_us: The start / end timestamps [N, 2] of all frames in display order, one row per packet.
+                Integers of any dtype; the timestamps of frames not kept may be negative.
+            keep: The frames to store: frames whose start and end lie in ``keep`` (a half-closed
+                :class:`~ncore.geometry.HalfClosedInterval`) are kept, all others (also frames straddling its bounds) are
+                decode-only packets, stored where needed to decode the kept frames. None (default): the sequence time
+                range of the writer storing the video. Writers raise for kept frames outside of their sequence time
+                range.
+
+        Raises TypeError for ``keep`` of another type than ``HalfClosedInterval``, ValueError for timestamps of another
+        shape or a non-integer dtype, and of another number of frames than packets (if known; else stores raise).
+        Stores raise for kept frames of negative timestamps or ending before they start, and for videos of which they
+        keep no frame.
+        """
+        timestamps = np.asarray(frame_timestamps_us)
+        if timestamps.ndim != 2 or timestamps.shape[1] != 2:
+            raise ValueError(f"frame_timestamps_us must have shape (N, 2), got shape {timestamps.shape}")
+        if not np.issubdtype(timestamps.dtype, np.integer):
+            raise ValueError(f"frame_timestamps_us must be of an integer dtype, got {timestamps.dtype}")
+        if keep is not None and not isinstance(keep, HalfClosedInterval):
+            raise TypeError(f"keep must be a HalfClosedInterval (or None: the sequence time range), got {keep!r}")
+        if self._packet_count is not None and len(timestamps) != self._packet_count:
+            raise ValueError(f"The video has {self._packet_count} frames, got the timestamps of {len(timestamps)}")
+        if timestamps.dtype == np.uint64 and len(timestamps) and int(timestamps.max()) > np.iinfo(np.int64).max:
+            raise ValueError("The timestamps exceed the range of int64")
+        return self._replace(frame_timestamps_us=timestamps.astype(np.int64), keep=keep)
+
+    def _kept_timestamps(self, sequence_range: HalfClosedInterval) -> List[Optional[npt.NDArray[np.uint64]]]:
+        """The timestamps [2] uint64 of the frames in display order to store (None per decode-only frame): of the
+        frames whose start and end lie in ``keep`` (None: the sequence time range). ValueError without timestamps,
+        for kept frames ending before they start, and if no frame is kept (naming the ranges: e.g., timestamps in
+        nanoseconds)."""
+        timestamps = self._frame_timestamps_us
+        if timestamps is None:
+            raise ValueError("The video has no frame timestamps: attach them with with_frame_timestamps()")
+        keep = sequence_range if self._keep is None else self._keep
+        rows: List[Optional[npt.NDArray[np.uint64]]] = []
+        for index, (start, end) in enumerate(timestamps.tolist()):
+            if not (start in keep and end in keep):
+                rows.append(None)
+                continue
+            if start < 0 or end < start:
+                raise ValueError(
+                    f"Frame {index} (display order) has invalid timestamps [{start}, {end}] (negative, or ending "
+                    "before it starts)"
+                )
+            rows.append(np.array([start, end], dtype=np.uint64))
+        if all(row is None for row in rows):
+            span = f"[{int(timestamps.min())}, {int(timestamps.max())}]" if len(timestamps) else "none"
+            raise ValueError(
+                f"No frame of the video is kept: its timestamps span {span}, keep is {keep} (the sequence time range "
+                f"{sequence_range}{'' if self._keep is None else ', keep given'}; timestamps in microseconds?)"
+            )
+        return rows
+
+    def _replace(self, **changes: Any) -> EncodedVideo:
+        """The video with other attributes (encoding, timestamps, ...)"""
+        attributes = {name.lstrip("_"): value for name, value in vars(self).items() if name != "_read_packets"}
+        attributes["packets"] = self._read_packets
+        attributes.update(changes)
+        return type(self)(**attributes)
+
+    def _timestamped_frames(
+        self, rows: Sequence[Optional[npt.NDArray[np.uint64]]]
+    ) -> Iterator[Tuple[VideoPacket, int, Optional[npt.NDArray[np.uint64]]]]:
+        """The packets in decode order with the index of their frame (display order) and its start / end timestamps
+        ``rows[index]`` (None: decode-only; see :meth:`_kept_timestamps`)"""
+        return ((packet, index, rows[index]) for packet, index in self._frames(range(len(rows))))
+
+    def _frames(self, timestamps: Sequence[_TimestampT]) -> Iterator[Tuple[VideoPacket, _TimestampT]]:
+        """The packets of the video in decode order (read lazily), each with the timestamp(s) of its frame: the
+        ``display_rank``-th frame displayed, ``timestamps[display_rank]``. Raises ValueError (as the packets are read)
+        for display ranks outside of [0, N) or repeated, and videos of another number of packets than ``timestamps``."""
+        frame_count, seen = len(timestamps), set()
+        for packet in self.packets():
+            rank = packet.display_rank
+            if not 0 <= rank < frame_count:
+                raise ValueError(
+                    f"The display rank {rank} of a packet is outside of [0, {frame_count}): the display ranks of the "
+                    f"packets are 0 to N - 1, one per frame, and the video has {frame_count} frame timestamps "
+                    "(presentation timestamps aren't display ranks: rank them, see EncodedVideo.of_packets)"
+                )
+            if rank in seen:
+                raise ValueError(f"The display rank {rank} is the rank of more than one packet")
+            seen.add(rank)
+            yield packet, timestamps[rank]
+        if len(seen) != frame_count:
+            raise ValueError(f"The video has {len(seen)} packets, but {frame_count} frame timestamps")
+
+
+#: The timestamp(s) of the frames of :meth:`EncodedVideo._frames` (of any type)
+_TimestampT = TypeVar("_TimestampT")
+
+
+def _split_off_codec_config(first_packet: bytes) -> Tuple[bytes, bytes]:
+    """(codec configuration, packet) of the first packet of a stream of any codec (ValueError for streams of no H.264,
+    HEVC or AV1 configuration)"""
+    for codec in (VideoEncoding.Codec.H264, VideoEncoding.Codec.HEVC, VideoEncoding.Codec.AV1):
+        try:
+            codec_config, packet = VideoEncoding._split_codec_config(codec, first_packet)
+            VideoEncoding.parse(codec, codec_config)
+            return codec_config, packet
+        except ValueError:
+            continue
+    raise ValueError(
+        "The first packet carries no H.264 / HEVC parameter sets or AV1 sequence header: pass the codec_config"
+    )
+
+
+def _stated_encoding(codec_config: bytes) -> VideoEncoding:
+    """The encoding a codec configuration states, of the codec whose configuration it is"""
+    for codec in VideoEncoding.Codec:
+        try:
+            return VideoEncoding.parse(codec, codec_config)
+        except ValueError:
+            continue
+    raise ValueError("The codec configuration is of no H.264, HEVC or AV1 stream (no SPS / sequence header)")
 
 
 class VideoDecoder(Protocol):

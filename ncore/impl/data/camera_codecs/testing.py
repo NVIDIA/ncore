@@ -176,13 +176,13 @@ def write_image_and_video_camera_sequence(
             generic_meta_data={},
         )
     frames = [
-        CameraSensorComponent.VideoWriter.Frame(
+        CameraSensorComponent.VideoWriter._Frame(
             VideoPacket(b"p%d" % rank, rank in keyframe_ranks, rank),
             np.array([rank * 1_000, rank * 1_000 + 1], dtype=np.uint64),
         )
         for rank in video_display_ranks
     ]
-    writer.register_component_writer(CameraSensorComponent.VideoWriter, "video_camera").store_video(
+    writer.register_component_writer(CameraSensorComponent.VideoWriter, "video_camera")._store_packets(
         H264_8X4_ENCODING, H264_8X4_CONFIG, frames
     )
     return writer.finalize()
@@ -238,7 +238,7 @@ def lossless_hevc_clip(
         packets += context.encode(frame)
     packets += context.encode(None)
     first = bytes(packets[0])
-    codec_config, first = VideoEncoding.split_codec_config(VideoEncoding.Codec.HEVC, first)
+    codec_config, first = VideoEncoding._split_codec_config(VideoEncoding.Codec.HEVC, first)
     encoding = VideoEncoding.parse(VideoEncoding.Codec.HEVC, codec_config)
     assert (encoding.chroma_format, encoding.bit_depth) == (chroma_format, bit_depth), encoding
     if identity_matrix:

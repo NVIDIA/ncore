@@ -32,7 +32,7 @@ from python.runfiles import Runfiles
 from upath import UPath
 
 from ncore.data import CameraKind, OpenCVPinholeCameraModelParameters, ShutterType
-from ncore.data.camera_codecs import DemuxedVideo, VideoEncoding
+from ncore.data.camera_codecs import EncodedVideo, VideoEncoding
 from ncore.data.v4 import (
     CameraSensorComponent,
     ComponentGroupAssignments,
@@ -231,7 +231,7 @@ def test_decoded_images_equal_simple_decoder(video: str) -> None:
     """The images are bit-equal to the images the converter decoded before (SimpleDecoder indexing, correct with the
     locked PyNvVideoCodec), also of streams with B-frames"""
     path = _testdata(video)
-    ranks = DemuxedVideo.create(path).display_ranks
+    ranks = [packet.display_rank for packet in EncodedVideo.create(path).packets()]
     assert list(ranks) != sorted(ranks)  # B-frames
     nvc: Any = PyNvVideoCodec
     simple = nvc.SimpleDecoder(str(path), use_device_memory=False, output_color_type=nvc.OutputColorType.RGB)

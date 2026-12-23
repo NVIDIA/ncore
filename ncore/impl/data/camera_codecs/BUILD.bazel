@@ -28,6 +28,7 @@ py_library(
         "cuda.py",
         "decoded_images.py",
         "decoders.py",
+        "demux.py",
         "image.py",
         "native.py",
         "nvdec.py",
@@ -39,9 +40,11 @@ py_library(
         "yuv.py",
     ],
     deps = [
+        ":pylib_video_formats",
         "//ncore/impl/common:pylib_async_util",
         "//ncore/impl/common:pylib_optional_deps",
         "//ncore/impl/common:pylib_support",
+        "//ncore/impl/common:pylib_transformations",
         "//ncore/impl/data:pylib_json_types",
         "//ncore/impl/data:pylib_types",
         "//ncore/impl/data:pylib_util",
@@ -54,6 +57,12 @@ py_library(
         requirement("typing_extensions"),
         requirement("universal_pathlib"),
     ],
+)
+
+# The video format enums (a leaf: imports nothing of NCore, also used by the label schema of ncore.impl.data.types)
+py_library(
+    name = "pylib_video_formats",
+    srcs = ["video_formats.py"],
 )
 
 pytest_test(
@@ -160,9 +169,28 @@ pytest_test(
         ":pylib",
         "//ncore/data/camera_codecs:pylib",
         requirement("numpy"),
-        # The optional dependency of the NVDEC decoder and demuxer, the "nvdec" extra
+        # The optional dependencies of the demuxers: the "nvdec" and "pyav" extras
         requirement("PyNvVideoCodec"),
+        requirement("av"),
         requirement("universal_pathlib"),
+        "@rules_python//python/runfiles",
+    ],
+)
+
+pytest_test(
+    name = "pytest_demux_pyav",
+    srcs = ["demux_pyav_test.py"],
+    data = [
+        "@test-data-video//:containers",
+        "@test-data-video//:fixtures",
+    ],
+    deps = [
+        "//ncore/impl/common:pylib_optional_deps",
+        ":pylib",
+        "//ncore/data/camera_codecs:pylib",
+        requirement("numpy"),
+        # The PyAV demuxer only (the "pyav" extra, no PyNvVideoCodec)
+        requirement("av"),
         "@rules_python//python/runfiles",
     ],
 )

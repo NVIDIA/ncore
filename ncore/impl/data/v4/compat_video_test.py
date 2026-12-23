@@ -358,12 +358,12 @@ def _store_cameras(
                 EncodedImage(png.getvalue(), ImageEncoding(ImageEncoding.Codec.PNG)), np.array([0, 1], dtype=np.uint64)
             )
         else:
-            frame = CameraSensorComponent.VideoWriter.Frame(
+            frame = CameraSensorComponent.VideoWriter._Frame(
                 VideoPacket(b"p0", True, 0), np.array([0, 1], dtype=np.uint64)
             )
             writer.register_component_writer(
                 CameraSensorComponent.VideoWriter, camera_id, group_name=f"cameras-{index}"
-            ).store_video(ENCODING, CONFIG, [frame])
+            )._store_packets(ENCODING, CONFIG, [frame])
         stores += writer.finalize()
     return SequenceComponentGroupsReader(stores)
 

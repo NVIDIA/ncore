@@ -14,29 +14,32 @@
 # limitations under the License.
 
 """NVIDIA's video codec library PyNvVideoCodec (installed with the ``nvdec`` extra of the package, imported on use):
-the built-in NVDEC video decoder (decodes on NVIDIA GPUs), and the demuxing of container files to the packets video
-cameras store (no GPU needed)"""
+the built-in NVDEC video decoder (decodes on NVIDIA GPUs; demuxing container files with its demuxer: ``demux.py``)"""
 
 from __future__ import annotations
 
-import ctypes
-import functools
-import os
 import threading
 
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, Union
+from typing import (
+    Any,
+    Dict,
+    List,
+    Optional,
+    Tuple,
+)
 
 import numpy as np
-
-from upath import UPath
 
 from ncore.impl.common.optional_deps import NVDEC, TORCH
 from ncore.impl.data.camera_codecs.cuda import FORK_GUARD
 from ncore.impl.data.camera_codecs.support import DecoderSupport, ImageForm
-from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoDecoder, VideoEncoding, VideoPacket
+from ncore.impl.data.camera_codecs.video import (
+    EncodedVideoClip,
+    VideoDecoder,
+    VideoEncoding,
+)
 from ncore.impl.data.camera_codecs.yuv import YuvToRgb, rgb8_support
 from ncore.impl.data.types import DLPackArray
-from ncore.impl.data.util import local_file_path
 
 
 class PyNvVideoCodecDecoder(VideoDecoder):
@@ -321,91 +324,3 @@ class PyNvVideoCodecDecoder(VideoDecoder):
                 return shifted.cpu().numpy().astype(np.uint16)
             image = shifted.to(getattr(torch, "uint16", torch.int16)).contiguous()
         return image if self._device_output else image.cpu().numpy()
-
-
-class DemuxedVideo:
-    """The video stream of a container file (e.g., MP4), as video cameras store it, without re-encoding (see
-    :meth:`create`).
-
-    Reads the container once for the encoding and the display order of the frames (stable ranks of the presentation
-    timestamps), and once per :meth:`packets` streaming the packets.
-    """
-
-    #: The codecs of PyNvVideoCodec's codec ids (cudaVideoCodec member names)
-    _CODECS = {"H264": VideoEncoding.Codec.H264, "HEVC": VideoEncoding.Codec.HEVC, "AV1": VideoEncoding.Codec.AV1}
-    #: FFmpeg's timestamp of packets without one (AV_NOPTS_VALUE)
-    _AV_NOPTS_VALUE = -(2**63)
-
-    @classmethod
-    def create(cls, path: Union[str, os.PathLike, UPath]) -> DemuxedVideo:
-        """Returns the demuxed video stream of a container file, demuxed with PyNvVideoCodec's demuxer, which needs no
-        GPU (raises ImportError without the ``nvdec`` extra).
-
-        Args:
-            path: The container file: a local file (str, ``pathlib`` or local ``UPath`` path)
-
-        .. code-block:: python
-
-            video = DemuxedVideo.create("camera_front.mp4")
-            frames = (
-                CameraSensorComponent.VideoWriter.Frame(packet, timestamps_of_rank(packet.display_rank))
-                for packet in video.packets()
-            )
-            writer.store_video(video.encoding, video.codec_config, frames)
-
-        Raises ValueError for remote paths, streams of other codecs, without packets, or with packets without
-        presentation timestamps (their display order is unknown).
-        """
-        return cls(local_file_path(path))
-
-    def __init__(self, path: str) -> None:
-        """Demuxes a local file (see :meth:`create`)"""
-        NVDEC.require("Demuxing videos")
-        self._path = path
-        # One pass over the container for the codec, the first packet and the presentation timestamps
-        demuxer = NVDEC.module().CreateDemuxer(path)
-        codec_id = demuxer.GetNvCodecId()
-        codec = DemuxedVideo._CODECS.get(str(codec_id).split(".")[-1])
-        if codec is None:
-            raise ValueError(f"Unsupported video codec {codec_id} of {path}")
-        first: Optional[bytes] = None
-        pts: List[int] = []
-        for data, _, timestamp in self._demux(demuxer):
-            first = data() if first is None else first
-            pts.append(timestamp)
-        # Closes the file (PyNvVideoCodec's demuxers have no close())
-        del demuxer
-        if first is None:
-            raise ValueError(f"No video packets in {path}")
-        #: Parameter sets (H.264 / HEVC, Annex B) / sequence header (AV1), split off the first packet
-        self.codec_config: bytes
-        self.codec_config, self._first_packet = VideoEncoding.split_codec_config(codec, first)
-        #: The encoding the codec configuration states (PyNvVideoCodec's demuxer reports 8 bits also of 10-bit streams)
-        self.encoding = VideoEncoding.parse(codec, self.codec_config)
-        #: The display rank of each packet, in decode order
-        self.display_ranks = np.empty(len(pts), dtype=np.int64)
-        self.display_ranks[np.argsort(pts, kind="stable")] = np.arange(len(pts))
-
-    @property
-    def packet_count(self) -> int:
-        """Returns the number of packets of the video (its frames, and decode-only packets)"""
-        return len(self.display_ranks)
-
-    def packets(self) -> Iterator[VideoPacket]:
-        """Returns the packets of the video in decode order, with their display ranks (read lazily: one packet in
-        memory)"""
-        for index, (data, is_keyframe, _) in enumerate(self._demux(NVDEC.module().CreateDemuxer(self._path))):
-            packet_data = self._first_packet if index == 0 else data()
-            yield VideoPacket(packet_data, is_keyframe, int(self.display_ranks[index]))
-
-    def _demux(self, demuxer: Any) -> Iterator[Tuple[Callable[[], bytes], bool, int]]:
-        """Returns the (data getter, is keyframe, presentation timestamp) of the packets of a demuxer of the container,
-        in decode order (the data is valid until the next packet)"""
-        for index, packet in enumerate(packet for packet in demuxer if packet.bsl):
-            if packet.pts is None or int(packet.pts) == DemuxedVideo._AV_NOPTS_VALUE:
-                raise ValueError(
-                    f"Video packet {index} of {self._path} has no presentation timestamp: the display order of its "
-                    "frames is unknown (remux the video into a container storing timestamps, e.g., MP4)"
-                )
-            # Bound now, not when called (the loop's packet changes)
-            yield functools.partial(ctypes.string_at, packet.bsl_data, packet.bsl), bool(packet.key), int(packet.pts)

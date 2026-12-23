@@ -22,7 +22,7 @@ import tempfile
 import threading
 import unittest.mock
 
-from typing import Iterable, Iterator, List, Optional, Tuple, cast
+from typing import Any, Iterable, Iterator, List, Optional, Tuple, cast
 
 import numpy as np
 import pytest
@@ -34,7 +34,7 @@ from ncore.impl.data import nodes
 from ncore.impl.data.camera_codecs.decoders import DecoderSupport, ImageForm
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
 from ncore.impl.data.camera_codecs.testing import lossless_hevc_clip
-from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoDecoder, VideoEncoding, VideoPacket
+from ncore.impl.data.camera_codecs.video import EncodedVideo, EncodedVideoClip, VideoDecoder, VideoEncoding, VideoPacket
 from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
 from ncore.impl.data.compat import CameraKind
 from ncore.impl.data.types import DLPackArray
@@ -71,7 +71,7 @@ def _end(rank: int) -> int:
     return int(_timestamps(rank)[1])
 
 
-Frame = CameraSensorComponent.VideoWriter.Frame
+Frame = CameraSensorComponent.VideoWriter._Frame
 
 
 def _frame(data: bytes, is_keyframe: bool, display_rank: int, timestamps: Optional[np.ndarray] = None) -> Frame:
@@ -116,7 +116,17 @@ def _open(paths: List[UPath]) -> CameraSensorComponent.Reader:
     return SequenceComponentGroupsReader(paths).open_component_readers(CameraSensorComponent.Reader)["camera"]
 
 
+def _cut(frames: Iterable[Frame], interval: HalfClosedInterval) -> Iterator[Frame]:
+    """The frames with those not fully within the interval made decode-only explicitly (timestamps None)"""
+    for frame in frames:
+        timestamps = frame.frame_timestamps_us
+        if timestamps is not None and not (int(timestamps[0]) in interval and int(timestamps[1]) in interval):
+            frame = dataclasses.replace(frame, frame_timestamps_us=None)
+        yield frame
+
+
 def _store(frames: Iterable[Frame], interval: HalfClosedInterval = HalfClosedInterval(0, 1_000_000)) -> List[UPath]:
+    """Stores the frames of a sequence of the interval (frames not fully within it: decode-only)"""
     writer = SequenceComponentGroupsWriter(
         output_dir_path=UPath(tempfile.mkdtemp()),
         store_base_name="seq",
@@ -126,8 +136,24 @@ def _store(frames: Iterable[Frame], interval: HalfClosedInterval = HalfClosedInt
         store_type="itar",
     )
     camera = writer.register_component_writer(CameraSensorComponent.VideoWriter, "camera", "cameras")
-    camera.store_video(ENCODING, CONFIG, frames)
+    camera._store_packets(ENCODING, CONFIG, _cut(frames, interval))
     return writer.finalize()
+
+
+@pytest.mark.parametrize("rank", [2, 15])
+def test_frames_outside_of_the_sequence_range_raise(rank: int) -> None:
+    """Frames with timestamps outside of the sequence time range (not made decode-only) raise, naming the frame"""
+    start, end = (int(t) for t in _timestamps(rank))
+    interval = HalfClosedInterval(start + 1, 1_000_000) if rank == 2 else HalfClosedInterval(0, end)
+    frames = [frame for frame in _cut(_frames_of(), interval)]
+    index = next(i for i, frame in enumerate(frames) if frame.packet.display_rank == rank)
+    frames[index] = dataclasses.replace(frames[index], frame_timestamps_us=_timestamps(rank))
+    writer = SequenceComponentGroupsWriter(UPath(tempfile.mkdtemp()), "seq", "seq", interval, {}, store_type="itar")
+    camera = writer.register_component_writer(CameraSensorComponent.VideoWriter, "camera", "cameras")
+    with pytest.raises(
+        ValueError, match=rf"display rank {rank} \(\[{start}, {end}\]\) is outside of the sequence time"
+    ):
+        camera._store_packets(ENCODING, CONFIG, frames)
 
 
 def _frames(clip: EncodedVideoClip) -> List[int]:
@@ -178,7 +204,7 @@ def test_round_trip() -> None:
 def test_index_is_read_with_the_metadata() -> None:
     """Opening a camera reads no arrays, a clip reads the blobs of its GOPs only"""
     writer = SequenceComponentGroupsWriter(UPath(tempfile.mkdtemp()), "seq", "seq", HalfClosedInterval(0, 10**6), {})
-    writer.register_component_writer(CameraSensorComponent.VideoWriter, "camera").store_video(
+    writer.register_component_writer(CameraSensorComponent.VideoWriter, "camera")._store_packets(
         ENCODING, CONFIG, _frames_of()
     )
     component_reader = SequenceComponentGroupsReader(writer.finalize())
@@ -460,19 +486,19 @@ def test_invalid_encodings() -> None:
         dataclasses.replace(ENCODING, codec=VideoEncoding.Codec.H264),
     ):
         with pytest.raises(ValueError, match="doesn't match its codec configuration|no SPS"):
-            camera.store_video(encoding, CONFIG, [])
+            camera._store_packets(encoding, CONFIG, [])
     with pytest.raises(ValueError, match="codec configuration"):
-        camera.store_video(ENCODING, b"", [])
+        camera._store_packets(ENCODING, b"", [])
     # Video cameras store 4:2:0 video only (other storable chroma formats are for other video streams)
     for chroma_format in (VideoEncoding.ChromaFormat.MONO, VideoEncoding.ChromaFormat.YUV444):
         clip, _ = lossless_hevc_clip(chroma_format, 8)
         with pytest.raises(ValueError, match="of a video camera, only yuv420"):
-            camera.store_video(clip.encoding, clip.codec_config, [])
+            camera._store_packets(clip.encoding, clip.codec_config, [])
     with pytest.raises(ValueError, match="store_video"):
         camera.finalize()
-    camera.store_video(ENCODING, CONFIG, [])
+    camera._store_packets(ENCODING, CONFIG, [])
     with pytest.raises(ValueError, match="once"):
-        camera.store_video(ENCODING, CONFIG, [])
+        camera._store_packets(ENCODING, CONFIG, [])
 
 
 def _store_cameras(directory: str, edit_video_attrs: Optional[dict] = None) -> List[UPath]:
@@ -483,7 +509,7 @@ def _store_cameras(directory: str, edit_video_attrs: Optional[dict] = None) -> L
         EncodedImage(b"png", ImageEncoding(ImageEncoding.Codec.PNG)), _timestamps(0)
     )
     video = writer.register_component_writer(CameraSensorComponent.VideoWriter, "video")
-    video.store_video(ENCODING, CONFIG, _frames_of())
+    video._store_packets(ENCODING, CONFIG, _frames_of())
     if edit_video_attrs is not None:
         finalize = video.finalize
 
@@ -557,3 +583,222 @@ def test_camera_writer_versions() -> None:
     ) == ("v1", "v2")
     assert CameraSensorComponent.ImageWriter.get_component_name() == "cameras"
     assert CameraSensorComponent.VideoWriter.get_component_name() == "cameras"
+
+
+def _store_stream(
+    video: EncodedVideo,
+    interval: HalfClosedInterval,
+    generic_data: Optional[Iterable[Any]] = None,
+    generic_meta_data: Optional[Iterable[Any]] = None,
+) -> CameraSensorComponent.Reader:
+    writer = SequenceComponentGroupsWriter(UPath(tempfile.mkdtemp()), "seq", "seq", interval, {}, store_type="itar")
+    camera = writer.register_component_writer(CameraSensorComponent.VideoWriter, "camera", "cameras")
+    camera.store_video(video, generic_data=generic_data, generic_meta_data=generic_meta_data)
+    return _open(writer.finalize())
+
+
+def _video_of_frames() -> EncodedVideo:
+    """The encoded video of the packets of _frames_of() (B-frames, an open GOP)"""
+    return EncodedVideo.of_packets([frame.packet for frame in _frames_of()], codec_config=CONFIG).with_color(
+        sample_range=ENCODING.color.sample_range
+    )
+
+
+#: The start / end timestamps of the frames of _video_of_frames() in display order
+STREAM_TIMESTAMPS = np.stack([_timestamps(rank) for rank in range(17)])
+
+
+@pytest.mark.parametrize("cut", [(0, 1_000_000), (2_000, 15_500)])
+def test_store_video(cut: Tuple[int, int]) -> None:
+    """store_video stores the frames of the packets in display order (B-frames, an open GOP) as the packet-level
+    writer does with them, with their generic data / meta-data (of all frames, those of decode-only frames ignored);
+    frames not kept (keep: the sequence range) are decode-only"""
+    interval = HalfClosedInterval(*cut)
+    video = _video_of_frames().with_frame_timestamps(STREAM_TIMESTAMPS, keep=interval)
+    frames = [
+        dataclasses.replace(frame, generic_data={"rank": np.array([frame.packet.display_rank])})
+        for frame in _frames_of()
+    ]
+    expected = _open(_store(frames, interval))
+    ranks = range(len(STREAM_TIMESTAMPS))
+    reader = _store_stream(
+        video,
+        interval,
+        generic_data=[{"rank": np.array([rank])} for rank in ranks],
+        generic_meta_data=[{"rank": rank} for rank in ranks],
+    )
+    _check_frames_within(reader, interval)
+    np.testing.assert_array_equal(reader.frames_timestamps_us, expected.frames_timestamps_us)
+    assert reader.frames_count > 0
+    for end_us in expected.frames_timestamps_us[:, 1].tolist():
+        assert reader.get_frame_generic_meta_data(end_us) == expected.get_frame_generic_meta_data(end_us)
+        np.testing.assert_array_equal(
+            reader.get_frame_generic_data(end_us, "rank"), expected.get_frame_generic_data(end_us, "rank")
+        )
+        assert _video(reader).get_encoded_video_clips([end_us]) == _video(expected).get_encoded_video_clips([end_us])
+
+
+@pytest.mark.parametrize("dtype", [np.int64, np.int32, np.uint64])
+def test_frame_timestamps_keep(dtype: type) -> None:
+    """Timestamps of any integer dtype (signed: frames before 0); frames fully within keep are kept, others (also
+    straddling ones, of negative timestamps) decode-only"""
+    video = _video_of_frames()
+    timestamps = STREAM_TIMESTAMPS.astype(np.int64) - (0 if dtype is np.uint64 else 2_000)
+    keep = HalfClosedInterval(0, 12_000)
+    # frame 2 starts at 0 (kept); frame 1 ends at -1 500 (negative); frame 14 starts at 12 000 (outside)
+    reader = _store_stream(
+        video.with_frame_timestamps(timestamps.astype(dtype), keep=keep), HalfClosedInterval(0, 10**6)
+    )
+    stored = timestamps[(timestamps[:, 0] >= 0) & (timestamps[:, 1] < 12_000)]
+    assert len(stored) > 0 and (dtype is np.uint64 or (timestamps[:, 0] < 0).any())
+    np.testing.assert_array_equal(reader.frames_timestamps_us, stored.astype(np.uint64))
+    assert reader.frames_timestamps_us.dtype == np.uint64
+    # straddling the bounds of keep: decode-only
+    straddling = HalfClosedInterval(int(timestamps[3, 0]) + 1, int(timestamps[12, 1]))
+    reader = _store_stream(
+        video.with_frame_timestamps(timestamps.astype(dtype), keep=straddling), HalfClosedInterval(0, 10**6)
+    )
+    np.testing.assert_array_equal(reader.frames_timestamps_us, timestamps[4:12].astype(np.uint64))
+
+
+def test_frame_timestamps_keep_the_sequence_by_default() -> None:
+    """keep=None keeps the frames within the writer's sequence time range (start and end), the others are decode-only
+    (also frames before 0); an explicit keep outside of the sequence raises when stored, naming the frame"""
+    video = _video_of_frames().with_frame_timestamps(STREAM_TIMESTAMPS)
+    reader = _store_stream(video, HalfClosedInterval(0, 10**6))
+    assert reader.frames_count == len(STREAM_TIMESTAMPS)
+    # frame 16 [16000, 16500] ends outside of [0, 16400): decode-only
+    reader = _store_stream(video, HalfClosedInterval(0, 16_400))
+    np.testing.assert_array_equal(reader.frames_timestamps_us, STREAM_TIMESTAMPS[:16].astype(np.uint64))
+    shifted = STREAM_TIMESTAMPS.astype(np.int64) - 2_000
+    reader = _store_stream(_video_of_frames().with_frame_timestamps(shifted), HalfClosedInterval(0, 10**6))
+    np.testing.assert_array_equal(reader.frames_timestamps_us, shifted[shifted[:, 0] >= 0].astype(np.uint64))
+    explicit = _video_of_frames().with_frame_timestamps(STREAM_TIMESTAMPS, keep=HalfClosedInterval(0, 10**6))
+    with pytest.raises(ValueError, match=r"Frame 16 \(display order\) \[16000, 16500\] is kept but outside"):
+        _store_stream(explicit, HalfClosedInterval(0, 16_400))
+    negative = _video_of_frames().with_frame_timestamps(shifted, keep=HalfClosedInterval(-(10**6), 10**6))
+    with pytest.raises(ValueError, match=r"Frame 0 \(display order\) has invalid timestamps \[-2000, -1500\]"):
+        _store_stream(negative, HalfClosedInterval(0, 10**6))
+
+
+def test_stores_keeping_no_frame_raise() -> None:
+    """A store keeping no frame raises, naming the video's timestamps and the kept range (e.g., nanoseconds)"""
+    nanoseconds = _video_of_frames().with_frame_timestamps(STREAM_TIMESTAMPS * 1_000_000)
+    with pytest.raises(
+        ValueError, match=r"No frame of the video is kept: its timestamps span \[0, 16500000000\], keep"
+    ):
+        _store_stream(nanoseconds, HalfClosedInterval(0, 10**6))
+    outside = _video_of_frames().with_frame_timestamps(STREAM_TIMESTAMPS, keep=HalfClosedInterval(10**6, 2 * 10**6))
+    with pytest.raises(ValueError, match="No frame of the video is kept.*keep given"):
+        _store_stream(outside, HalfClosedInterval(0, 10**7))
+
+
+def test_keep_is_a_half_closed_interval() -> None:
+    """keep of another type (e.g., a tuple, whose `in` is membership) raises TypeError"""
+    for keep in ((0, 10**6), range(0, 10**6), [0, 10**6]):
+        with pytest.raises(TypeError, match="keep must be a HalfClosedInterval"):
+            _video_of_frames().with_frame_timestamps(STREAM_TIMESTAMPS, keep=keep)  # ty: ignore[invalid-argument-type]
+
+
+def test_frame_timestamps_checks() -> None:
+    """Timestamps of another number of frames than packets raise: when attached for videos of known packet counts
+    (sequences of packets, container files), while stored for others (one-shot iterators)"""
+    video = _video_of_frames()
+    with pytest.raises(ValueError, match="The video has 17 frames, got the timestamps of 16"):
+        video.with_frame_timestamps(STREAM_TIMESTAMPS[1:])
+    one_shot = EncodedVideo.of_packets(iter([frame.packet for frame in _frames_of()]), codec_config=CONFIG).with_color(
+        sample_range=ENCODING.color.sample_range
+    )
+    with pytest.raises(ValueError, match=r"display rank 16 of a packet is outside of \[0, 16\)"):
+        _store_stream(one_shot.with_frame_timestamps(STREAM_TIMESTAMPS[1:]), HalfClosedInterval(0, 10**6))
+    # presentation timestamps of another time base given as display ranks: the error says to rank them
+    pts = [dataclasses.replace(frame.packet, display_rank=frame.packet.display_rank * 3000) for frame in _frames_of()]
+    as_pts = EncodedVideo.of_packets(pts, codec_config=CONFIG).with_color(sample_range=ENCODING.color.sample_range)
+    with pytest.raises(ValueError, match="presentation timestamps aren't display ranks: rank them"):
+        _store_stream(as_pts.with_frame_timestamps(STREAM_TIMESTAMPS), HalfClosedInterval(0, 10**6))
+    # ranked as the docs show: stored
+    order = {timestamp: index for index, timestamp in enumerate(sorted(p.display_rank for p in pts))}
+    ranked = [dataclasses.replace(packet, display_rank=order[packet.display_rank]) for packet in pts]
+    video_of_ranks = EncodedVideo.of_packets(ranked, codec_config=CONFIG).with_color(
+        sample_range=ENCODING.color.sample_range
+    )
+    assert (
+        _store_stream(
+            video_of_ranks.with_frame_timestamps(STREAM_TIMESTAMPS), HalfClosedInterval(0, 10**6)
+        ).frames_count
+        == 17
+    )
+    # cameras: [N, 2] start / end timestamps only
+    for shape in (STREAM_TIMESTAMPS[None], STREAM_TIMESTAMPS[:, 1]):
+        with pytest.raises(ValueError, match=r"must have shape \(N, 2\)"):
+            video.with_frame_timestamps(shape)
+    with pytest.raises(ValueError, match="must be of an integer dtype, got float64"):
+        video.with_frame_timestamps(STREAM_TIMESTAMPS.astype(np.float64))
+    with pytest.raises(ValueError, match=r"Frame 3 \(display order\) has invalid timestamps \[3500, 3000\]"):
+        reversed_3 = STREAM_TIMESTAMPS.copy()
+        reversed_3[3] = reversed_3[3, ::-1]
+        _store_stream(video.with_frame_timestamps(reversed_3), HalfClosedInterval(0, 10**6))
+    # (zero-length frames, e.g., of global shutters: allowed)
+    zero_length = STREAM_TIMESTAMPS.copy()
+    zero_length[:, 1] = zero_length[:, 0]
+    assert _store_stream(video.with_frame_timestamps(zero_length), HalfClosedInterval(0, 10**6)).frames_count == 17
+
+
+def test_store_video_of_a_one_shot_iterator() -> None:
+    """Videos of one-shot packet iterators are stored once"""
+    packets = iter([frame.packet for frame in _frames_of()])
+    video = EncodedVideo.of_packets(packets, codec_config=CONFIG).with_color(sample_range=ENCODING.color.sample_range)
+    video = video.with_frame_timestamps(STREAM_TIMESTAMPS)
+    assert _store_stream(video, HalfClosedInterval(0, 10**6)).frames_count == 17
+    with pytest.raises(ValueError, match="were read already"):
+        _store_stream(video, HalfClosedInterval(0, 10**6))
+
+
+def test_store_video_checks_its_arguments() -> None:
+    video = _video_of_frames()
+    interval = HalfClosedInterval(0, 1_000_000)
+    with pytest.raises(ValueError, match="no frame timestamps"):
+        _store_stream(video, interval)
+    video = video.with_frame_timestamps(STREAM_TIMESTAMPS)
+
+
+def test_store_video_consumes_per_frame_data_lazily() -> None:
+    """Per-frame data (display order) is consumed as the packets (decode order) are stored: GOP by GOP, buffering only
+    the reorder within GOPs, and each frame gets its own entry (B-frames)"""
+    gops = GOPS + [[10 + rank for rank in GOPS[1]]]  # (display ranks 0 to 20)
+    packets = [frame.packet for frame in _frames_of(gops)]
+    video = EncodedVideo.of_packets(packets, codec_config=CONFIG).with_color(sample_range=ENCODING.color.sample_range)
+    video = video.with_frame_timestamps(np.stack([_timestamps(rank) for rank in range(len(packets))]))
+    consumed: List[int] = []
+    stored_at: List[int] = []
+
+    def meta_data() -> Iterator[Any]:
+        for rank in range(len(packets)):
+            consumed.append(rank)
+            yield {"rank": rank}
+
+    create_bytes_array = nodes.Group.create_bytes_array
+
+    def record(group: nodes.Group, name: str, data: bytes, **kwargs: object) -> nodes.Array:
+        stored_at.append(len(consumed))
+        return create_bytes_array(group, name, data, **kwargs)  # ty: ignore[invalid-argument-type]
+
+    with unittest.mock.patch.object(nodes.Group, "create_bytes_array", autospec=True, side_effect=record):
+        reader = _store_stream(video, HalfClosedInterval(0, 10**6), generic_meta_data=meta_data())
+    # GOPs are stored once the GOP after the next one starts (as with the packets), with the data read up to the frame
+    # displayed latest so far (I13 of the third GOP: 14 entries), not all 21
+    assert stored_at == [14, 18, 21, 21], stored_at
+    for rank in range(len(packets)):
+        assert reader.get_frame_generic_meta_data(_end(rank)) == {"rank": rank}
+
+
+def test_store_video_per_frame_data_counts() -> None:
+    video = _video_of_frames().with_frame_timestamps(STREAM_TIMESTAMPS)
+    interval = HalfClosedInterval(0, 10**6)
+    with pytest.raises(ValueError, match="The generic_meta_data has 16 entries, but the video 17 frames"):
+        _store_stream(video, interval, generic_meta_data=[{}] * 16)
+    with pytest.raises(ValueError, match="The generic_data has more entries than the video's 17 frames"):
+        _store_stream(video, interval, generic_data=[{}] * 18)
+    # (iterables of any kind: generators)
+    reader = _store_stream(video, interval, generic_meta_data=({"i": i} for i in range(17)))
+    assert reader.get_frame_generic_meta_data(_end(5)) == {"i": 5}

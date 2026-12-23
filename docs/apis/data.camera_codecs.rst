@@ -243,11 +243,9 @@ for the other kind (see :ref:`upgrading_21`).
 Writing
 ~~~~~~~
 
-``CameraSensorComponent.VideoWriter.store_video`` stores the video's encoding, codec configuration and packets, each
-packet as a ``VideoWriter.Frame``: a :class:`VideoPacket` with the timestamps and generic data of its camera frame.
-:meth:`DemuxedVideo.create` demuxes container files (e.g., MP4) to the encoding, codec configuration and packets with
-display ranks (``nvdec`` extra, no GPU needed). Writers with a demuxer of their own split the codec configuration off
-the first packet with :meth:`VideoEncoding.split_codec_config`.
+An :class:`EncodedVideo` (:meth:`EncodedVideo.create` of a container file, :meth:`EncodedVideo.of_packets` of an
+encoder's packets) with the timestamps of its frames (:meth:`EncodedVideo.with_frame_timestamps`) is stored with
+``CameraSensorComponent.VideoWriter.store_video``.
 
 Video cameras store 4:2:0 video of 8, 10 or 12 bits, of one format: the :class:`VideoEncoding` must be the one its
 codec configuration states (:meth:`VideoEncoding.parse`: resolution, chroma format, bit depth and colour of the SPS /
