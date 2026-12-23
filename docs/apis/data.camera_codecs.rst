@@ -406,7 +406,8 @@ NCore has two video decoders:
   the default video decoder, the fast choice on GPU machines;
 - :class:`PyAVDecoder` decodes on the CPU with PyAV, i.e., FFmpeg (``pip install nvidia-ncore[pyav]``): for machines
   without NVDEC, videos NVDEC doesn't decode (see the table above), and processes forked after the parent used CUDA
-  (e.g., data loader workers with the ``fork`` start method). Configure it explicitly:
+  (e.g., data loader workers with the ``fork`` start method; other fork-based pools: see below). Configure it
+  explicitly:
 
 .. code-block:: python
 
@@ -418,7 +419,12 @@ sessions (default 8) per GPU and stream format. Processes forked after their par
 use the ``spawn`` / ``forkserver`` start methods, or :class:`PyAVDecoder` there.
 
 :class:`PyAVDecoder` decodes the clip's packets directly (no demuxer) to RGB images in CPU memory, a decoder context
-per clip (threads decode concurrently).
+per clip (threads decode concurrently). It converts RGB8 with torch on the CPU (:class:`YuvToRgb`), whose thread pool
+isn't fork-safe: once the parent ran torch operations (e.g., read RGB8 images), they hang or crash in forked children
+that use the thread pool. Data loader workers of torch's ``DataLoader`` work (they run one torch thread each); other
+fork-based worker pools (e.g., ``multiprocessing.Pool`` with the ``fork`` start method) call
+``torch.set_num_threads(1)`` in their workers (e.g., as the pool's ``initializer``), or use the ``spawn`` /
+``forkserver`` start methods.
 
 Both stop decoding once the wanted images are out, convert the wanted images only (with their ``conversion``, see
 `Colour`_) and pickle (e.g., to spawned data loader workers).
