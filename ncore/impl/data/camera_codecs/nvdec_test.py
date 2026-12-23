@@ -520,6 +520,23 @@ def test_native_form_is_bit_exact(
             np.testing.assert_array_equal(array, expected)
 
 
+@pytest.mark.parametrize("codec", [VideoEncoding.Codec.H264, VideoEncoding.Codec.HEVC])
+def test_full_range_8_bit_video_decodes_as_pyav(codec: VideoEncoding.Codec) -> None:
+    """8-bit 4:2:0 H.264 / HEVC stating full range (FFmpeg: yuvj420p): NVDEC and PyAV decode the same images, NATIVE and
+    RGB8, with the stated full range and with the range overridden (as with_color stores it)"""
+    from ncore.impl.data.camera_codecs.pyav import PyAVDecoder
+
+    clip, _ = lossless_hevc_clip(VideoEncoding.ChromaFormat.YUV420, 8, full_range=True, codec=codec)
+    limited = dataclasses.replace(clip.encoding.color, sample_range=VideoEncoding.Color.Range.LIMITED)
+    for encoding in (clip.encoding, dataclasses.replace(clip.encoding, color=limited)):
+        for form in (ImageForm.NATIVE, ImageForm.RGB8):
+            clip_of = dataclasses.replace(clip, encoding=encoding)
+            nvdec_images = _decoder(YuvToRgb()).decode_clip(clip_of, form=form)
+            pyav_images = PyAVDecoder().decode_clip(clip_of, form=form)
+            for nvdec_image, pyav_image in zip(nvdec_images, pyav_images):
+                np.testing.assert_array_equal(np.asarray(nvdec_image), np.asarray(pyav_image))
+
+
 def test_supports_matrix() -> None:
     """RGB8 of 4:2:0 video only, NATIVE of mono, 4:2:0 and 4:4:4 video (as far as the GPU's NVDEC decodes them);
     unknown forms named. The GPU's capabilities are queried per chroma format."""

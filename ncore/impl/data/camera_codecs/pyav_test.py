@@ -208,6 +208,30 @@ def test_native_form_is_bit_exact(chroma_format: VideoEncoding.ChromaFormat, bit
             np.testing.assert_array_equal(image, expected)
 
 
+@pytest.mark.parametrize("codec", [VideoEncoding.Codec.H264, VideoEncoding.Codec.HEVC])
+@pytest.mark.parametrize("chroma_format", [VideoEncoding.ChromaFormat.YUV420, VideoEncoding.ChromaFormat.YUV444])
+def test_full_range_8_bit_video(codec: VideoEncoding.Codec, chroma_format: VideoEncoding.ChromaFormat) -> None:
+    """8-bit H.264 / HEVC stating full range (FFmpeg decodes them as yuvj420p / yuvj444p, the same samples): NATIVE are
+    the encoded samples, RGB8 (4:2:0) converts with the encoding's range: the stated full range, or one overridden"""
+    clip, stored = lossless_hevc_clip(chroma_format, 8, full_range=True, codec=codec)
+    assert clip.encoding.color.sample_range is VideoEncoding.Color.Range.FULL
+    images = PyAVDecoder().decode_clip(clip, form=ImageForm.NATIVE)
+    for frame, image in zip(clip.wanted_frame_indices, images):
+        np.testing.assert_array_equal(np.asarray(image), _expected_planes(stored[frame], chroma_format))
+    if chroma_format is not VideoEncoding.ChromaFormat.YUV420:
+        return
+    limited = dataclasses.replace(clip.encoding.color, sample_range=VideoEncoding.Color.Range.LIMITED)
+    for color in (clip.encoding.color, limited):  # (stated, overridden)
+        encoding = dataclasses.replace(clip.encoding, color=color)
+        rgb = PyAVDecoder().decode_clip(dataclasses.replace(clip, encoding=encoding), form=ImageForm.RGB8)
+        for frame, image in zip(clip.wanted_frame_indices, rgb):
+            y, u, v = stored[frame]
+            nv12 = np.concatenate([y, np.stack([u, v], axis=-1).reshape(y.shape[0] // 2, -1)])
+            np.testing.assert_array_equal(
+                np.asarray(image), YuvToRgb().convert(torch.from_numpy(nv12), encoding).numpy()
+            )
+
+
 def test_supports_matrix() -> None:
     """RGB8 of 4:2:0 video of a YUV matrix, NATIVE of mono, 4:2:0 and 4:4:4 video (8 to 12 bits); unknown forms named"""
     decoder = PyAVDecoder()

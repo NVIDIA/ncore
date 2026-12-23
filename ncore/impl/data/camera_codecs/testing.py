@@ -195,12 +195,16 @@ def lossless_hevc_clip(
     height: int = 144,
     frames: int = 6,
     identity_matrix: bool = False,
+    full_range: bool = False,
+    codec: VideoEncoding.Codec = VideoEncoding.Codec.HEVC,
 ) -> Tuple[EncodedVideoClip, List[List[np.ndarray]]]:
-    """Encodes random samples of the format losslessly with x265 (PyAV's FFmpeg, B-frames and two GOPs), returning the
-    clip of all frames (all wanted) and the encoded sample planes of each frame by frame index (uint8 / uint16 of the
-    bit depth, as stored). The NATIVE form of decoders is the decoded samples: lossless video decodes to them.
+    """Encodes random samples of the format losslessly with x265 (``codec`` H264: x264; PyAV's FFmpeg, B-frames and two
+    GOPs), returning the clip of all frames (all wanted) and the encoded sample planes of each frame by frame index
+    (uint8 / uint16 of the bit depth, as stored). The NATIVE form of decoders is the decoded samples: lossless video
+    decodes to them.
 
-    ``identity_matrix``: 4:4:4 video stating the identity matrix (RGB coded as YUV, full range; its planes as coded)."""
+    ``identity_matrix``: 4:4:4 video stating the identity matrix (RGB coded as YUV, full range; its planes as coded).
+    ``full_range``: video stating full range (BT.709)."""
     import fractions
 
     import av
@@ -215,12 +219,23 @@ def lossless_hevc_clip(
     if identity_matrix:
         assert chroma_format is VideoEncoding.ChromaFormat.YUV444
         pixel_format = pixel_format.replace("yuv444p", "gbrp")
-    context = av.CodecContext.create("libx265", "w")
+    h264 = codec is VideoEncoding.Codec.H264
+    context = av.CodecContext.create("libx264" if h264 else "libx265", "w")
     assert isinstance(context, av.video.codeccontext.VideoCodecContext)
     context.width, context.height, context.pix_fmt = width, height, pixel_format
     context.time_base = fractions.Fraction(1, 30)
-    parameters = "lossless=1:log-level=error:keyint=3:min-keyint=3:bframes=2:open-gop=0"
-    context.options = {"x265-params": parameters + (":colormatrix=gbr:range=full" if identity_matrix else "")}
+    if h264:
+        parameters = "log-level=error:keyint=3:min-keyint=3:bframes=2:open-gop=0:scenecut=0"
+        if full_range:
+            parameters += ":fullrange=on:colormatrix=bt709"
+        context.options = {"qp": "0", "x264-params": parameters}
+    else:
+        parameters = "lossless=1:log-level=error:keyint=3:min-keyint=3:bframes=2:open-gop=0"
+        if identity_matrix:
+            parameters += ":colormatrix=gbr:range=full"
+        elif full_range:
+            parameters += ":colormatrix=bt709:range=full"
+        context.options = {"x265-params": parameters}
     rng = np.random.default_rng(bit_depth * 10 + len(pixel_format))
     sample_type = np.uint8 if bit_depth == 8 else np.uint16
     stored, packets = [], []
@@ -238,11 +253,13 @@ def lossless_hevc_clip(
         packets += context.encode(frame)
     packets += context.encode(None)
     first = bytes(packets[0])
-    codec_config, first = VideoEncoding._split_codec_config(VideoEncoding.Codec.HEVC, first)
-    encoding = VideoEncoding.parse(VideoEncoding.Codec.HEVC, codec_config)
+    codec_config, first = VideoEncoding._split_codec_config(codec, first)
+    encoding = VideoEncoding.parse(codec, codec_config)
     assert (encoding.chroma_format, encoding.bit_depth) == (chroma_format, bit_depth), encoding
     if identity_matrix:
         assert encoding.color.matrix is VideoEncoding.Color.Matrix.IDENTITY, encoding
+    if full_range:
+        assert encoding.color.sample_range is VideoEncoding.Color.Range.FULL, encoding
     clip_packets = tuple(
         EncodedVideoClip.Packet(first if index == 0 else bytes(packet), int(packet.pts), int(packet.pts))
         for index, packet in enumerate(packets)
