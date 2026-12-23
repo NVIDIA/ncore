@@ -2081,14 +2081,6 @@ class _VideoStream:
                 raise KeyError(f"No frame with end-of-frame timestamp {timestamp_us}")
             return index
 
-        def gop_of_frame(self, timestamp_us: int) -> int:
-            """Returns the GOP of a frame by its end-of-frame timestamp (KeyError for other timestamps)"""
-            return self._gop_of_frame_index(self._frame_index(timestamp_us))
-
-        def frames_of_gop(self, gop: int) -> List[int]:
-            """Returns the end-of-frame timestamps of the frames of a GOP (not its decode-only packets), ascending"""
-            return [int(self._frames_end_timestamps_us[index]) for index in self._frame_indices_of_gop(gop)]
-
         def get_encoded_video_clips(self, timestamps_us: Sequence[int]) -> List[EncodedVideoClip]:
             """Returns the encoded video clips of frames by their end-of-frame timestamps (frames sharing GOPs share
             their clip; KeyError for other timestamps). Clips number their frames by frame index: the frame's row of
