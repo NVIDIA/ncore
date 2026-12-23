@@ -320,6 +320,31 @@ def test_video_cache_parameters(
     assert [clip.wanted_frame_indices for clip in decoder.clips] == decoded
 
 
+def test_group_by_clip(loader: SequenceLoaderV4) -> None:
+    """The loader's storage groups positions of frame indices as the component reader groups their timestamps (as the
+    loader's clips), and the documented batching reads every frame"""
+    camera = loader.get_camera_sensor("video_camera", decoders={"video": FakeDecoder()})
+    assert camera.kind is compat.CameraKind.VIDEO
+    storage = camera.video_storage
+    end_us = [int(timestamp_us) for timestamp_us in camera.frames_timestamps_us[:, 1]]
+    for frame_indices in ([4, 0, 5, 1, 4], [3], [2, 5], []):
+        groups = storage.group_by_clip(frame_indices)
+        component = storage.camera_reader.video_storage
+        assert component is not None
+        assert groups == component.group_by_clip([end_us[index] for index in frame_indices])
+        clips = storage.get_encoded_video_clips(frame_indices)
+        assert [sorted({frame_indices[p] for p in group}) for group in groups] == [
+            list(clip.wanted_frame_indices) for clip in clips
+        ]
+    assert storage.group_by_clip([4, 0, 5, 1, 4]) == [[1, 3], [0, 2, 4]]
+    frame_indices = [5, 0, 3]
+    for group in storage.group_by_clip(frame_indices):
+        images = asyncio.run(camera.get_images_async([frame_indices[p] for p in group]))
+        assert _values(images) == [10 * frame_indices[p] for p in group]
+    with pytest.raises(IndexError, match=r"Frame indices \[6\] out of range"):
+        storage.group_by_clip([0, 6])
+
+
 def test_shared_video_frame_cache(loader: SequenceLoaderV4) -> None:
     """Loaders opened anew for each read share decoded frames through one cache set on their camera's video storage:
     a read of a new loader returns the frames a previous loader cached, without decoding"""

@@ -539,6 +539,18 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         async def get_encoded_video_clips_async(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
             return await self._storage.get_encoded_video_clips_async(self._timestamps_us(frame_indices))
 
+        def group_by_clip(self, frame_indices: Sequence[int]) -> List[List[int]]:
+            """Returns the positions in ``frame_indices`` of frames grouped by the clips :meth:`get_encoded_video_clips`
+            reads them in (IndexError for other frame indices), without reading video data: reads of whole groups read
+            and decode each GOP once (see :meth:`CameraSensorComponent.VideoStorageReader.group_by_clip`):
+
+            .. code-block:: python
+
+               for group in camera.video_storage.group_by_clip(frame_indices):
+                   images = await camera.get_images_async([frame_indices[position] for position in group])
+            """
+            return self._storage.group_by_clip(self._timestamps_us(frame_indices))
+
     class _CameraSensor(Sensor, AsyncBaseCameraSensorProtocol):
         """The parts of camera sensors common to all camera kinds"""
 

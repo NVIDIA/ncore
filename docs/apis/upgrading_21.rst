@@ -252,6 +252,10 @@ NCore 21 data and skips its video cameras (logged).
   ``video_frame_cache``). Component readers address frames by their end-of-frame timestamps, as before; the loaders'
   sensors by frame index. Clips number their frames by frame index at both levels (``clip.wanted_frame_indices``,
   ``packet.frame_index``: the frame's row of ``frames_timestamps_us``), the numbering decoders return images in.
+  ``video_storage.group_by_clip(timestamps_us)`` groups the positions of frames by the clips their reads decode
+  (without reading video data), for reads decoding each GOP once (e.g., one ``get_images_async`` call per group or
+  batch of groups); the GOPs themselves are internal. The loader's ``camera.video_storage.group_by_clip(frame_indices)``
+  does the same by frame index.
 * The reader skips cameras of component versions it doesn't know (e.g., written by newer versions of NCore) with a
   warning.
 
