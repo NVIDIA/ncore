@@ -73,6 +73,7 @@ if ZARR_PYTHON_3:
     # (zarr-python 3 codecs, resolved at runtime: type checking also runs against zarr-python 2)
     TransposeCodec: Any = getattr(zarr.codecs, "TransposeCodec")
     ZstdCodec: Any = getattr(zarr.codecs, "ZstdCodec")
+    LocalStore: Any = getattr(importlib.import_module("zarr.storage"), "LocalStore")
 
     from ncore.impl.data import backend_zarr3
     from ncore.impl.data.backend_zarr3 import (
@@ -1288,6 +1289,30 @@ class TestZarr3Backend(unittest.TestCase):
                     self.assertEqual(backend_zarr3._ParallelReads.get().pool()._max_workers, expected_chunks)
         finally:
             backend_zarr3._Loop._executor, backend_zarr3._ParallelReads._state = saved
+
+    def test_concurrent_first_reads_of_directory_stores(self):
+        """Threads reading a freshly opened directory store concurrently all read it: the read-only view of the
+        writable LocalStore is opened when it is created, not by the first reads (LocalStore of zarr-python 3.1
+        opens on each first read, and all but the first concurrent open raise "store is already open"). The opens of
+        the view wait for each other (a barrier), so that concurrent first reads of the view would always overlap."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "store")
+            _write(ZarrStoreAdapter.directory(path), zarr_format=3)
+            threads = 4
+            arrived = threading.Barrier(threads, timeout=0.5)
+            open_view = LocalStore._open
+
+            async def overlapping_open(store: Any, *args: Any, **kwargs: Any) -> None:
+                if store.read_only:
+                    with contextlib.suppress(threading.BrokenBarrierError):  # (a single open: not concurrent)
+                        arrived.wait()
+                await open_view(store, *args, **kwargs)
+
+            with mock.patch.object(LocalStore, "_open", overlapping_open):
+                root = ZarrStoreAdapter.directory(path).open_root_group()
+                with concurrent.futures.ThreadPoolExecutor(threads) as pool:
+                    reads = [pool.submit(root.array("subgroup/blob").read_bytes) for _ in range(threads)]
+                    self.assertEqual({read.result() for read in reads}, {b"\x89PNG\x00some binary data"})
 
     def test_byte_ranges(self):
         with tempfile.TemporaryDirectory() as tmp:
