@@ -460,9 +460,8 @@ Reads decode each GOP of their frames once, and cache decoded images per camera,
   :attr:`~VideoFrameCache.Parameters.Mode.ALWAYS` also caches the images random reads decode.
 
 ``SequenceLoaderV4(..., video_cache_parameters=...)`` applies parameters to all its video cameras, and
-``CameraSensorComponent.VideoStorageReader.set_video_frame_cache(VideoFrameCache(parameters))`` (the
-``video_storage`` of a camera's component reader) changes them on a reader
-(dropping the images cached so far).
+``set_video_frame_cache(VideoFrameCache(parameters))`` of a video camera's ``video_storage`` (of the loader's sensor,
+or of the camera's component reader) changes them on a camera (dropping the images cached so far).
 
 Consumers opening readers anew for each read keep the cache across reads by assigning one cache to the readers of a
 video (``VideoFrameCache(parameters)``, ``set_video_frame_cache``): the readers then share its cached images and
@@ -476,9 +475,9 @@ a reader of another video raises ValueError:
    caches = {}  # by the consumer's sequence and camera ids
 
    loader = SequenceLoaderV4(SequenceComponentGroupsReader(paths))  # opened anew for each read
-   storage = loader.get_camera_sensor(camera_id).video_storage
-   assert isinstance(storage, SequenceLoaderV4.VideoCameraStorage)  # holds the camera's component reader
-   storage.camera_reader.video_storage.set_video_frame_cache(caches.setdefault((sequence_id, camera_id), VideoFrameCache()))
+   camera = loader.get_camera_sensor(camera_id)
+   if camera.kind is CameraKind.VIDEO:
+       camera.video_storage.set_video_frame_cache(caches.setdefault((sequence_id, camera_id), VideoFrameCache()))
 
 Reads decode concurrently (also of the same GOP); reads of frames being decoded for the cache wait for that decode.
 Custom decoders get the same clips as the built-in ones. Reuse decoder instances across reads. Reads share the cached
