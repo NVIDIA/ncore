@@ -37,7 +37,9 @@ class PyAVDecoder(VideoDecoder):
     Decodes the clip's packets directly (no demuxer), stops once the wanted images are out, and converts the wanted
     images only (with ``conversion``, as :class:`PyNvVideoCodecDecoder`). Decodes the codecs the installed FFmpeg
     decodes. Works in any process (also processes forked after CUDA use), decodes concurrently (a decoder context per
-    clip), and pickles.
+    clip), and pickles. RGB8 converts with torch's CPU thread pool, which isn't fork-safe: workers forked after the
+    parent ran torch operations call ``torch.set_num_threads(1)`` first (torch's ``DataLoader`` workers do), or use the
+    ``spawn`` / ``forkserver`` start methods.
 
     Requires the ``pyav`` extra (``pip install nvidia-ncore[pyav]``; see :ref:`installation` for its licence).
 
