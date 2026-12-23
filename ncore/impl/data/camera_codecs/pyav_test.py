@@ -121,7 +121,7 @@ def test_rgb_images() -> None:
     p016 = torch.from_numpy(np.concatenate([last_y, last_uv.reshape(last_y.shape[0] // 2, -1)]))
     full = YuvToRgb(sample_range=VideoEncoding.Color.Range.FULL)
     for conversion in (None, full):
-        expected = (conversion or YuvToRgb()).p016(p016, 10, _video(reader).encoding.color).numpy()
+        expected = (conversion or YuvToRgb()).convert(p016, _video(reader).encoding).numpy()
         last = int(reader.frames_timestamps_us[-1, 1])
         image = reader.get_image(last, decoders={"video": PyAVDecoder(conversion=conversion)})
         assert isinstance(image.to_numpy(), np.ndarray) and np.array_equal(image.to_numpy(), expected)

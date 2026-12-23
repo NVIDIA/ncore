@@ -173,11 +173,11 @@ class PyAVDecoder(VideoDecoder):
         if encoding.bit_depth == 8:
             nv12 = np.empty((height * 3 // 2, width), dtype=np.uint8)
             nv12[:height], nv12[height:] = y, np.stack([u, v], axis=-1).reshape(height // 2, width)
-            rgb = self._conversion.nv12(torch.from_numpy(nv12), encoding.color)
+            rgb = self._conversion.convert(torch.from_numpy(nv12), encoding)
         else:
             # P016: samples MSB-aligned, as int32 (torch < 2.3 has no uint16)
             p016 = np.empty((height * 3 // 2, width), dtype=np.int32)
             p016[:height], p016[height:] = y, np.stack([u, v], axis=-1).reshape(height // 2, width)
             p016 <<= 16 - encoding.bit_depth
-            rgb = self._conversion.p016(torch.from_numpy(p016), encoding.bit_depth, encoding.color)
+            rgb = self._conversion.convert(torch.from_numpy(p016), encoding)
         return rgb.numpy()

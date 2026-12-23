@@ -299,10 +299,7 @@ class PyNvVideoCodecDecoder(VideoDecoder):
 
     def _rgb(self, samples: Any, encoding: VideoEncoding) -> DLPackArray:
         """Returns the RGB image of a 4:2:0 frame's samples (a new array: the decoder reuses its surfaces)"""
-        if encoding.bit_depth == 8:
-            rgb = self._conversion.nv12(samples, encoding.color)
-        else:
-            rgb = self._conversion.p016(samples, encoding.bit_depth, encoding.color)
+        rgb = self._conversion.convert(samples, encoding)
         return rgb if self._device_output else rgb.cpu().numpy()
 
     def _planes(self, samples: Any, encoding: VideoEncoding) -> DLPackArray:

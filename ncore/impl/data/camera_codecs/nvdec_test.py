@@ -184,14 +184,14 @@ def test_rgb_reads(device_output: bool) -> None:
     assert image.shape == (144, 192, 3)
     assert image.__dlpack_device__()[0] == (2 if device_output else 1)
     nv12 = torch.from_numpy(np.concatenate([fixture["last_y"], fixture["last_uv"].reshape(72, 192)]))
-    assert torch.equal(torch.from_dlpack(image).cpu(), YuvToRgb().nv12(nv12))
+    assert torch.equal(torch.from_dlpack(image).cpu(), YuvToRgb().convert(nv12, _video(reader).encoding))
     # Writes through DLPack don't change the cached image, also in GPU memory
     torch.from_dlpack(image).zero_()
     again = reader.get_image(int(reader.frames_timestamps_us[last, 1]), decoders={"video": decoder})
-    assert torch.equal(torch.from_dlpack(again).cpu(), YuvToRgb().nv12(nv12))
+    assert torch.equal(torch.from_dlpack(again).cpu(), YuvToRgb().convert(nv12, _video(reader).encoding))
     full = nvdec.PyNvVideoCodecDecoder(conversion=YuvToRgb(sample_range=VideoEncoding.Color.Range.FULL))
     (clip,) = _video(reader).get_encoded_video_clips([last])
-    expected = YuvToRgb(sample_range=VideoEncoding.Color.Range.FULL).nv12(nv12)
+    expected = YuvToRgb(sample_range=VideoEncoding.Color.Range.FULL).convert(nv12, clip.encoding)
     assert torch.equal(torch.from_dlpack(full.decode_clip(clip, form=ImageForm.RGB8)[0]), expected)
 
 
@@ -326,7 +326,8 @@ def test_high_bit_depth_rgb(name: str, bit_depth: int) -> None:
     reference = reference_p016(name)
     last_y, last_uv = reference["last_y"].astype(np.int32), reference["last_uv"].astype(np.int32)
     p016 = torch.from_numpy(np.concatenate([last_y, last_uv.reshape(last_y.shape[0] // 2, -1)]))
-    expected = YuvToRgb().p016(p016, bit_depth, _video(reader).encoding.color)
+    expected = YuvToRgb().convert(p016, _video(reader).encoding)
+    assert _video(reader).encoding.bit_depth == bit_depth
     last = int(reader.frames_timestamps_us[-1, 1])
     for device_output in (False, True):
         image = reader.get_image(last, decoders={"video": nvdec.PyNvVideoCodecDecoder(device_output=device_output)})
@@ -334,7 +335,7 @@ def test_high_bit_depth_rgb(name: str, bit_depth: int) -> None:
     # The test pattern at 8 bits (the high bits of the reference samples) converts to about the same colours
     shift = 16 - 8
     nv12 = torch.from_numpy(np.concatenate([last_y >> shift, (last_uv >> shift).reshape(last_y.shape[0] // 2, -1)]))
-    rgb8 = YuvToRgb().nv12(nv12.to(torch.uint8), _video(reader).encoding.color)
+    rgb8 = YuvToRgb().convert(nv12.to(torch.uint8), dataclasses.replace(_video(reader).encoding, bit_depth=8))
     assert (expected.to(torch.int32) - rgb8.to(torch.int32)).abs().max() <= 6  # the dropped low bits
 
 
@@ -393,10 +394,10 @@ def test_failed_decodes_drop_their_session() -> None:
     fails = [True]
 
     class FailingOnce(NV12):
-        def nv12(self, nv12: torch.Tensor, color: Optional[VideoEncoding.Color] = None) -> torch.Tensor:
+        def convert(self, samples: torch.Tensor, encoding: VideoEncoding) -> torch.Tensor:
             if fails.pop() if fails else False:
                 raise ValueError("conversion failed")
-            return super().nv12(nv12, color)
+            return super().convert(samples, encoding)
 
     with _ObservedSessions() as sessions:
         decoder = _decoder(FailingOnce())

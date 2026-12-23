@@ -437,8 +437,14 @@ range). :class:`YuvToRgb` (the ``conversion`` of the built-in decoders) converts
 
 - with the stated matrix / range, unstated ones as BT.709 / limited range, or with the matrix / range / rounding given;
 - in fixed point (identical on CPUs and GPUs);
-- from NV12 (8-bit) or P016 (10 / 12-bit, samples in the high bits) to 8-bit RGB;
+- from NV12 (8-bit) or P016 (10 / 12-bit, samples in the high bits) to 8-bit RGB, by the bit depth of the encoding;
 - of YUV matrices only (BT.709, BT.601): the identity matrix (RGB coded as YUV) raises ValueError.
+
+Custom video decoders convert the decoded samples of a frame of a clip with the clip's encoding:
+
+.. code-block:: python
+
+   rgb = YuvToRgb().convert(samples, clip.encoding)  # samples: NV12 / P016 [H * 3/2, W] torch tensor
 
 Frame Cache
 ~~~~~~~~~~~

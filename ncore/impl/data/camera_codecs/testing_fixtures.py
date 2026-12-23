@@ -21,7 +21,7 @@ import json
 import shutil
 import tempfile
 
-from typing import Any, List, Optional, Sequence, Tuple
+from typing import Any, List, Sequence, Tuple
 
 import numpy as np
 import torch
@@ -62,15 +62,14 @@ FIXTURES_BEYOND_NVDEC = ["h264_10bit", "av1_fwd_kf"]
 class NV12(YuvToRgb):
     """Returns the decoded NV12 samples instead of converting them (for bit-exact comparisons of the decoded YUV)"""
 
-    def nv12(self, nv12: torch.Tensor, color: Optional[VideoEncoding.Color] = None) -> torch.Tensor:
-        return nv12.clone()
-
-    def p016(self, p016: torch.Tensor, bit_depth: int, color: Optional[VideoEncoding.Color] = None) -> torch.Tensor:
+    def convert(self, samples: torch.Tensor, encoding: VideoEncoding) -> torch.Tensor:
+        if encoding.bit_depth == 8:
+            return samples.clone()
         # The samples as little-endian 16-bit bytes (the reference's layout), of samples of any integer type (16-bit
         # samples as int16 views, or int32)
-        samples = p016.to(torch.int32) & 0xFFFF
+        samples = samples.to(torch.int32) & 0xFFFF
         low, high = (samples & 0xFF).to(torch.uint8), (samples >> 8).to(torch.uint8)
-        return torch.stack([low, high], dim=-1).reshape(p016.shape[0], -1)
+        return torch.stack([low, high], dim=-1).reshape(samples.shape[0], -1)
 
 
 def load_fixture(name: str) -> Tuple[VideoEncoding, bytes, np.lib.npyio.NpzFile]:
