@@ -984,12 +984,17 @@ class Zarr3Backend(Backend[Store]):
         if store.read_only:
             return store
         try:
-            return store.with_read_only(True)
+            view = store.with_read_only(True)
         except NotImplementedError as error:
             raise ValueError(
                 f"Cannot open a writable {type(store).__name__} for reading: its type has no read-only views. Open a "
                 "read-only store, or use a store type implementing with_read_only()."
             ) from error
+        # Views are new, unopened stores. Open them here: stores opening on their first read (e.g., LocalStore of
+        # zarr-python 3.1) open once per concurrent first read, and all but the first raise "store is already open"
+        if not view._is_open:
+            run(view._open())
+        return view
 
     @classmethod
     def _v3_member_documents(cls, store: Store) -> Dict[str, JsonDocument]:
