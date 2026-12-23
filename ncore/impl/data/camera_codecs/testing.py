@@ -244,7 +244,7 @@ def lossless_hevc_clip(
     if identity_matrix:
         assert encoding.color.matrix is VideoEncoding.Color.Matrix.IDENTITY, encoding
     clip_packets = tuple(
-        EncodedVideoClip.Packet(int(packet.pts), int(packet.pts), first if index == 0 else bytes(packet))
+        EncodedVideoClip.Packet(first if index == 0 else bytes(packet), int(packet.pts), int(packet.pts))
         for index, packet in enumerate(packets)
     )
     return EncodedVideoClip(encoding, codec_config, clip_packets, tuple(range(frames))), stored

@@ -32,7 +32,6 @@ from typing import (
     Iterable,
     Iterator,
     List,
-    NamedTuple,
     Optional,
     Protocol,
     Sequence,
@@ -215,14 +214,16 @@ class VideoPacket:
 class EncodedVideoClip:
     """An encoded video clip: a run of whole GOPs decodable on its own, and the frames to decode from it"""
 
-    class Packet(NamedTuple):
-        """A packet of a clip"""
+    @dataclass(frozen=True)
+    class Packet:
+        """A packet of a clip (fields in the order of :class:`VideoPacket`: the data first, the display rank last)"""
 
+        #: The packet's data, in the container-free form of the codec (H.264 / HEVC: Annex B, AV1: OBUs)
+        data: bytes = field(repr=False)
         #: The camera frame index of the packet's frame (-1: decode-only)
         frame_index: int
         #: The rank of the packet's frame in display order: identifies decoded images (see :ref:`video_cameras`)
         display_rank: int
-        data: bytes
 
     encoding: VideoEncoding
     #: Parameter sets (H.264 / HEVC, Annex B) / sequence header (AV1) to feed before the first packet

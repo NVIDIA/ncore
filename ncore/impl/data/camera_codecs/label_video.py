@@ -421,7 +421,7 @@ def _clips(video: EncodedVideo, frame_count: int) -> Iterator[EncodedVideoClip]:
         yield EncodedVideoClip(
             video.encoding,
             video.codec_config,
-            tuple(EncodedVideoClip.Packet(label, packet.display_rank, packet.data) for packet, label in clip),
+            tuple(EncodedVideoClip.Packet(packet.data, label, packet.display_rank) for packet, label in clip),
             tuple(sorted(label for _, label in clip)),
         )
 

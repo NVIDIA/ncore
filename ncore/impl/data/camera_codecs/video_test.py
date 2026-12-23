@@ -20,7 +20,7 @@ import pytest
 
 from python.runfiles import Runfiles
 
-from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoEncoding
+from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoEncoding, VideoPacket
 from ncore.impl.data.json_types import JsonDocument
 
 
@@ -123,8 +123,22 @@ def test_encoding_attrs() -> None:
 def test_clip_wanted_frames() -> None:
     encoding = VideoEncoding(VideoEncoding.Codec.H264, 4, 2)
     Packet = EncodedVideoClip.Packet
-    packets = (Packet(-1, 0, b"a"), Packet(7, 1, b"b"), Packet(9, 3, b"c"), Packet(8, 2, b"d"))
+    packets = (Packet(b"a", -1, 0), Packet(b"b", 7, 1), Packet(b"c", 9, 3), Packet(b"d", 8, 2))
     assert EncodedVideoClip(encoding, b"", packets, (7, 9)).wanted_frame_indices == (7, 9)
     for wanted in ((9, 7), (7, 7), (10,), (-1,)):
         with pytest.raises(ValueError, match="Wanted frames"):
             EncodedVideoClip(encoding, b"", packets, wanted)
+
+
+def test_packet_types_share_their_field_order() -> None:
+    """Clip packets and writer packets order their fields alike (data first, display rank last) and are frozen
+    dataclasses: positional construction agrees, and packets aren't tuples (no order-dependent unpacking)"""
+    clip_fields = [field.name for field in dataclasses.fields(EncodedVideoClip.Packet)]
+    writer_fields = [field.name for field in dataclasses.fields(VideoPacket)]
+    assert clip_fields == ["data", "frame_index", "display_rank"]
+    assert writer_fields == ["data", "is_keyframe", "display_rank"]
+    packet = EncodedVideoClip.Packet(b"x", 7, 3)
+    assert (packet.data, packet.frame_index, packet.display_rank) == (b"x", 7, 3)
+    assert not isinstance(packet, tuple)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        setattr(packet, "display_rank", 4)
