@@ -66,7 +66,7 @@ from ncore.data import (
     OpenCVPinholeCameraModelParameters,
     RowOffsetStructuredSpinningLidarModelParameters,
 )
-from ncore.data.camera_codecs import EncodedImage, EncodedVideo, VideoEncoding
+from ncore.data.camera_codecs import EncodedImage, EncodedVideo, PyNvVideoCodecDecoder, VideoEncoding, YuvToRgb
 from ncore.data.v4 import (
     CameraSensorComponent,
     ComponentGroupAssignments,
@@ -131,7 +131,6 @@ class PaiLocalConverterConfig(FileBasedDataConverterConfig):
     def __post_init__(self) -> None:
         # Explicitly: zero-argument super() doesn't work in slotted dataclasses
         FileBasedDataConverterConfig.__post_init__(self)
-        _check_camera_options(self)
 
 
 @dataclass(kw_only=True, slots=True)
@@ -151,14 +150,6 @@ class PaiStreamConverterConfig(BaseDataConverterConfig):
     camera_format: CameraFormat = "image"
     camera_video_range: CameraVideoRange = "stated"
     make_provider: Callable[[str], ClipDataProvider]  # factory: clip_id -> provider
-
-    def __post_init__(self) -> None:
-        _check_camera_options(self)
-
-
-def _check_camera_options(config: PaiLocalConverterConfig | PaiStreamConverterConfig) -> None:
-    if config.camera_video_range != "stated" and config.camera_format != "video":
-        raise ValueError("--camera-video-range applies to video cameras only (--camera-format video)")
 
 
 class _PaiConversionMixin:
@@ -835,6 +826,13 @@ class _PaiConversionMixin:
             else:
                 self._store_image_camera(camera)
 
+    def _encoded_video(self, camera: _PaiConversionMixin._CameraFrames) -> EncodedVideo:
+        """The camera's video, with the sample range of ``--camera-video-range``"""
+        video = EncodedVideo.create(camera.video_path)
+        if self.camera_video_range == "full":
+            video = video.with_color(sample_range=VideoEncoding.Color.Range.FULL)
+        return video
+
     def _store_video_camera(self, camera: _PaiConversionMixin._CameraFrames) -> None:
         """Stores a camera's video as is (no re-encoding).
 
@@ -842,9 +840,7 @@ class _PaiConversionMixin:
         stored frames are the ones the image format stores (frames starting before the sequence and frames ending at or
         after its end aren't stored).
         """
-        video = EncodedVideo.create(camera.video_path)
-        if self.camera_video_range == "full":
-            video = video.with_color(sample_range=VideoEncoding.Color.Range.FULL)
+        video = self._encoded_video(camera)
         end_timestamps_us = camera.end_timestamps_us
         frame_timestamps_us = np.stack([end_timestamps_us - camera.shutter_delay_us, end_timestamps_us], axis=1)
         try:
@@ -861,13 +857,15 @@ class _PaiConversionMixin:
 
     def _store_image_camera(self, camera: _PaiConversionMixin._CameraFrames) -> None:
         """Stores a camera's frames as JPEG images, decoded with PyNvVideoCodec (MIT license, NVDEC) in display order
-        (frames of the sequence time range only)"""
+        (frames of the sequence time range only), converted to RGB as reads of the video camera of the video convert
+        them (the stream's colour description, with the sample range of ``--camera-video-range``)"""
         camera_writer = self.store_writer.register_component_writer(
             CameraSensorComponent.ImageWriter, component_instance_name=camera.camera_id, group_name=camera.group_name
         )
         frame_count = len(camera.end_timestamps_us)
         self.logger.info(f"Extracting {frame_count} frames from {camera.video_path.name}")
-        with contextlib.closing(_decode_rgb_images(camera.video_path)) as images:
+        encoding = self._encoded_video(camera).encoding
+        with contextlib.closing(_decode_rgb_images(camera.video_path, encoding)) as images:
             for frame_idx in tqdm.tqdm(range(frame_count), desc=f"Camera {camera.camera_id}"):
                 # Read the image / forward the reader
                 image = next(images, None)
@@ -891,9 +889,11 @@ class _PaiConversionMixin:
                 )
 
 
-def _decode_rgb_images(path: Path) -> Generator[npt.NDArray[np.uint8], None, None]:
+def _decode_rgb_images(path: Path, encoding: VideoEncoding) -> Generator[npt.NDArray[np.uint8], None, None]:
     """Decodes the video stream of a container file (a local file) with NVDEC to RGB images [H, W, 3] uint8 in CPU
-    memory, in display order.
+    memory, in display order, converted from the decoded YUV samples by NCore's :class:`YuvToRgb` with the colour
+    description of ``encoding`` (the video's, as NCore's video reads convert it; NVDEC's own RGB output converts
+    streams stating no matrix with BT.601 and ignores full range).
 
     Decodes packet by packet: the ``SimpleDecoder`` indexing of PyNvVideoCodec 2.2.x returns B-frame images out of
     place, and installs from pip aren't pinned to 2.1.
@@ -901,13 +901,15 @@ def _decode_rgb_images(path: Path) -> Generator[npt.NDArray[np.uint8], None, Non
     nvc: Any = PyNvVideoCodec  # a native module without type stubs
     demuxer = nvc.CreateDemuxer(local_file_path(path))
     decoder = nvc.CreateDecoder(
-        gpuid=0, codec=demuxer.GetNvCodecId(), usedevicememory=False, outputColorType=nvc.OutputColorType.RGB
+        gpuid=0, codec=demuxer.GetNvCodecId(), usedevicememory=False, outputColorType=nvc.OutputColorType.NATIVE
     )
+    conversion = YuvToRgb()
     # An empty packet flushes the images held back for reordering
     for packet in itertools.chain(demuxer, [nvc.PacketData()]):
-        for image in decoder.Decode(packet):
-            # Copied: the decoder reuses its output surfaces
-            yield np.array(np.from_dlpack(image))
+        for frame in decoder.Decode(packet):
+            # A new array: the decoder reuses its output surfaces
+            samples = PyNvVideoCodecDecoder._samples(frame, encoding)
+            yield cast(npt.NDArray[np.uint8], conversion.convert(samples, encoding).numpy())
 
 
 # ---------------------------------------------------------------------------
@@ -1046,7 +1048,8 @@ _pai_shared_options = [
         type=click.Choice(["stated", "full"], case_sensitive=False),
         default="stated",
         show_default=True,
-        help="Sample range stored for video cameras (--camera-format video only): as stated by the videos, or full",
+        help="Sample range of the camera videos: as stated by the videos, or full (video cameras: stored, image "
+        "cameras: the range their images are converted from)",
     ),
 ]
 

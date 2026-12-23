@@ -20,12 +20,13 @@ import os
 import tempfile
 
 from pathlib import Path
-from typing import Any, List, Literal, Tuple, cast
+from typing import List, Literal, Optional, Tuple, cast
 from unittest import mock
 
+import imageio
+import imageio.v2
 import numpy as np
 import pandas as pd
-import PyNvVideoCodec
 import pytest
 
 from python.runfiles import Runfiles
@@ -191,12 +192,13 @@ def _config(cls: type, camera_format: Literal["image", "video"], **kwargs: objec
     )
 
 
-def test_camera_video_range_needs_video_cameras() -> None:
-    with pytest.raises(ValueError, match="--camera-video-range applies to video cameras only"):
-        _config(PaiLocalConverterConfig, "image", root_dir="in")
-    with pytest.raises(ValueError, match="--camera-video-range applies to video cameras only"):
-        _config(PaiStreamConverterConfig, "image", make_provider=lambda clip_id: cast(ClipDataProvider, None))
-    assert _config(PaiLocalConverterConfig, "video", root_dir="in")
+def test_camera_video_range_of_both_formats() -> None:
+    """--camera-video-range applies to both camera formats (image cameras convert with the range)"""
+    for camera_format in ("image", "video"):
+        assert _config(PaiLocalConverterConfig, camera_format, root_dir="in")
+        assert _config(
+            PaiStreamConverterConfig, camera_format, make_provider=lambda clip_id: cast(ClipDataProvider, None)
+        )
 
 
 def test_image_cameras_need_an_image_per_timestamp() -> None:
@@ -217,7 +219,8 @@ def _testdata(name: str) -> Path:
 def test_decoded_images_are_in_display_order() -> None:
     """The image format's decoded images come in display order (the fixture's frames are a moving pattern: each image
     is closest to its display neighbours)"""
-    images = list(converter._decode_rgb_images(_testdata("hevc_open_gop.mp4")))
+    path = _testdata("hevc_open_gop.mp4")
+    images = list(converter._decode_rgb_images(path, EncodedVideo.create(path).encoding))
     assert len(images) == 24 and images[0].shape == (144, 192, 3)
     distances = [[int(np.abs(a.astype(int) - b).sum()) for b in images] for a in images]
     for index in range(1, 23):
@@ -225,19 +228,58 @@ def test_decoded_images_are_in_display_order() -> None:
         assert sorted(others) == [index - 1, index + 1], index
 
 
+def _video_reads(video: EncodedVideo) -> List[np.ndarray]:
+    """The RGB images of a video as NCore reads video cameras (NVDEC, YuvToRgb), in display order"""
+    with tempfile.TemporaryDirectory() as directory:
+        writer = SequenceComponentGroupsWriter(UPath(directory), "v", "v", HalfClosedInterval(0, 10**6), {})
+        count = len(list(video.packets()))
+        end_us = np.arange(count, dtype=np.int64) * 1_000 + 1_000
+        writer.register_component_writer(CameraSensorComponent.VideoWriter, "camera").store_video(
+            video.with_frame_timestamps(np.stack([end_us - 1, end_us], axis=1))
+        )
+        reader = SequenceComponentGroupsReader(writer.finalize()).open_component_readers(CameraSensorComponent.Reader)
+        return [image.to_numpy() for image in reader["camera"].get_images([int(t) for t in end_us])]
+
+
 @pytest.mark.skipif(NO_GPU, reason="requires a GPU (NVDEC)")
 @pytest.mark.parametrize("video", ["hevc_open_gop.mp4", "h264_bframes.mp4"])
-def test_decoded_images_equal_simple_decoder(video: str) -> None:
-    """The images are bit-equal to the images the converter decoded before (SimpleDecoder indexing, correct with the
-    locked PyNvVideoCodec), also of streams with B-frames"""
+@pytest.mark.parametrize(
+    "matrix, sample_range",
+    [
+        (None, None),  # as stated (BT.709, limited range)
+        (None, VideoEncoding.Color.Range.FULL),  # --camera-video-range full
+        (VideoEncoding.Color.Matrix.UNSPECIFIED, VideoEncoding.Color.Range.UNSPECIFIED),  # streams stating none
+        (VideoEncoding.Color.Matrix.BT601, None),
+    ],
+)
+def test_decoded_images_equal_video_reads(
+    video: str, matrix: Optional[VideoEncoding.Color.Matrix], sample_range: Optional[VideoEncoding.Color.Range]
+) -> None:
+    """The image format's images are bit-equal to NCore's reads of the video as a video camera (in display order, also
+    of streams with B-frames): converted with the same colour description, also ranges / matrices other than the
+    stream's and unstated ones (NVDEC's own RGB output converts unstated matrices as BT.601 and ignores full range)"""
     path = _testdata(video)
-    ranks = [packet.display_rank for packet in EncodedVideo.create(path).packets()]
+    encoded = EncodedVideo.create(path).with_color(matrix=matrix, sample_range=sample_range)
+    ranks = [packet.display_rank for packet in encoded.packets()]
     assert list(ranks) != sorted(ranks)  # B-frames
-    nvc: Any = PyNvVideoCodec
-    simple = nvc.SimpleDecoder(str(path), use_device_memory=False, output_color_type=nvc.OutputColorType.RGB)
-    # Copied: the decoder may reuse its output surfaces
-    expected = [np.array(np.from_dlpack(simple[index])) for index in range(len(ranks))]
-    images = list(converter._decode_rgb_images(path))
+    images = list(converter._decode_rgb_images(path, encoded.encoding))
+    expected = _video_reads(encoded)
     assert len(images) == len(expected) == 24
     for index, (image, reference) in enumerate(zip(images, expected)):
         np.testing.assert_array_equal(image, reference, err_msg=f"frame {index}")
+
+
+@pytest.mark.skipif(NO_GPU, reason="requires a GPU (NVDEC: the image format decodes the video)")
+@pytest.mark.parametrize("camera_video_range", ["stated", "full"])
+def test_formats_store_the_same_colours(camera_video_range: Literal["stated", "full"]) -> None:
+    """Image cameras store the colours video cameras read, also with --camera-video-range full: their JPEG images are
+    the JPEG images of the video camera's reads (as the converter encodes them)"""
+    images = []
+    for camera_format in ("image", "video"):
+        with tempfile.TemporaryDirectory() as directory:
+            _, reader = _convert(directory, camera_format, camera_video_range)
+            camera = reader.open_component_readers(CameraSensorComponent.Reader)[CAMERA_ID]
+            images.append([image.to_numpy() for image in camera.get_images([int(t) for t in IN_RANGE])])
+    for stored, read in zip(*images):
+        jpeg = imageio.imwrite("<bytes>", read, format="jpeg", quality=93)  # ty: ignore[no-matching-overload]
+        np.testing.assert_array_equal(stored, imageio.v2.imread(jpeg))
