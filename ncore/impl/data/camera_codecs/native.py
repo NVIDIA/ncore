@@ -25,8 +25,9 @@ from ncore.impl.data.types import DLPackArray
 class NativeToRgb:
     """Converts decoded images in their native channels ([H, W, C], :attr:`ImageForm.NATIVE`) to RGB [H, W, 3] uint8
     (:attr:`ImageForm.RGB8`), the counterpart of :class:`YuvToRgb` for images: uint8 RGB as it is, gray repeated to 3
-    channels, gray with alpha / RGBA / RGBX without their last channel. Raises ValueError for other images (e.g., 16-bit
-    or float images, CMYK, 2-channel images, palette indices: their RGB needs the image's palette / colour model).
+    channels, gray with alpha (2 channels) / RGBA / RGBX without their last channel. Raises ValueError for other images
+    (e.g., 16-bit or float images, CMYK: their RGB needs scaling / a colour model). Palette indices [H, W, 1] look like
+    gray values: decoders of palette images raise for RGB8 instead of converting them (their RGB needs the palette).
 
     Works on numpy arrays and torch tensors (on their device), without copies where it can: RGB is returned as it is,
     RGBA / RGBX as a view. Gray images are repeated to a new array.

@@ -37,8 +37,8 @@ class PILImageDecoder(ImageDecoder):
     Pillow opens them, without copies: palette images as their indices, bilevel images as uint8 0 / 1, 16-bit images
     as uint16 (Pillow < 11: int32), multi-band images as their stored bands (e.g., CMYK). Raises ValueError for other
     modes (e.g., LAB). :attr:`~ncore.data.camera_codecs.ImageForm.RGB8`: the native image converted by
-    :class:`~ncore.data.camera_codecs.NativeToRgb` (ValueError for images it doesn't convert, e.g., 16-bit or palette
-    images).
+    :class:`~ncore.data.camera_codecs.NativeToRgb` (ValueError for images it doesn't convert, e.g., 16-bit images),
+    ValueError for palette images (their RGB needs the palette: read them as NATIVE).
     """
 
     #: PIL modes of images returned as their stored bands (others raise ValueError)
@@ -68,10 +68,9 @@ class PILImageDecoder(ImageDecoder):
         """Returns the decoded images in the form, decoded one by one (see the class documentation)"""
         if form not in (ImageForm.NATIVE, ImageForm.RGB8):
             raise ValueError(f"PILImageDecoder has no {form!r} form")
-        native = [self._decode(image) for image in images]
         if form is ImageForm.NATIVE:
-            return native
-        return [PILImageDecoder._read_only(NativeToRgb.convert(image)) for image in native]
+            return [self._decode(image) for image in images]
+        return [PILImageDecoder._read_only(NativeToRgb.convert(self._decode(image, rgb=True))) for image in images]
 
     @staticmethod
     def _read_only(array: DLPackArray) -> DLPackArray:
@@ -80,13 +79,20 @@ class PILImageDecoder(ImageDecoder):
         return array
 
     @staticmethod
-    def _decode(image: EncodedImage) -> DLPackArray:
+    def _decode(image: EncodedImage, rgb: bool = False) -> DLPackArray:
+        """The NATIVE image (``rgb``: of an RGB8 read; raises ValueError for palette images, whose indices
+        :class:`NativeToRgb` can't tell from gray values)"""
         PILLOW.require("The built-in image decoder")
         import PIL.Image
 
         with PIL.Image.open(io.BytesIO(image.data), formats=[image.encoding.codec.value.upper()]) as decoded:
             if decoded.mode not in PILImageDecoder._MODES and not decoded.mode.startswith("I;16"):
                 raise ValueError(f"Unsupported image mode {decoded.mode!r}")
+            if rgb and decoded.mode in ("P", "PA"):
+                raise ValueError(
+                    f"Palette images ({decoded.mode}) don't convert to RGB: their RGB needs the palette (read them as "
+                    "NATIVE, their palette indices)"
+                )
             array = np.asarray(decoded)
         if array.dtype == np.bool_:
             array = array.astype(np.uint8)

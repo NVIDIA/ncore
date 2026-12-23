@@ -553,13 +553,21 @@ def test_without_torch(tmp_path: Path) -> None:
 @pytest.mark.parametrize("mode", ["L", "LA", "RGB", "RGBA", "P", "I;16", "CMYK"])
 def test_pil_decoder_forms(mode: str) -> None:
     """PILImageDecoder: NATIVE the decoded values, RGB8 the NATIVE image converted by NativeToRgb (equal to it, also
-    raising ValueError where it raises, e.g., palette or 16-bit images, whose RGB needs a palette / scaling)"""
+    raising ValueError where it raises, e.g., 16-bit images, whose RGB needs scaling); RGB8 reads of palette images
+    raise ValueError (their indices would convert as gray values: RGB needs the palette)"""
     image = _pil_image(mode)
     encoded = _encode(image, "tiff" if mode == "CMYK" else "png")
     decoder = PILImageDecoder()
     assert decoder.supports(encoded.encoding, form=ImageForm.RGB8)
     assert decoder.supports(encoded.encoding, form=ImageForm.NATIVE)
     native = _decode(encoded)
+    if mode == "P":
+        # Palette indices look like gray values to NativeToRgb: the decoder raises (RGB needs the palette)
+        for read in (lambda: decoder.decode_images([encoded], form=ImageForm.RGB8), encoded.decode):
+            with pytest.raises(ValueError, match=r"Palette images \(P\) don't convert to RGB"):
+                read()
+        assert native.shape == (4, 5, 1)
+        return
     try:
         expected = np.asarray(NativeToRgb.convert(cast(DLPackArray, native)))
     except ValueError:
