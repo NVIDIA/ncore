@@ -2101,6 +2101,26 @@ class _VideoStream:
             """Asynchronous :meth:`get_encoded_video_clips` (reads the GOPs concurrently)"""
             return await self._clips_async([self._frame_index(timestamp_us) for timestamp_us in timestamps_us])
 
+        def group_by_clip(self, timestamps_us: Sequence[int]) -> List[List[int]]:
+            """Returns the positions in ``timestamps_us`` of frames grouped by the clips :meth:`get_encoded_video_clips`
+            reads them in (in its order: decode order; positions ascending; KeyError for other timestamps), without
+            reading video data. Reads of whole groups (e.g., one ``get_images_async`` call per group or batch of
+            groups) read and decode each GOP once, also GOPs decoding from the previous GOP (open GOPs):
+
+            .. code-block:: python
+
+               for group in video_storage.group_by_clip(timestamps_us):
+                   images = await reader.get_images_async([timestamps_us[position] for position in group])
+            """
+            frame_indices = [self._frame_index(timestamp_us) for timestamp_us in timestamps_us]
+            positions_of_frame: Dict[int, List[int]] = {}
+            for position, frame_index in enumerate(frame_indices):
+                positions_of_frame.setdefault(frame_index, []).append(position)
+            return [
+                sorted(position for frame_index in set(frames) for position in positions_of_frame[frame_index])
+                for _, _, frames in self._plan_clips(frame_indices)
+            ]
+
         # -- by frame index (the frame cache's clip source, see VideoFrameCache._ClipSource) ---------------------
 
         def _gop_of_frame_index(self, frame_index: int) -> int:

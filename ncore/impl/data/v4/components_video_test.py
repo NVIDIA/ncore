@@ -33,7 +33,7 @@ from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.data import nodes
 from ncore.impl.data.camera_codecs.decoders import DecoderSupport, ImageForm
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
-from ncore.impl.data.camera_codecs.testing import lossless_hevc_clip
+from ncore.impl.data.camera_codecs.testing import FakeVideoDecoder, lossless_hevc_clip
 from ncore.impl.data.camera_codecs.video import EncodedVideo, EncodedVideoClip, VideoDecoder, VideoEncoding, VideoPacket
 from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
 from ncore.impl.data.compat import CameraKind
@@ -232,6 +232,65 @@ def test_index_is_read_with_the_metadata() -> None:
             assert reads == []
             _video(reader).get_encoded_video_clips([_end(8)])
     assert reads == ["/cameras/camera/video/gops/1"]
+
+
+@pytest.mark.parametrize(
+    "ranks, groups",
+    [
+        # Frames of the open GOP (11, 14) share the clip of the GOP it decodes from (8): one group, not one per GOP
+        ([14, 8, 0, 11, 5], [[2, 4], [0, 1, 3]]),
+        # A frame of the open GOP alone: its clip still starts at the previous GOP
+        ([14, 0], [[1], [0]]),
+        # Repeated timestamps: every position, in its clip's group
+        ([8, 8, 3, 8], [[2], [0, 1, 3]]),
+        ([], []),
+    ],
+)
+def test_group_by_clip(ranks: List[int], groups: List[List[int]]) -> None:
+    """Positions of frames grouped as get_encoded_video_clips forms clips (in its order), without reading video data;
+    reading each group decodes each GOP once"""
+    reader = _write(_frames_of())
+    timestamps_us = [_end(rank) for rank in ranks]
+    with unittest.mock.patch.object(nodes.Array, "read_bytes", side_effect=AssertionError("video data read")):
+        assert _video(reader).group_by_clip(timestamps_us) == groups
+    # The groups are the clips: the same frames, in the same order
+    clips = _video(reader).get_encoded_video_clips(timestamps_us)
+    frame_index = {int(end): index for index, end in enumerate(reader.frames_timestamps_us[:, 1])}
+    assert [sorted({frame_index[timestamps_us[p]] for p in group}) for group in groups] == [
+        list(clip.wanted_frame_indices) for clip in clips
+    ]
+    # One clip per group: each GOP read once over the groups' reads
+    for group in groups:
+        assert len(_video(reader).get_encoded_video_clips([timestamps_us[p] for p in group])) == 1
+    with pytest.raises(KeyError, match="No frame with end-of-frame timestamp 1"):
+        _video(reader).group_by_clip([_end(8), 1])
+
+
+def test_group_by_clip_batches_decode_each_gop_once() -> None:
+    """Reads batched by group_by_clip (up to N groups per get_images_async call, as data loaders bound their concurrent
+    reads) decode each GOP once and return every requested frame"""
+    reader = _write(_frames_of())
+    decoder = FakeVideoDecoder(scale=1)
+    # (no frame cache: a GOP decoded again would be decoded, not read from the cache)
+    _video(reader).set_video_frame_cache(VideoFrameCache(VideoFrameCache.Parameters(gops=0)))
+    timestamps_us = [_end(rank) for rank in (14, 8, 0, 11, 5, 16, 9)]
+    max_concurrent_reads = 2
+    groups = _video(reader).group_by_clip(timestamps_us)
+    batches = [
+        ([position for group in batch for position in group], len(batch))
+        for batch in (groups[i : i + max_concurrent_reads] for i in range(0, len(groups), max_concurrent_reads))
+    ]
+    values = {}
+    for positions, _ in batches:
+        images = asyncio.run(
+            reader.get_images_async([timestamps_us[p] for p in positions], decoders={"video": decoder})
+        )
+        values.update({p: int(image.to_numpy()[0, 0, 0]) for p, image in zip(positions, images)})
+    frame_index = {int(end): index for index, end in enumerate(reader.frames_timestamps_us[:, 1])}
+    assert values == {p: frame_index[t] for p, t in enumerate(timestamps_us)}
+    decoded_gops = [{packet.data for packet in clip.packets} for clip in decoder.clips]
+    all_packets = [data for gop in decoded_gops for data in gop]
+    assert len(all_packets) == len(set(all_packets)), "a GOP was decoded twice"
 
 
 def test_gops_are_read_concurrently() -> None:

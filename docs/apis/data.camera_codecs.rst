@@ -493,6 +493,17 @@ Video is efficient for sequential and windowed reads: several times faster than 
 far fewer bytes read. A random single-frame read decodes from the start of the frame's GOP (open GOPs: from the
 previous GOP) up to the frame, so its cost grows with the GOP length and with open GOPs.
 
+Reads of several frames decode each GOP of their frames once. Readers bounding their concurrent reads (e.g., data
+loaders reading batches with ``get_images_async``) split their reads by ``group_by_clip`` (of the loader's
+``camera.video_storage`` by frame index, of a component reader's ``video_storage`` by timestamp): the positions of
+the frames grouped by the clips that decode them, without reading video data. Reads of whole groups still decode each
+GOP once, also the GOPs open GOPs decode from:
+
+.. code-block:: python
+
+   for group in camera.video_storage.group_by_clip(frame_indices):
+       images = await camera.get_images_async([frame_indices[position] for position in group])
+
 When re-encoding for random-access training:
 
 - closed GOPs of about 0.5 s (e.g., 15 frames at 30 fps) keep random reads close to JPEG images of about the same
