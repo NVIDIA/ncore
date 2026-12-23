@@ -91,8 +91,10 @@ bands; other modes (e.g., LAB) raise ValueError. Its RGB8 images are the NATIVE 
 
 :class:`NativeToRgb` converts NATIVE image channels to RGB8, as :class:`YuvToRgb` converts video samples: RGB as it is,
 grayscale repeated, gray with alpha / RGBA / RGBX without their last channel (views where it can), on numpy arrays and
-torch tensors (on their device). Other images (16-bit, float, CMYK, palette indices) raise ValueError: their RGB needs
-a palette, scaling or a colour model. RGB8 reads of such images raise it as well; read them as NATIVE.
+torch tensors (on their device). Other images (16-bit, float, CMYK) raise ValueError: their RGB needs scaling or a
+colour model. Palette indices (``[H, W, 1]``) look like gray values to it: :class:`PILImageDecoder` raises ValueError
+for RGB8 reads of palette images itself (their RGB needs the palette), and custom decoders of palette images do the
+same. RGB8 reads of all these images raise ValueError; read them as NATIVE.
 
 Custom decoders decode e.g. on the GPU (see `Writing a Custom Decoder`_).
 
