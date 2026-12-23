@@ -4519,6 +4519,72 @@ class TestMasksAndImageLabels(unittest.TestCase):
             self.assertTrue((data == 7).all())
 
 
+class TestMaskArrays(unittest.TestCase):
+    """Masks stored as arrays are PNG images, byte-identical to the manual encoding the docs described
+    (``PIL.Image.fromarray(mask).save(buffer, format="png")``), that decode to the arrays' values"""
+
+    _RNG = np.random.default_rng(1)
+    #: Supported masks by name, with their decoded values (masks decode NATIVE: [H, W, C])
+    MASKS = {
+        "bool": _RNG.integers(0, 2, (5, 7)).astype(bool),
+        "uint8": _RNG.integers(0, 256, (5, 7)).astype(np.uint8),
+        "uint8_0_255": (_RNG.integers(0, 2, (5, 7)) * 255).astype(np.uint8),
+        "uint8_hw1": _RNG.integers(0, 256, (5, 7, 1)).astype(np.uint8),
+        "uint8_la": _RNG.integers(0, 256, (5, 7, 2)).astype(np.uint8),
+        "uint8_rgb": _RNG.integers(0, 256, (5, 7, 3)).astype(np.uint8),
+        "uint8_rgba": _RNG.integers(0, 256, (5, 7, 4)).astype(np.uint8),
+        "uint16": _RNG.integers(0, 1 << 16, (5, 7)).astype(np.uint16),
+    }
+
+    @staticmethod
+    def _store(masks: Dict[str, Any]) -> MasksComponent.Reader:
+        writer = SequenceComponentGroupsWriter(
+            UPath(tempfile.mkdtemp()), "seq", "seq", HalfClosedInterval(0, 10_001), {}
+        )
+        writer.register_component_writer(MasksComponent.Writer, "default", "masks").store_camera_masks("camera", masks)
+        return SequenceComponentGroupsReader(writer.finalize()).open_component_readers(MasksComponent.Reader)["default"]
+
+    def test_arrays_are_stored_as_png(self) -> None:
+        reader = self._store({**self.MASKS, "encoded": _png_mask(PILImage.fromarray(self.MASKS["uint8"]))})
+        self.assertEqual(reader.get_camera_mask_names("camera"), [*self.MASKS, "encoded"])
+        for name, mask in self.MASKS.items():
+            stored = reader.get_camera_encoded_mask("camera", name)
+            # As the docs told users to encode masks by hand
+            PILImage.fromarray(mask[..., 0] if mask.ndim == 3 and mask.shape[-1] == 1 else mask).save(
+                buffer := io.BytesIO(), format="png"
+            )
+            self.assertEqual(stored, EncodedImage(buffer.getvalue(), "png"), name)
+            # Lossless: the mask's values, [H, W, C]
+            decoded = reader.get_camera_mask("camera", name).to_numpy()
+            expected = mask if mask.ndim == 3 else mask[..., np.newaxis]
+            np.testing.assert_array_equal(decoded, expected.astype(decoded.dtype), err_msg=name)
+            # (16-bit PNGs decode as uint16, or int32 with older Pillow versions: the same values)
+            if mask.dtype != np.uint16:
+                self.assertEqual(decoded.dtype, np.uint8)
+        # Encoded images are stored as they are
+        self.assertEqual(
+            reader.get_camera_encoded_mask("camera", "encoded"), _png_mask(PILImage.fromarray(self.MASKS["uint8"]))
+        )
+
+    def test_unsupported_arrays_raise(self) -> None:
+        """Arrays whose values don't round-trip through PNG raise ValueError, before anything is stored"""
+        for array in (
+            np.zeros((5, 7), dtype=np.float32),
+            np.zeros((5, 7), dtype=np.int16),
+            np.zeros((5, 7), dtype=np.int32),
+            np.zeros((5, 7, 3), dtype=np.uint16),
+            np.zeros((5, 7, 5), dtype=np.uint8),
+            np.zeros((5,), dtype=np.uint8),
+        ):
+            writer = SequenceComponentGroupsWriter(
+                UPath(tempfile.mkdtemp()), "seq", "seq", HalfClosedInterval(0, 10_001), {}
+            )
+            masks_writer = writer.register_component_writer(MasksComponent.Writer, "default", "masks")
+            with self.assertRaisesRegex(ValueError, f"Arrays encoded as PNG .* got {array.dtype}"):
+                masks_writer.store_camera_masks("camera", {"ok": self.MASKS["bool"], "bad": array})
+            self.assertNotIn("camera", masks_writer._cameras_group.keys())
+
+
 class TestOptionalGenericData(unittest.TestCase):
     """Omitting the generic (meta) data of writers stores exactly what empty generic (meta) data stores"""
 

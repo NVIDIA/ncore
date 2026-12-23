@@ -75,6 +75,7 @@ from ncore.impl.data.camera_codecs.label_video_mapping import (
     unpack_mask,
     unpack_planes,
 )
+from ncore.impl.data.camera_codecs.pil import _encode_png
 from ncore.impl.data.camera_codecs.video import (
     EncodedVideo,
     EncodedVideoClip,
@@ -1273,10 +1274,19 @@ class MasksComponent:
         def store_camera_masks(
             self,
             camera_id: str,
-            # named camera sensor masks: encoded images (stored as they are)
-            mask_images: Mapping[str, EncodedImage],
+            # named camera sensor masks: encoded images (stored as they are) or arrays (stored as PNG)
+            mask_images: Mapping[str, Union[EncodedImage, npt.NDArray[Any]]],
         ) -> "Self":
-            """Store camera-associated masks (encoded images of codecs outside ImageEncoding.Codec raise ValueError)"""
+            """Store camera-associated masks: encoded images as they are, arrays encoded losslessly as PNG (bool
+            [H, W], uint8 [H, W] / [H, W, 2 | 3 | 4], uint16 [H, W]; a trailing channel of size 1, as masks decode,
+            allowed; other arrays raise ValueError). Encoding arrays requires Pillow (the ``pillow`` extra,
+            :class:`~ncore.data.OptionalDependencyError` without it)."""
+
+            # Encode arrays first: masks raising store nothing
+            mask_images = {
+                name: mask if isinstance(mask, EncodedImage) else _encode_png(np.asarray(mask), "Storing mask arrays")
+                for name, mask in mask_images.items()
+            }
 
             # Store mask names
             camera_grp = self._cameras_group.create_group(
