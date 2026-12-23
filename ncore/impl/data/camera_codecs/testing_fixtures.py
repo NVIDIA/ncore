@@ -136,10 +136,10 @@ class VideoByFrameIndex:
         return self.storage.get_encoded_video_clips([self._end_us[index] for index in frame_indices])
 
     def gop_of_frame(self, frame_index: int) -> int:
-        return self.storage.gop_of_frame(self._end_us[frame_index])
+        return self.storage._gop_of_frame_index(frame_index)
 
     def frames_of_gop(self, gop: int) -> List[int]:
-        return [self._index[timestamp_us] for timestamp_us in self.storage.frames_of_gop(gop)]
+        return self.storage._frame_indices_of_gop(gop)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.storage, name)

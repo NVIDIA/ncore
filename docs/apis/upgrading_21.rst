@@ -247,11 +247,11 @@ NCore 21 data and skips its video cameras (logged).
 
 * ``CameraSensorComponent.Reader`` opens cameras of both kinds: ``reader.kind`` (``CameraKind.IMAGE`` /
   ``CameraKind.VIDEO``) tells them apart, ``reader.image_storage`` / ``reader.video_storage`` (None for the other
-  kind) hold the kind-specific reads. Video storages read clips (``get_encoded_video_clips``, ``_async``), GOPs
-  (``gop_of_frame``, ``frames_of_gop``), the ``encoding`` and ``video_data_digest``, and hold the video frame cache
-  (``set_video_frame_cache``, ``video_frame_cache``). Component readers address frames by their end-of-frame
-  timestamps, as before (clips number frames by their row of ``frames_timestamps_us``); the loaders' sensors by frame
-  index.
+  kind) hold the kind-specific reads. Video storages read clips (``get_encoded_video_clips``, ``_async``), the
+  ``encoding`` and ``video_data_digest``, and hold the video frame cache (``set_video_frame_cache``,
+  ``video_frame_cache``). Component readers address frames by their end-of-frame timestamps, as before; the loaders'
+  sensors by frame index. Clips number their frames by frame index at both levels (``clip.wanted_frame_indices``,
+  ``packet.frame_index``: the frame's row of ``frames_timestamps_us``), the numbering decoders return images in.
 * The reader skips cameras of component versions it doesn't know (e.g., written by newer versions of NCore) with a
   warning.
 

@@ -106,7 +106,7 @@ def _check_frames_within(reader: CameraSensorComponent.Reader, interval: HalfClo
     stored = sorted(
         timestamp_us
         for gop in range(len(_video(reader)._gop_decode_start))
-        for timestamp_us in _video(reader).frames_of_gop(gop)
+        for timestamp_us in _frames_of_gop(reader, gop)
     )
     assert stored == reader.frames_timestamps_us[:, 1].tolist()
 
@@ -156,6 +156,16 @@ def test_frames_outside_of_the_sequence_range_raise(rank: int) -> None:
         camera._store_packets(ENCODING, CONFIG, frames)
 
 
+def _gop_of_frame(reader: CameraSensorComponent.Reader, timestamp_us: int) -> int:
+    """The GOP of a frame by its end-of-frame timestamp (KeyError for other timestamps)"""
+    return _video(reader)._gop_of_frame_index(_video(reader)._frame_index(timestamp_us))
+
+
+def _frames_of_gop(reader: CameraSensorComponent.Reader, gop: int) -> List[int]:
+    """The end-of-frame timestamps of the frames of a GOP, ascending"""
+    return [int(reader.frames_timestamps_us[index, 1]) for index in _video(reader)._frame_indices_of_gop(gop)]
+
+
 def _frames(clip: EncodedVideoClip) -> List[int]:
     return [packet.frame_index for packet in clip.packets]
 
@@ -175,9 +185,10 @@ def test_round_trip() -> None:
     assert reader.frames_count == 17
     np.testing.assert_array_equal(reader.frames_timestamps_us, np.stack([_timestamps(r) for r in range(17)]))
     assert reader.get_frame_generic_meta_data(int(_timestamps(4)[1])) == {"rank": 4}
-    # Frames by their end-of-frame timestamps
-    assert [_video(reader).gop_of_frame(_end(rank)) for rank in (0, 7, 11, 16)] == [0, 1, 2, 2]
-    assert _video(reader).frames_of_gop(1) == [_end(rank) for rank in (7, 8, 9, 10)]
+    # The GOPs of the frames (internal: the public reads address frames by timestamp, clips number them by index)
+    assert not hasattr(_video(reader), "gop_of_frame") and not hasattr(_video(reader), "frames_of_gop")
+    assert [_gop_of_frame(reader, _end(rank)) for rank in (0, 7, 11, 16)] == [0, 1, 2, 2]
+    assert _frames_of_gop(reader, 1) == [_end(rank) for rank in (7, 8, 9, 10)]
     # A closed GOP's clip: its packets in decode order with their display ranks (frames numbered by frame index)
     (clip,) = _video(reader).get_encoded_video_clips([_end(9)])
     assert (clip.codec_config, clip.wanted_frame_indices) == (CONFIG, (9,))
@@ -196,7 +207,7 @@ def test_round_trip() -> None:
             if asyncio.iscoroutine(result):
                 asyncio.run(result)
     with pytest.raises(KeyError):
-        _video(reader).gop_of_frame(_end(17))
+        _gop_of_frame(reader, _end(17))
     with pytest.raises(KeyError, match="No frame with end-of-frame timestamp 1"):
         reader.get_images([1])
 
@@ -410,12 +421,12 @@ def test_frames_straddling_the_sequence_range_are_decode_only(straddling: str) -
 
 def test_gops_without_frames_are_dropped() -> None:
     reader = _write(_frames_of(), HalfClosedInterval(int(_timestamps(7)[0]), int(_timestamps(10)[1]) + 1))
-    assert (reader.frames_count, _video(reader).gop_of_frame(_end(10))) == (4, 0)
+    assert (reader.frames_count, _gop_of_frame(reader, _end(10))) == (4, 0)
     assert _frames(_video(reader).get_encoded_video_clips([_end(7)])[0]) == [0, 3, 1, 2]
     # Unless an open GOP with frames decodes from them
     reader = _write(_frames_of(), HalfClosedInterval(int(_timestamps(11)[0]), int(_timestamps(12)[1]) + 1))
     # The GOP without frames is stored for the clips of the open GOP's frames, which decode from it
-    assert (reader.frames_count, _video(reader).gop_of_frame(_end(12))) == (2, 1)
+    assert (reader.frames_count, _gop_of_frame(reader, _end(12))) == (2, 1)
     assert _frames(_video(reader).get_encoded_video_clips([_end(11)])[0]) == [-1] * 5 + [0, 1, -1, -1, -1]
 
 
