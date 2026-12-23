@@ -42,6 +42,8 @@ The video decoders of video cameras (see :ref:`video_cameras`):
   Python 3.10 or above), the default video decoder;
 - ``pyav``: the CPU decoder (`PyAV <https://pypi.org/project/av>`_, i.e., FFmpeg; ``av>=12``).
 
+Either one demuxes container files for writing video cameras (``EncodedVideo.create``, no GPU needed).
+
 Both also install torch, which converts their decoded YUV images to RGB.
 
 .. code-block:: bash

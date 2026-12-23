@@ -243,9 +243,49 @@ for the other kind (see :ref:`upgrading_21`).
 Writing
 ~~~~~~~
 
-An :class:`EncodedVideo` (:meth:`EncodedVideo.create` of a container file, :meth:`EncodedVideo.of_packets` of an
-encoder's packets) with the timestamps of its frames (:meth:`EncodedVideo.with_frame_timestamps`) is stored with
-``CameraSensorComponent.VideoWriter.store_video``.
+An :class:`EncodedVideo` is an encoded video stream: its encoding, codec configuration and packets in decode order,
+with display ranks. :meth:`EncodedVideo.create` demuxes container files (e.g., MP4; with PyNvVideoCodec of the ``nvdec`` extra, no GPU
+needed, or else PyAV of the ``pyav`` extra, also on Python 3.8: the same packets byte for byte),
+:meth:`EncodedVideo.of_packets` takes the packets of an encoder or of a demuxer of your own (the codec configuration
+split off the first packet, which carries it as encoders output it). The frames of the video are its packets in
+display order: :meth:`EncodedVideo.with_frame_timestamps` attaches their timestamps and states which frames to store,
+and ``CameraSensorComponent.VideoWriter.store_video`` stores it:
+
+.. code-block:: python
+
+   video = EncodedVideo.create("camera_front.mp4")
+   # frame_timestamps_us: [N, 2] start / end timestamps of all N frames of the recording in display order (integers,
+   # negative for frames before 0). The frames within the writer's sequence time range are stored, the others as
+   # decode-only packets where needed to decode them
+   video = video.with_frame_timestamps(frame_timestamps_us)
+   writer.store_video(video, generic_meta_data=frame_meta_data)
+
+   # the packets of an encoder (e.g., PyAV's): data, keyframe flag, display rank (0 to N - 1: the frame's position in
+   # display order; presentation timestamps of any time base, e.g. 1/90000, rank by sorting)
+   pts = [int(p.pts) for p in encoded_packets]
+   rank = {timestamp: index for index, timestamp in enumerate(sorted(pts))}
+   video = EncodedVideo.of_packets([VideoPacket(bytes(p), p.is_keyframe, rank[int(p.pts)]) for p in encoded_packets])
+
+Videos read their packets when stored, one packet in memory at a time: container files and packet sources given as a
+sequence or a callable per pass; one-shot iterators (e.g., generators of an encoder) only once, for one store. Container
+files must stay unchanged until stored (reads raise if they changed since :meth:`EncodedVideo.create`): encoders write
+each video to a path of its own. Only the
+first packet is read up front (``of_packets``); the display ranks (each frame's index in display order, 0 to N - 1)
+and the number of frames are checked as the packets are stored.
+
+Frames are kept only if their start and end lie in ``keep``, a :class:`~ncore.geometry.HalfClosedInterval` (the default,
+None: the sequence time range of the writer storing the video); frames straddling its bounds are decode-only.
+``store_video`` raises for kept frames outside of the sequence time range (an explicit ``keep``), naming the frame, and
+for videos of which no frame is kept, naming the ranges (e.g., timestamps in nanoseconds). Stored timestamps are uint64, as readers return them (``frames_timestamps_us``).
+``generic_data`` / ``generic_meta_data`` are iterables of one entry per frame of the video in display order (aligned with
+the frame timestamps; entries of decode-only frames are ignored), consumed lazily as the GOPs are stored, as the
+packets: recordings don't need to fit into memory. Streams stating another colour
+description than the recording's (e.g., limited range of full range samples) are stored with the right one by
+overriding it with :meth:`EncodedVideo.with_color`:
+
+.. code-block:: python
+
+   video = EncodedVideo.create("camera_front.mp4").with_color(sample_range=VideoEncoding.Color.Range.FULL)
 
 Video cameras store 4:2:0 video of 8, 10 or 12 bits, of one format: the :class:`VideoEncoding` must be the one its
 codec configuration states (:meth:`VideoEncoding.parse`: resolution, chroma format, bit depth and colour of the SPS /
@@ -448,9 +488,60 @@ previous GOP) up to the frame, so its cost grows with the GOP length and with op
 When re-encoding for random-access training:
 
 - closed GOPs of about 0.5 s (e.g., 15 frames at 30 fps) keep random reads close to JPEG images of about the same
-  size (e.g., encoded with x265 at the source's quality);
+  size (e.g., encoded with x265 at the source's quality, see `Re-encoding for Random Access`_);
 - hardware encoders (NVENC) encode faster, at a lower quality for the same size;
 - shorter GOPs cost size for small gains.
+
+Re-encoding for Random Access
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A GOP (group of pictures) is a keyframe and the frames following it in decode order up to the next keyframe. In a
+*closed* GOP no frame references another GOP, so any frame decodes from the start of its own GOP; an *open* GOP's
+leading frames (displayed before its keyframe) also reference the previous GOP. Encoders choose the GOPs: the keyframe
+interval (``keyint``, ``-g``), whether GOPs may be open, and whether scene cuts insert extra keyframes. For random
+access, re-encode with closed GOPs of a fixed length, e.g., 15 frames, with ffmpeg and x265:
+
+.. code-block:: bash
+
+   ffmpeg -i source.mp4 -map 0:v:0 -fps_mode passthrough \
+       -c:v libx265 -preset medium -crf 23 -pix_fmt yuv420p \
+       -x265-params keyint=15:min-keyint=15:scenecut=0:open-gop=0 \
+       front_wide.mp4
+
+- ``keyint=15:min-keyint=15:scenecut=0`` keyframes every 15 frames, no others; ``open-gop=0`` closed GOPs.
+- ``-crf`` sets the quality (lower: better, larger): choose it to match the source's quality (``crf 23`` re-encoding
+  typical camera recordings is about the size of the source at about 1.5 dB lower PSNR).
+- ``-fps_mode passthrough`` keeps every frame with its timestamp (no frames dropped or duplicated: one packet per
+  frame timestamp); ``-map 0:v:0`` takes the video stream only.
+- ffmpeg keeps the source's colour description (matrix, sample range). Full-range sources (``yuvj420p``) stay full
+  range only without ``-pix_fmt``, or with ``-vf scale=in_range=full:out_range=full,format=yuv420p -color_range pc``:
+  check the stored :attr:`VideoEncoding.color` (sources not stating it: set ``-color_range`` and ``-colorspace``, or
+  override it with :meth:`EncodedVideo.with_color`).
+
+With NVENC (faster, larger or of lower quality at the same size), H.264 (libx264, for compatibility):
+
+.. code-block:: bash
+
+   ffmpeg -i source.mp4 -map 0:v:0 -fps_mode passthrough \
+       -c:v hevc_nvenc -preset p5 -tune hq -rc vbr -cq 23 -b:v 0 -g 15 -bf 2 -no-scenecut 1 -pix_fmt yuv420p \
+       front_wide.mp4
+
+   ffmpeg -i source.mp4 -map 0:v:0 -fps_mode passthrough \
+       -c:v libx264 -preset medium -crf 20 -pix_fmt yuv420p \
+       -x264-params keyint=15:min-keyint=15:scenecut=0:open-gop=0 \
+       front_wide.mp4
+
+(NVENC's GOPs are closed by default.) Keep the result in a container storing presentation timestamps (MP4, MKV): raw
+Annex B streams (``.hevc``) have none, and :meth:`EncodedVideo.create` needs them for the display order of B-frames.
+Store it with the frame timestamps of the source (the packets of the re-encoded video are its frames in display order):
+
+.. code-block:: python
+
+   video = EncodedVideo.create("front_wide.mp4").with_frame_timestamps(frame_timestamps_us)
+   writer.store_video(video)
+
+The same ffmpeg / encoder settings apply to camera labels stored as video (bit depth, lossless coding and quantizers
+aside).
 
 On remote storage, a random frame of an image camera is one request of about the image's size; of a video camera, its
 GOP from the start (open GOPs: also the previous GOP). Random-access loaders on remote storage therefore:
