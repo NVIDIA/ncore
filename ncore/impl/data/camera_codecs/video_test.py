@@ -86,15 +86,19 @@ def test_encoding_attrs() -> None:
     """The stored layout of encodings (the attributes of stored videos, see the data formats)"""
     encoding = VideoEncoding(VideoEncoding.Codec.HEVC, 64, 32, color=Color(Color.Matrix.BT601, Color.Range.FULL))
     attrs: JsonDocument = {
-        "codec": "hevc",
+        "codec": "HEVC",
         "width": 64,
         "height": 32,
-        "chroma_format": "yuv420",
+        "chroma_format": "YUV420",
         "bit_depth": 8,
-        "color": {"matrix": "bt601", "range": "full"},
+        "color": {"matrix": "BT601", "range": "FULL"},
     }
     assert encoding._to_attrs() == attrs
     assert VideoEncoding._from_attrs(attrs) == encoding
+    # Stored by member name (as the label schema's enums): unknown names (e.g., of newer versions of NCore) raise
+    for key, value in (("codec", "VVC"), ("chroma_format", "yuv420")):
+        with pytest.raises(ValueError, match=f"Unknown .*{value!r}"):
+            VideoEncoding._from_attrs({**attrs, key: value})
     encoding._check_supported()
     encoding._check_camera_supported()
     dataclasses.replace(encoding, bit_depth=10)._check_supported()

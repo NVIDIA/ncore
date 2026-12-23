@@ -243,8 +243,9 @@ them).
    ├── frames/...  (timestamps / generic data, as for image cameras)
    └── video/
        ├── {attrs}
-       │   ├── encoding: {codec: "h264" | "hevc" | "av1", width, height, chroma_format, bit_depth,
-       │   │              color: {matrix: "bt709" | "bt601" | "unspecified", range: "limited" | "full" | "unspecified"}}
+       │   ├── encoding: {codec: "H264" | "HEVC" | "AV1", width, height, chroma_format: "YUV420", bit_depth,
+       │   │              color: {matrix: "BT709" | "BT601" | "IDENTITY" | "UNSPECIFIED",
+       │   │                      range: "LIMITED" | "FULL" | "UNSPECIFIED"}}  (enum member names)
        │   ├── video_data_digest: str  (SHA-256 hex digest, 64 characters, of the video data, see below)
        │   ├── codec_config: str  (base64: parameter sets / sequence header)
        │   ├── gop_decode_start: [G] int64  (per GOP: the first GOP of the clips decoding it)

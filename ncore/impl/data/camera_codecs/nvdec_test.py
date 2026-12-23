@@ -48,7 +48,7 @@ from ncore.impl.data.camera_codecs.testing_fixtures import (
     reference_p016,
     write_fixture,
 )
-from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoEncoding
+from ncore.impl.data.camera_codecs.video import EncodedVideo, EncodedVideoClip, VideoEncoding
 from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
 from ncore.impl.data.camera_codecs.yuv import YuvToRgb
 from ncore.impl.data.types import DLPackArray
@@ -429,27 +429,22 @@ def test_forked_processes_fail_clearly() -> None:
 
 
 def _store_demuxed(container: str) -> CameraSensorComponent.Reader:
-    """Stores the video of a container file of the test data, demuxed by DemuxedVideo (frame timestamps by display
+    """Stores the video of a container file of the test data, demuxed by EncodedVideo (frame timestamps by display
     rank)"""
     runfiles = Runfiles.Create()
     assert runfiles is not None
-    video = nvdec.DemuxedVideo.create(runfiles.Rlocation(f"test-data-video/{container}") or "")
-    frames = (
-        CameraSensorComponent.VideoWriter.Frame(
-            packet, np.array([packet.display_rank * 1_000, packet.display_rank * 1_000 + 1], dtype=np.uint64)
-        )
-        for packet in video.packets()
-    )
+    video = EncodedVideo.create(runfiles.Rlocation(f"test-data-video/{container}") or "")
     writer = SequenceComponentGroupsWriter(UPath(tempfile.mkdtemp()), "seq", "seq", HalfClosedInterval(0, 10**8), {})
+    ranks = np.arange(sum(1 for _ in video.packets()))
     camera = writer.register_component_writer(CameraSensorComponent.VideoWriter, "camera")
-    camera.store_video(video.encoding, video.codec_config, frames)
+    camera.store_video(video.with_frame_timestamps(np.stack([ranks * 1_000, ranks * 1_000 + 1], axis=1)))
     reader = SequenceComponentGroupsReader(writer.finalize()).open_component_readers(CameraSensorComponent.Reader)
     return reader["camera"]
 
 
 @pytest.mark.parametrize("container", ["av1.mp4", "av1.mkv", "av1.ivf", "hevc_open_gop.mp4", "h264_bframes.mp4"])
 def test_containers_to_images(container: str) -> None:
-    """Containers -> DemuxedVideo -> video camera -> images: bit-exact to the reference decode, read in one batch and
+    """Containers -> EncodedVideo -> video camera -> images: bit-exact to the reference decode, read in one batch and
     frame by frame backwards (random reads)"""
     _, _, fixture = load_fixture(container.split(".")[0])
     reader = _store_demuxed(container)

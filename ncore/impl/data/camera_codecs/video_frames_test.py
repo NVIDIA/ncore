@@ -356,7 +356,7 @@ def test_builtin_video_decoder_is_imported_lazily() -> None:
     """The package imports without the "nvdec" extra (nor torch); constructing the decoder without it raises"""
     code = (
         "import sys, ncore.data.camera_codecs as codecs\n"
-        "assert codecs.PyNvVideoCodecDecoder and codecs.DemuxedVideo.create\n"
+        "assert codecs.PyNvVideoCodecDecoder and codecs.EncodedVideo.create\n"
         "print(sorted(m for m in ('PyNvVideoCodec', 'torch') if m in sys.modules))\n"
     )
     # The import path of the test, without directories of modules, e.g., ncore/impl/data with its types.py

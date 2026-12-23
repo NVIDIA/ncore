@@ -66,7 +66,7 @@ from ncore.data import (
     OpenCVPinholeCameraModelParameters,
     RowOffsetStructuredSpinningLidarModelParameters,
 )
-from ncore.data.camera_codecs import DemuxedVideo, EncodedImage, VideoEncoding
+from ncore.data.camera_codecs import EncodedImage, EncodedVideo, VideoEncoding
 from ncore.data.v4 import (
     CameraSensorComponent,
     ComponentGroupAssignments,
@@ -199,12 +199,6 @@ class _PaiConversionMixin:
 
         def start_timestamp_us(self, rank: int) -> int:
             return int(self.end_timestamps_us[rank]) - self.shutter_delay_us
-
-        def frame_timestamps_us(self, rank: int) -> Optional[npt.NDArray[np.uint64]]:
-            """Returns the start / end timestamps of a frame (uint64), None for frames starting before timestamp 0
-            (they can't be stored: decode-only packets)"""
-            start, end = self.start_timestamp_us(rank), int(self.end_timestamps_us[rank])
-            return np.array([start, end], dtype=np.uint64) if start >= 0 else None
 
         def frame_meta_data(self, rank: int) -> JsonDocumentLike:
             """Returns the generic meta-data of a frame: its blur boxes, if available"""
@@ -848,27 +842,22 @@ class _PaiConversionMixin:
         stored frames are the ones the image format stores (frames starting before the sequence and frames ending at or
         after its end aren't stored).
         """
-        video = DemuxedVideo.create(camera.video_path)
-        if video.packet_count != len(camera.end_timestamps_us):
-            raise ValueError(
-                f"{camera.video_path.name} has {video.packet_count} frames, but {len(camera.end_timestamps_us)} "
-                "timestamps"
-            )
-        encoding = video.encoding
+        video = EncodedVideo.create(camera.video_path)
         if self.camera_video_range == "full":
-            color = dataclasses.replace(encoding.color, sample_range=VideoEncoding.Color.Range.FULL)
-            encoding = dataclasses.replace(encoding, color=color)
-        frames = (
-            CameraSensorComponent.VideoWriter.Frame(
-                packet,
-                camera.frame_timestamps_us(packet.display_rank),
-                generic_meta_data=camera.frame_meta_data(packet.display_rank),
-            )
-            for packet in video.packets()
-        )
+            video = video.with_color(sample_range=VideoEncoding.Color.Range.FULL)
+        end_timestamps_us = camera.end_timestamps_us
+        frame_timestamps_us = np.stack([end_timestamps_us - camera.shutter_delay_us, end_timestamps_us], axis=1)
+        try:
+            # The frames of the sequence time range (the writer's, as the image format stores), the others decode-only
+            video = video.with_frame_timestamps(frame_timestamps_us)
+        except ValueError as error:
+            raise ValueError(f"{camera.video_path.name}: {error}") from error
         self.store_writer.register_component_writer(
             CameraSensorComponent.VideoWriter, component_instance_name=camera.camera_id, group_name=camera.group_name
-        ).store_video(encoding, video.codec_config, frames)
+        ).store_video(
+            video,
+            generic_meta_data=[camera.frame_meta_data(rank) for rank in range(len(end_timestamps_us))],
+        )
 
     def _store_image_camera(self, camera: _PaiConversionMixin._CameraFrames) -> None:
         """Stores a camera's frames as JPEG images, decoded with PyNvVideoCodec (MIT license, NVDEC) in display order

@@ -92,7 +92,7 @@ def write_fixture(name: str, decode_only: Sequence[int] = ()) -> Tuple[CameraSen
     encoding, config, fixture = load_fixture(name)
     data, offsets = fixture["packet_data"].tobytes(), np.cumsum([0, *fixture["packet_sizes"]])
     frames = [
-        CameraSensorComponent.VideoWriter.Frame(
+        CameraSensorComponent.VideoWriter._Frame(
             VideoPacket(data[offsets[i] : offsets[i + 1]], bool(keyframe), int(rank)),
             None if rank in decode_only else np.array([rank * 1_000, rank * 1_000 + 1], dtype=np.uint64),
         )
@@ -101,7 +101,9 @@ def write_fixture(name: str, decode_only: Sequence[int] = ()) -> Tuple[CameraSen
     directory = tempfile.mkdtemp()
     atexit.register(shutil.rmtree, directory, ignore_errors=True)
     writer = SequenceComponentGroupsWriter(UPath(directory), name, name, HalfClosedInterval(0, 10**6), {})
-    writer.register_component_writer(CameraSensorComponent.VideoWriter, "camera").store_video(encoding, config, frames)
+    writer.register_component_writer(CameraSensorComponent.VideoWriter, "camera")._store_packets(
+        encoding, config, frames
+    )
     reader = SequenceComponentGroupsReader(writer.finalize()).open_component_readers(CameraSensorComponent.Reader)
     reference = fixture if encoding.bit_depth == 8 else reference_p016(name)
     md5 = [str(m) for rank, m in enumerate(reference["yuv_md5"]) if rank not in decode_only]
