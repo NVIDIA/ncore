@@ -10,7 +10,7 @@ This page lists the changes of NCore 21 relative to NCore 20.1, the latest NCore
 
 NCore 21 keeps the data format of NCore 20.1: data written by NCore 20.1 is read by NCore 21, and the data NCore 20.1
 knows (image cameras and all other components) written by NCore 21 is read by NCore 20.1. NCore 21 adds video cameras
-and camera labels stored as video (both skipped by NCore 20.1, logged), new camera image reads with pluggable
+and camera labels stored as video (both skipped by NCore 20.1, silently), new camera image reads with pluggable
 decoders, and optional dependencies; it changes the camera APIs of the loaders, sensors and components, and removes
 the image reads of NCore 20.1.
 
@@ -67,9 +67,9 @@ Camera Labels Stored as Video
 -----------------------------
 
 Camera labels can be stored as video (new, :attr:`~ncore.data.LabelEncoding.VIDEO_ENCODED`, see :ref:`camera_labels_video`):
-``CameraLabelsComponent.VideoWriter`` writes them as component version ``v2`` (skipped by readers without support,
-logged); raw and image-encoded labels are written as version ``v1`` as before (``CameraLabelsComponent.Writer`` rejects
-``VIDEO_ENCODED`` labels). Additions:
+``CameraLabelsComponent.VideoWriter`` writes them as component version ``v2`` (skipped by readers without support: NCore
+20.1 silently, NCore 21 readers of other versions with a warning); raw and image-encoded labels are written as version
+``v1`` as before (``CameraLabelsComponent.Writer`` rejects ``VIDEO_ENCODED`` labels). Additions:
 
 - ``LabelSchema.video`` (:class:`~ncore.data.VideoLabelEncoding`, with :class:`~ncore.data.VideoLabelValueMapping`,
   :class:`~ncore.data.VideoLabelValueMappingKind`, and the chroma format of the video, a
@@ -221,7 +221,7 @@ One Camera Component
 
 Image cameras and video cameras are one component, ``cameras``: image cameras are its version v1 (the layout of
 NCore 20.1, unchanged), video cameras its version v2 (see :ref:`data_formats`). NCore 20.1 reads the image cameras of
-NCore 21 data and skips its video cameras (logged).
+NCore 21 data and skips its video cameras (silently: NCore 20.1 doesn't log skipped component versions).
 
 :class:`~ncore.data.v4.CameraSensorComponent` writes and reads both kinds:
 
