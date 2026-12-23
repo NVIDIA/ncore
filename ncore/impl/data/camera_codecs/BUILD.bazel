@@ -235,6 +235,8 @@ pytest_test(
         ":pylib_testing_fixtures",
         "//ncore/impl/common:pylib_transformations",
         "//ncore/impl/data/v4:pylib_components",
+        # (PyAV: the lossless test clips, and decodes compared with NVDEC's)
+        requirement("av"),
         requirement("numpy"),
         # The optional dependency of the built-in video decoder, the "nvdec" extra
         requirement("PyNvVideoCodec"),

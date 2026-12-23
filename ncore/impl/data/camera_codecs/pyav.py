@@ -145,9 +145,11 @@ class PyAVDecoder(VideoDecoder):
     def _planes(frame: Any, encoding: VideoEncoding) -> List[np.ndarray]:
         """Returns the sample planes of a decoded frame (uint8 / uint16 samples of their bit depth, as decoded)"""
         expected_format = PyAVDecoder._PIXEL_FORMATS[encoding.chroma_format, encoding.bit_depth]
-        # FFmpeg names 4:4:4 of the identity matrix (RGB coded as YUV) gbrp: its planes are the coded Y, U, V (G, B, R)
-        rgb_format = expected_format.replace("yuv444p", "gbrp")
-        if frame.format.name not in (expected_format, rgb_format) or (frame.width, frame.height) != (
+        # FFmpeg names 4:4:4 of the identity matrix (RGB coded as YUV) gbrp: its planes are the coded Y, U, V (G, B, R).
+        # Its H.264 / HEVC decoders name 8-bit 4:2:0 / 4:4:4 of streams stating full range yuvj420p / yuvj444p (the
+        # same samples: the range is the encoding's)
+        aliases = (expected_format.replace("yuv444p", "gbrp"), expected_format.replace("yuv", "yuvj"))
+        if frame.format.name not in (expected_format, *aliases) or (frame.width, frame.height) != (
             encoding.width,
             encoding.height,
         ):
