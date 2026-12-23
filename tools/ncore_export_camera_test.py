@@ -18,7 +18,7 @@
 import dataclasses
 
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, List, Optional, Union
 
 import cv2
 import numpy as np
@@ -26,7 +26,7 @@ import pytest
 
 from upath import UPath
 
-from ncore.data import AsyncCameraSensorProtocol, CameraKind
+from ncore.data import CameraKind
 from ncore.data.camera_codecs import CameraDecoders
 from ncore.data.v4 import SequenceComponentGroupsReader, SequenceLoaderV4
 from ncore.impl.data.camera_codecs.testing import FakeVideoDecoder, write_image_and_video_camera_sequence
@@ -43,7 +43,7 @@ class _LoaderDecodingWith(SequenceLoaderV4):
 
     def get_camera_sensor(
         self, sensor_id: str, *, decoders: Optional[CameraDecoders] = None
-    ) -> AsyncCameraSensorProtocol:
+    ) -> Union[SequenceLoaderV4.ImageCameraSensor, SequenceLoaderV4.VideoCameraSensor]:
         sensor = super().get_camera_sensor(sensor_id, decoders=decoders)
         sensor.set_decoders(decoders or self._sensor_decoders)
         return sensor

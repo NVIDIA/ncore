@@ -49,7 +49,6 @@ from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
 from ncore.impl.data.compat import (
     AsyncBaseCameraSensorProtocol,
     AsyncCameraLabelsProtocol,
-    AsyncCameraSensorProtocol,
     AsyncImageCameraSensorProtocol,
     AsyncImageCameraStorageProtocol,
     AsyncLidarSensorProtocol,
@@ -514,6 +513,16 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         def video_data_digest(self) -> str:
             return self._storage.video_data_digest
 
+        @property
+        def video_frame_cache(self) -> VideoFrameCache:
+            """The cache of decoded images of the camera (see :meth:`set_video_frame_cache`)"""
+            return self._storage.video_frame_cache
+
+        def set_video_frame_cache(self, cache: VideoFrameCache) -> None:
+            """Sets the cache of decoded images of the camera, e.g., one cache shared by the loaders of a sequence
+            opened anew for each read (raises ValueError for caches of another video, see :ref:`video_cameras`)"""
+            self._storage.set_video_frame_cache(cache)
+
         def _timestamps_us(self, frame_indices: Sequence[int]) -> List[int]:
             """The end-of-frame timestamps of frames by frame index (IndexError for other indices)"""
             frames_count = self._reader.frames_count
@@ -703,7 +712,7 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
     @override
     def get_camera_sensor(
         self, sensor_id: str, *, decoders: Optional[CameraDecoders] = None
-    ) -> AsyncCameraSensorProtocol:
+    ) -> Union[SequenceLoaderV4.ImageCameraSensor, SequenceLoaderV4.VideoCameraSensor]:
         # (the reader first: unknown ids raise KeyError naming the camera, not its intrinsics)
         camera_reader = self._sensor_reader(self._cameras_readers, sensor_id, "camera")
         camera_type = self.VideoCameraSensor if camera_reader.kind is CameraKind.VIDEO else self.ImageCameraSensor

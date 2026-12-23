@@ -320,6 +320,28 @@ def test_video_cache_parameters(
     assert [clip.wanted_frame_indices for clip in decoder.clips] == decoded
 
 
+def test_shared_video_frame_cache(loader: SequenceLoaderV4) -> None:
+    """Loaders opened anew for each read share decoded frames through one cache set on their camera's video storage:
+    a read of a new loader returns the frames a previous loader cached, without decoding"""
+    cache = VideoFrameCache(VideoFrameCache.Parameters(mode=VideoFrameCache.Parameters.Mode.ALWAYS))
+    decoder = FakeDecoder()
+    for frame in (1, 1):
+        fresh = SequenceLoaderV4(loader._reader, masks_component_group_name=None, cuboids_component_group_name=None)
+        camera = fresh.get_camera_sensor("video_camera", decoders={"video": decoder})
+        assert camera.kind is compat.CameraKind.VIDEO
+        camera.video_storage.set_video_frame_cache(cache)
+        assert camera.video_storage.video_frame_cache is cache
+        assert _values([camera.get_image(frame)]) == [10]
+    # Decoded by the first loader only
+    assert [clip.wanted_frame_indices for clip in decoder.clips] == [(1,)]
+    # The cache is bound to its video: a cache of another video raises
+    other = VideoFrameCache()
+    other._bind("another video")
+    with pytest.raises(ValueError, match="another video"):
+        camera.video_storage.set_video_frame_cache(other)
+    assert camera.video_storage.video_frame_cache is cache
+
+
 CameraKind = compat.CameraKind
 
 
@@ -390,3 +412,10 @@ def test_cameras_of_one_id_in_two_stores(tmp_path: Path) -> None:
             masks_component_group_name=None,
             cuboids_component_group_name=None,
         )
+
+
+def _share_cache(loader: SequenceLoaderV4, cache: VideoFrameCache) -> None:
+    """The documented pattern type-checks: the loader's sensors narrow by kind to storages setting the cache"""
+    camera = loader.get_camera_sensor("video_camera")
+    if camera.kind is compat.CameraKind.VIDEO:
+        camera.video_storage.set_video_frame_cache(cache)
