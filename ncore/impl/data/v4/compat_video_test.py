@@ -153,7 +153,7 @@ def test_video_camera_reads(loader: SequenceLoaderV4) -> None:
     assert [c.wanted_frame_indices for c in camera.video_storage.get_encoded_video_clips([5, 0])] == [(0,), (5,)]
     assert _values(asyncio.run(camera.get_images_async([2]))) == [21]
     clips = asyncio.run(camera.video_storage.get_encoded_video_clips_async([3]))
-    assert [rank for _, rank, _ in clips[0].packets] == [3, 5, 4]
+    assert [packet.display_rank for packet in clips[0].packets] == [3, 5, 4]
     # Decoded images are read-only
     assert not camera.get_image(0).to_numpy().flags.writeable
     # Image cameras decode with the "image" decoder only

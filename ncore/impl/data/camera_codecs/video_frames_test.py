@@ -73,7 +73,7 @@ class FakeSource:
             by_gop.setdefault(frame // 4, []).append(frame)
         return [
             EncodedVideoClip(
-                ENCODING, b"", tuple(Packet(f, f, b"x") for f in range(4 * gop, 4 * gop + 4)), tuple(frames)
+                ENCODING, b"", tuple(Packet(b"x", f, f) for f in range(4 * gop, 4 * gop + 4)), tuple(frames)
             )
             for gop, frames in sorted(by_gop.items())
         ]
@@ -399,7 +399,7 @@ def test_builtin_video_decoder_needs_cuda_and_pickles() -> None:
             decoder = nvdec.PyNvVideoCodecDecoder(gpu=1, device_output=True)
             copy = pickle.loads(pickle.dumps(decoder))
         assert repr(copy) == repr(decoder) == "PyNvVideoCodecDecoder(gpu=1, device_output=True)"
-        clip = EncodedVideoClip(ENCODING, b"", (Packet(0, 0, b"x"),), (0,))
+        clip = EncodedVideoClip(ENCODING, b"", (Packet(b"x", 0, 0),), (0,))
         with unittest.mock.patch.object(nvdec.FORK_GUARD, "check_not_forked"):
             for each in (decoder, copy):
                 with pytest.raises(RuntimeError, match="didn't return the wanted frames"):
@@ -431,7 +431,7 @@ def test_builtin_video_decoder_decodes_concurrently() -> None:
     with _pynvvideocodec(module):
         with unittest.mock.patch.object(torch.cuda, "is_available", return_value=True):
             decoder = nvdec.PyNvVideoCodecDecoder(gpu=0, max_sessions=3)
-        clip = EncodedVideoClip(ENCODING, b"", (Packet(0, 0, b"x"),), (0,))
+        clip = EncodedVideoClip(ENCODING, b"", (Packet(b"x", 0, 0),), (0,))
         with unittest.mock.patch.object(nvdec.FORK_GUARD, "check_not_forked"):
             with concurrent.futures.ThreadPoolExecutor(6) as pool:
                 futures = [pool.submit(decoder.decode_clip, clip, form=ImageForm.RGB8) for _ in range(6)]
@@ -466,7 +466,7 @@ def test_builtin_video_decoder_rejects_other_image_sizes() -> None:
             decoder = nvdec.PyNvVideoCodecDecoder(gpu=0)
         with unittest.mock.patch.object(nvdec.FORK_GUARD, "check_not_forked"):
             with pytest.raises(RuntimeError, match="images of 2 x 2 samples for the 4x2 video .scalable"):
-                decoder.decode_clip(EncodedVideoClip(ENCODING, b"", (Packet(0, 0, b"x"),), (0,)), form=ImageForm.RGB8)
+                decoder.decode_clip(EncodedVideoClip(ENCODING, b"", (Packet(b"x", 0, 0),), (0,)), form=ImageForm.RGB8)
 
 
 def test_unsupported_video_encodings_name_the_decoders_reason() -> None:

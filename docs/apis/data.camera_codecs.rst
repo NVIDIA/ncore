@@ -351,11 +351,12 @@ order up to the next keyframe. Decode order differs from display order with B-fr
 (displayed before their keyframe, "open GOPs") also depend on the previous GOP.
 
 An :class:`EncodedVideoClip` is a run of whole GOPs decodable on its own: the GOPs of the requested frames, preceded
-by the previous GOP of open GOPs. Each packet carries:
+by the previous GOP of open GOPs. Each packet (:class:`EncodedVideoClip.Packet`, the counterpart of the writers'
+:class:`VideoPacket`) carries its ``data`` and:
 
-- its camera frame index, or -1 for *decode-only* packets (needed to decode other frames, e.g., outside of the
+- its camera frame index (``frame_index``), or -1 for *decode-only* packets (needed to decode other frames, e.g., outside of the
   sequence time range);
-- its *display rank*: its unique position in display order, also of decode-only packets.
+- its *display rank* (``display_rank``): its unique position in display order, also of decode-only packets.
 
 Video Decoders
 ~~~~~~~~~~~~~~

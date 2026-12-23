@@ -2142,7 +2142,7 @@ class _VideoStream:
                 ]
                 for offset, size, frame_index, display_rank in rows.tolist():
                     data = gop_data[gop][offset : offset + size]
-                    packets.append(EncodedVideoClip.Packet(frame_index, display_rank, data))
+                    packets.append(EncodedVideoClip.Packet(data, frame_index, display_rank))
             return EncodedVideoClip(self._encoding, self._codec_config, tuple(packets), tuple(sorted(set(frames))))
 
         def _clips(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:

@@ -251,7 +251,8 @@ class PyNvVideoCodecDecoder(VideoDecoder):
         last_wanted_rank = max(packet.display_rank for packet in clip.packets if packet.frame_index in wanted)
         ranks_to_feed = {packet.display_rank for packet in clip.packets if packet.display_rank <= last_wanted_rank}
         buffers = []  # the packet buffers stay alive while the decoder may read them
-        for index, (_, rank, data) in enumerate(clip.packets):
+        for index, clip_packet in enumerate(clip.packets):
+            data, rank = clip_packet.data, clip_packet.display_rank
             buffer = np.frombuffer(clip.codec_config + data if index == 0 else data, dtype=np.uint8)
             buffers.append(buffer)
             packet = NVDEC.module().PacketData()

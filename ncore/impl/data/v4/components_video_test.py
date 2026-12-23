@@ -157,11 +157,11 @@ def test_frames_outside_of_the_sequence_range_raise(rank: int) -> None:
 
 
 def _frames(clip: EncodedVideoClip) -> List[int]:
-    return [frame for frame, _, _ in clip.packets]
+    return [packet.frame_index for packet in clip.packets]
 
 
 def _ranks(clip: EncodedVideoClip) -> List[int]:
-    return [rank for _, rank, _ in clip.packets]
+    return [packet.display_rank for packet in clip.packets]
 
 
 def test_round_trip() -> None:
@@ -182,7 +182,7 @@ def test_round_trip() -> None:
     (clip,) = _video(reader).get_encoded_video_clips([_end(9)])
     assert (clip.codec_config, clip.wanted_frame_indices) == (CONFIG, (9,))
     assert _frames(clip) == [7, 10, 8, 9] and _ranks(clip) == [7, 10, 8, 9]
-    assert [data for _, _, data in clip.packets] == [frame.packet.data for frame in frames[7:11]]
+    assert [packet.data for packet in clip.packets] == [frame.packet.data for frame in frames[7:11]]
     # Leading frames of the open GOP decode from the previous GOP
     (clip,) = _video(reader).get_encoded_video_clips([_end(11)])
     assert _frames(clip) == [7, 10, 8, 9, 13, 11, 12, 16, 14, 15]

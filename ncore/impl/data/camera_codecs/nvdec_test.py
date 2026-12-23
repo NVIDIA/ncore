@@ -206,8 +206,8 @@ def test_decoding_stops_at_the_wanted_frames(name: str) -> None:
         with _ObservedSessions() as sessions:
             _decoder().decode_clip(clip, form=ImageForm.RGB8)
         ((*fed,),) = sessions.fed
-        ranks = [rank for _, rank, _ in clip.packets]
-        wanted_rank = next(rank for index, rank, _ in clip.packets if index == frame)
+        ranks = [packet.display_rank for packet in clip.packets]
+        wanted_rank = next(packet.display_rank for packet in clip.packets if packet.frame_index == frame)
         # At most the packets up to the last one displayed no later than the wanted frame
         last = max(position for position, rank in enumerate(ranks) if rank <= wanted_rank)
         assert fed == ranks[: len(fed)] and len(fed) <= last + 1
