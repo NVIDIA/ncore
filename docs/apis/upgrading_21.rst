@@ -211,7 +211,7 @@ NCore 21 data and skips its video cameras (logged).
    * - (new)
      - ``CameraSensorComponent.VideoWriter.store_video(video)`` (``video``: an
        :class:`~ncore.data.camera_codecs.EncodedVideo` of a container file or of an encoder's packets, with
-       ``with_frame_timestamps(frame_timestamps_us, keep=...)``; per-frame ``generic_data`` / ``generic_meta_data``
+       ``with_frame_timestamps(frame_timestamps_us)``, storing the frames of the sequence; per-frame ``generic_data`` / ``generic_meta_data``
        optional), see :ref:`video_cameras`
    * - ``CameraSensorComponent.Reader.image_format``
      - ``reader.image_storage.encoding`` (an ``ImageEncoding``)
