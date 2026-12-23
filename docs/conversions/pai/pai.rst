@@ -39,8 +39,11 @@ The PAI camera videos state limited sample range, but their sample levels span
 (default) stores the stated range, which decodes with the same range and
 matrix as the released image data;
 ``full`` stores full range, which reproduces the original sample levels
-(clipped values stay clipped). Readers can override the range when decoding
-(:class:`~ncore.data.camera_codecs.YuvToRgb`).
+(clipped values stay clipped). Image cameras convert the decoded video to RGB
+as reads of video cameras do (:class:`~ncore.data.camera_codecs.YuvToRgb`: the
+stated matrix and range, unstated ones as BT.709 and limited range, and the
+range of ``--camera-video-range``), so both formats store the same colours.
+Readers of video cameras can override the range when decoding.
 
 Camera intrinsics are compatible with the
 :class:`~ncore.data.FThetaCameraModelParameters`,
@@ -268,8 +271,8 @@ The output for each clip is written to::
      - Store camera frames as JPEG images, or the camera videos as video cameras
    * - ``--camera-video-range {stated,full}``
      - ``stated``
-     - Sample range stored with video cameras (``--camera-format video`` only,
-       see above)
+     - Sample range of the camera videos: stored with video cameras, converted
+       from by image cameras (see above)
 
 **Additional arguments** (``pai-stream-v4`` only):
 

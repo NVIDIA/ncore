@@ -40,6 +40,7 @@ py_library(
         requirement("pillow"),
         requirement("PyNvVideoCodec"),
         requirement("scipy"),
+        requirement("torch"),
         requirement("tqdm"),
         requirement("universal-pathlib"),
     ],
@@ -62,9 +63,9 @@ pytest_test(
     python_versions = ["3.11"],
     deps = [
         ":pylib",
+        requirement("imageio"),
         requirement("numpy"),
         requirement("pandas"),
-        requirement("PyNvVideoCodec"),
         requirement("universal-pathlib"),
         "@rules_python//python/runfiles",
     ],
