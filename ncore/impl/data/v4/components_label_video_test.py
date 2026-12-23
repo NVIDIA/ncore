@@ -49,9 +49,12 @@ from ncore.impl.data.types import (
     VideoLabelValueMapping,
     VideoLabelValueMappingKind,
 )
+from ncore.impl.data.v4.compat import SequenceLoaderV4
 from ncore.impl.data.v4.components import (
     CameraLabelsComponent,
     CameraSensorComponent,
+    IntrinsicsComponent,
+    PosesComponent,
     SequenceComponentGroupsReader,
     SequenceComponentGroupsWriter,
 )
@@ -442,6 +445,62 @@ def test_frame_cache() -> None:
         reader._set_video_frame_cache_parameters(VideoFrameCache.Parameters(gops=0))
         reader.get_labels_data(TIMESTAMPS[:1], decoders={"video": decoder})
         assert len(decoder.clips) == 2
+
+
+def test_loader_labels_share_a_frame_cache() -> None:
+    """The loader returns its own label type: labels stored as video expose their video storage (None for other
+    labels), whose frame cache loaders opened anew for each read share (as for video cameras), and group_by_clip"""
+    depth, valid = _depth(4)
+    schema = _schema(VideoLabelValueMapping(Kind.LOG, 12, 0.25, 256.0), has_mask=True)
+    encoded = encode_labels(depth, schema, valid=valid, qp=4)
+    with tempfile.TemporaryDirectory() as directory:
+        writer = SequenceComponentGroupsWriter(UPath(directory), "seq", "seq", HalfClosedInterval(0, 10**6), {})
+        writer.register_component_writer(PosesComponent.Writer, "default").store_dynamic_pose(
+            "rig", "world", np.stack([np.eye(4)] * 2), np.array([0, 999_999], dtype=np.uint64)
+        )
+        writer.register_component_writer(IntrinsicsComponent.Writer, "default")
+        labels_writer = writer.register_component_writer(
+            CameraLabelsComponent.VideoWriter, "labels", descriptor=_descriptor(schema)
+        )
+        store_packets(labels_writer, encoded, TIMESTAMPS[:4], valid)
+        raw = CameraLabelDescriptor(
+            "front",
+            LabelType.DEPTH_Z_M,
+            LabelSchema(dtype=np.dtype("float32"), encoding=LabelEncoding.RAW),
+            LabelSource.AUTOLABEL,
+        )
+        writer.register_component_writer(CameraLabelsComponent.Writer, "raw", descriptor=raw).store_label(
+            np.zeros((2, 3), dtype=np.float32), 7
+        )
+        paths = writer.finalize()
+
+        def open_labels(name: str) -> SequenceLoaderV4.CameraLabels:
+            loader = SequenceLoaderV4(
+                SequenceComponentGroupsReader(paths), masks_component_group_name=None, cuboids_component_group_name=None
+            )
+            return loader.get_camera_labels(name)
+
+        assert open_labels("raw").video_storage is None
+        assert len(str(open_labels("labels").label_data_digest)) == 64
+        cache = VideoFrameCache(VideoFrameCache.Parameters(mode=VideoFrameCache.Parameters.Mode.ALWAYS))
+        decoded: List[Any] = []
+
+        class CountingDecoder(PyAVDecoder):
+            def decode_clip(self, clip: Any, *, form: ImageForm) -> Any:
+                decoded.append(clip)
+                return super().decode_clip(clip, form=form)
+
+        decoder = CountingDecoder()  # (caches hold the images of each decoder)
+        values = []
+        for _ in range(2):  # loaders opened anew, sharing the cache
+            labels = open_labels("labels")
+            assert (storage := labels.video_storage) is not None
+            storage.set_video_frame_cache(cache)
+            assert labels.labels_reader.video_storage is storage
+            values.append(_arrays(labels.get_labels_data(TIMESTAMPS[:2], decoders={"video": decoder})))
+            assert storage.group_by_clip([TIMESTAMPS[1], TIMESTAMPS[0]]) == [[0, 1]]
+        assert len(decoded) == 1  # (the second loader's read from the shared cache)
+        np.testing.assert_array_equal(values[0], values[1])
 
 
 # ---------------------------------------------------------------------------------------------------- the writer's checks

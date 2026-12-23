@@ -1154,8 +1154,15 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
 
         @property
         def labels_reader(self) -> CameraLabelsComponent.Reader:
-            """The component reader of the labels (e.g., the video of labels stored as video: ``video_storage``)"""
+            """The component reader of the labels"""
             return self._reader
+
+        @property
+        def video_storage(self) -> Optional[CameraLabelsComponent.VideoStorageReader]:
+            """The video of labels stored as video (None for raw / image-encoded labels), addressed by label timestamp:
+            e.g., its cache of decoded frames (``set_video_frame_cache``, shared by loaders opened anew for each read
+            as for video cameras) and ``group_by_clip`` for reads decoding each GOP once"""
+            return self._reader.video_storage
 
     class PointCloudsSource(AsyncPointCloudsSourceProtocol):
         """Native point-clouds source wrapping a :class:`PointCloudsComponent.Reader`.
@@ -1275,7 +1282,7 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         return list(self._camera_labels_readers.keys())
 
     @override
-    def get_camera_labels(self, camera_label_id: str) -> AsyncCameraLabelsProtocol:
+    def get_camera_labels(self, camera_label_id: str) -> SequenceLoaderV4.CameraLabels:
         if camera_label_id not in self._camera_labels_readers:
             raise KeyError(f"Camera labels '{camera_label_id}' not found")
         return self.CameraLabels(self._camera_labels_readers[camera_label_id])
@@ -1286,8 +1293,8 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         camera_id: str,
         label_type: Optional[LabelType] = None,
         label_category: Optional[LabelCategory] = None,
-    ) -> Sequence[AsyncCameraLabelsProtocol]:
-        results: List[AsyncCameraLabelsProtocol] = []
+    ) -> Sequence[SequenceLoaderV4.CameraLabels]:
+        results: List[SequenceLoaderV4.CameraLabels] = []
         for reader in self._camera_labels_readers.values():
             if reader.label_descriptor.camera_id != camera_id:
                 continue
