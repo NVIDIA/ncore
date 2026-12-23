@@ -296,6 +296,9 @@ Writers
   ``EncodedImage`` s, stored as they are (e.g., palette images, whose palette arrays don't keep).
 * Camera writers reject image codecs outside :class:`~ncore.data.camera_codecs.ImageEncoding.Codec` and store the
   normalized codec name (e.g., ``"jpg"`` as ``"jpeg"``).
+* ``CameraLabelsComponent.Writer.store_label`` takes the :class:`~ncore.data.camera_codecs.EncodedImage` of
+  image-encoded labels (as the image and mask writers do, and ``get_encoded_data()`` returns it), of the schema's
+  ``encoded_format`` (others raise ValueError), or its bytes as before.
 
 Other Changes
 -------------

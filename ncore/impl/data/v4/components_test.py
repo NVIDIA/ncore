@@ -4519,6 +4519,52 @@ class TestMasksAndImageLabels(unittest.TestCase):
             self.assertTrue((data == 7).all())
 
 
+class TestEncodedImageLabels(unittest.TestCase):
+    """Image-encoded labels store EncodedImages (as image cameras and masks do) and bytes alike"""
+
+    @staticmethod
+    def _writer(encoded_format: str) -> Tuple[SequenceComponentGroupsWriter, CameraLabelsComponent.Writer]:
+        writer = SequenceComponentGroupsWriter(
+            UPath(tempfile.mkdtemp()), "seq", "seq", HalfClosedInterval(0, 10_001), {}
+        )
+        descriptor = CameraLabelDescriptor(
+            camera_id="camera",
+            label_type=LabelType.SEGMENTATION_SEMANTIC,
+            label_schema=LabelSchema(
+                dtype=np.dtype("uint8"), encoding=LabelEncoding.IMAGE_ENCODED, encoded_format=encoded_format
+            ),
+            label_source=LabelSource.AUTOLABEL,
+        )
+        labels = writer.register_component_writer(
+            CameraLabelsComponent.Writer, descriptor.default_instance_name, descriptor=descriptor
+        )
+        return writer, labels
+
+    def test_encoded_images_and_bytes(self) -> None:
+        values = np.random.default_rng(3).integers(0, 9, (4, 6), dtype=np.uint8)
+        png = _png_mask(PILImage.fromarray(values))
+        writer, labels = self._writer("png")
+        labels.store_label(png, 1).store_label(png.data, 2)
+        (reader,) = (
+            SequenceComponentGroupsReader(writer.finalize())
+            .open_component_readers(CameraLabelsComponent.Reader)
+            .values()
+        )
+        for timestamp_us in (1, 2):
+            label = reader.get_label(timestamp_us)
+            self.assertEqual(label.get_encoded_data(), png)
+            np.testing.assert_array_equal(np.asarray(label.get_data()), values)
+
+    def test_encoded_images_of_other_formats_raise(self) -> None:
+        png = _png_mask(PILImage.fromarray(np.zeros((4, 6), dtype=np.uint8)))
+        _, labels = self._writer("jpg")  # (aliases: the schema's format is parsed)
+        with self.assertRaisesRegex(ValueError, "The encoded image is png, the labels' schema stores jpeg images"):
+            labels.store_label(png, 1)
+        labels.store_label(EncodedImage(b"jpeg data", "jpeg"), 1)
+        with self.assertRaisesRegex(ValueError, "requires an EncodedImage or bytes"):
+            labels.store_label(np.zeros((4, 6), dtype=np.uint8), 2)
+
+
 class TestMaskArrays(unittest.TestCase):
     """Masks stored as arrays are PNG images, byte-identical to the manual encoding the docs described
     (``PIL.Image.fromarray(mask).save(buffer, format="png")``), that decode to the arrays' values"""

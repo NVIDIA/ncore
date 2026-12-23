@@ -3290,7 +3290,7 @@ class CameraLabelsComponent:
 
         def store_label(
             self,
-            data: "Union[npt.NDArray[Any], bytes]",
+            data: "Union[npt.NDArray[Any], bytes, EncodedImage]",
             timestamp_us: int,
             *,
             generic_meta_data: Optional[JsonDocumentLike] = None,
@@ -3303,7 +3303,9 @@ class CameraLabelsComponent:
                  For RAW encoding: a numpy array of shape ``(H, W)`` or ``(H, W, *schema.shape_suffix)``
                  in the logical dtype (``schema.dtype``).  When quantization is configured, the
                  data is automatically quantized to the on-disk integer representation.
-                 For IMAGE_ENCODED encoding: raw image bytes in the schema.encoded_format.
+                 For IMAGE_ENCODED encoding: the encoded image, an :class:`~ncore.data.camera_codecs.EncodedImage`
+                 of the schema's ``encoded_format`` (other formats raise ValueError; e.g., as
+                 ``get_encoded_data()`` returns it), or its bytes in the schema's ``encoded_format``.
             timestamp_us
                 Timestamp in microseconds - must fall within the sequence interval.
             generic_meta_data
@@ -3355,8 +3357,17 @@ class CameraLabelsComponent:
                 label_group.create_array("data", stored, chunks="single")
 
             elif self._descriptor.label_schema.encoding == types.LabelEncoding.IMAGE_ENCODED:
+                if isinstance(data, EncodedImage):
+                    schema_encoding = ImageEncoding.parse(unpack_optional(self._descriptor.label_schema.encoded_format))
+                    if data.encoding != schema_encoding:
+                        raise ValueError(
+                            f"The encoded image is {data.encoding.codec.value}, the labels' schema stores "
+                            f"{schema_encoding.codec.value} images (encoded_format "
+                            f"{self._descriptor.label_schema.encoded_format!r})"
+                        )
+                    data = data.data
                 if not isinstance(data, bytes):
-                    raise ValueError("IMAGE_ENCODED encoding requires bytes")
+                    raise ValueError("IMAGE_ENCODED encoding requires an EncodedImage or bytes")
 
                 # store encoded image data as uncompressed 1-d uint8 array (as already encoded), with chunks
                 # determined by zarr-python's chunk shape heuristic
