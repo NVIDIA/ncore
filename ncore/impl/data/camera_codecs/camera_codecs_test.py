@@ -498,7 +498,7 @@ try:  # the built-in video decoder (NVDEC) needs torch as well: unavailable
 except UndecodableError as error:
     results["builtin"] = str(error)
 try:
-    YuvToRgb().nv12(None)
+    YuvToRgb().convert(None, VideoEncoding(VideoEncoding.Codec.H264, 8, 4))
 except OptionalDependencyError as error:
     results["yuv"] = str(error)
 print("torch" in sys.modules)

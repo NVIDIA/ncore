@@ -47,10 +47,6 @@ class YuvToRgb:
     sample_range: Optional[VideoEncoding.Color.Range] = None
     #: The rounding of the RGB samples
     rounding: YuvToRgb.Rounding = Rounding.NEAREST
-    #: The bit depth of the RGB samples. Only 8 (uint8) is supported, other values raise ValueError: the parameter is
-    #: the extension point of RGB output of more than 8 bits (e.g., of 10- / 12-bit video)
-    output_bit_depth: int = 8
-
     #: (Kr, Kb) luma weights of the matrices
     _LUMA_WEIGHTS = {"bt709": (0.2126, 0.0722), "bt601": (0.299, 0.114)}
     #: Fixed-point precision (bits). The products of samples and coefficients fit into int32: the coefficients scale
@@ -58,35 +54,36 @@ class YuvToRgb:
     _FIXED_POINT_BITS = 16
 
     def __post_init__(self) -> None:
-        if self.output_bit_depth != 8:
-            raise ValueError(f"YuvToRgb converts to 8-bit RGB only, got output_bit_depth={self.output_bit_depth}")
         if self.matrix is VideoEncoding.Color.Matrix.IDENTITY:
             raise ValueError("YuvToRgb converts with a YUV matrix, not IDENTITY (RGB coded as YUV 4:4:4)")
         unspecified = (VideoEncoding.Color.Matrix.UNSPECIFIED, VideoEncoding.Color.Range.UNSPECIFIED)
         if self.matrix in unspecified or self.sample_range in unspecified:
             raise ValueError("YuvToRgb converts with a stated matrix and range (None: the stream's), not UNSPECIFIED")
 
-    def nv12(self, nv12: torch.Tensor, color: Optional[VideoEncoding.Color] = None) -> torch.Tensor:
-        """Converts an NV12 image [H * 3/2, W] uint8 (luma, then interleaved chroma) of a stream stating ``color``
-        (None: none) to RGB [H, W, 3] uint8"""
-        return self._convert(nv12, 8, color or VideoEncoding.Color())
+    def convert(self, samples: torch.Tensor, encoding: VideoEncoding) -> torch.Tensor:
+        """Converts the decoded samples of a frame of a video of the encoding (4:2:0 of 8, 10 or 12 bits, of a YUV
+        matrix) to RGB [H, W, 3] uint8, on the device of the samples.
 
-    def p016(self, p016: torch.Tensor, bit_depth: int, color: Optional[VideoEncoding.Color] = None) -> torch.Tensor:
-        """Converts a P016 image [H * 3/2, W] (NV12 layout, 16-bit samples) of a ``bit_depth``-bit stream (10 or 12)
-        stating ``color`` (None: none) to RGB [H, W, 3] uint8.
-
-        P016 holds samples in the high bits (MSB-aligned, as NVDEC outputs them); the tensor may be of any 16 / 32-bit
-        integer type, e.g., int16 viewing the unsigned samples (torch < 2.3 has no uint16).
+        The samples are [H * 3/2, W] of NV12 layout (luma, then interleaved chroma), as video decoders output them: of
+        8-bit video uint8 (NV12), of 10 / 12-bit video 16-bit samples in the high bits (P016, MSB-aligned, as NVDEC
+        outputs them) of any 16 / 32-bit integer type, e.g., int16 viewing the unsigned samples (torch < 2.3 has no
+        uint16). Converts with the matrix and range the encoding states, unless
+        :attr:`matrix` / :attr:`sample_range` are given. Raises ValueError for other encodings.
         """
+        if encoding.chroma_format is not VideoEncoding.ChromaFormat.YUV420 or encoding.bit_depth not in (8, 10, 12):
+            raise ValueError(
+                f"YuvToRgb converts 4:2:0 video of 8, 10 or 12 bits, got {encoding.chroma_format.value} video of "
+                f"{encoding.bit_depth} bits"
+            )
         # torch is a dependency, imported where used: importing the data API doesn't load it
         TORCH.require("YUV to RGB conversion")
         import torch
 
-        if bit_depth not in (10, 12):
-            raise ValueError(f"P016 images are of 10 or 12-bit streams, got {bit_depth} bits")
+        if encoding.bit_depth == 8:
+            return self._convert(samples, 8, encoding.color)
         # Unsigned 16-bit samples, also of int16 views, shifted to their bit depth
-        samples = p016.to(torch.int32) & 0xFFFF
-        return self._convert(samples >> (16 - bit_depth), bit_depth, color or VideoEncoding.Color())
+        samples = samples.to(torch.int32) & 0xFFFF
+        return self._convert(samples >> (16 - encoding.bit_depth), encoding.bit_depth, encoding.color)
 
     def _convert(self, yuv: torch.Tensor, bit_depth: int, color: VideoEncoding.Color) -> torch.Tensor:
         """Converts an image [H * 3/2, W] of NV12 layout with samples of ``bit_depth`` bits"""
