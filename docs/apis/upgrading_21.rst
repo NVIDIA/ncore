@@ -80,7 +80,10 @@ logged); raw and image-encoded labels are written as version ``v1`` as before (`
   add both; raw and image-encoded labels: ``fill`` doesn't apply, all pixels valid). ``get_data`` / ``get_data_async``
   return arrays of the decoder (``DLPackArray``), as ``get_labels_data``: numpy arrays of raw labels and CPU decoders,
   as before, GPU tensors of decoders returning them;
-- ``label_data_digest`` and ``video_storage`` of ``CameraLabelsComponent.Reader``;
+- ``label_data_digest`` and ``video_storage`` of ``CameraLabelsComponent.Reader`` and of the loader's labels
+  (``SequenceLoaderV4.get_camera_labels`` / ``query_camera_labels`` return ``SequenceLoaderV4.CameraLabels``, which
+  implements the labels protocol): the frame cache of labels stored as video (``video_storage.set_video_frame_cache``),
+  shared by loaders opened anew for each read as for video cameras;
 - :class:`~ncore.data.camera_codecs.LabelVideoEncoder` (of the labels' ``LabelSchema``), encoding labels with an
   encoder of your choice to an :class:`~ncore.data.camera_codecs.EncodedVideo` that
   ``CameraLabelsComponent.VideoWriter.store_labels`` stores (``LabelVideoEncoder.attach``: label videos of other
