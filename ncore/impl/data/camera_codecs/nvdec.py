@@ -114,7 +114,7 @@ class PyNvVideoCodecDecoder(VideoDecoder):
         """Returns whether the decoder decodes videos of the encoding to the form on its GPU, else why not. Its YUV to
         RGB conversion (RGB8) takes 4:2:0 video of 8 to 12 bits of a YUV matrix; NATIVE takes monochrome, 4:2:0 and
         4:4:4 video of 8 to 12 bits. The GPU's NVDEC states the codecs, chroma formats, bit depths and resolutions it
-        decodes (e.g., GPUs decoding 10-bit HEVC and AV1, but not 10-bit H.264, or no monochrome video)."""
+        decodes (e.g., GPUs decoding 10-bit HEVC and AV1, but not 10-bit H.264; no GPU decodes monochrome HEVC)."""
         return self._support(encoding, form)
 
     #: The chroma formats of NATIVE images
@@ -283,7 +283,7 @@ class PyNvVideoCodecDecoder(VideoDecoder):
             samples = torch.as_strided(samples, samples.shape, (row_stride, 1))
         height, width = encoding.height, encoding.width
         # Monochrome video: luma only, or NV12-shaped surfaces with constant chroma (its layout depends on the GPU's
-        # NVDEC, untested: no monochrome decoding on the GPUs of the tests)
+        # NVDEC, untested: no GPU decodes monochrome HEVC, and the GPUs of the tests decode no monochrome AV1)
         candidates = {
             VideoEncoding.ChromaFormat.YUV420: (height * 3 // 2,),
             VideoEncoding.ChromaFormat.YUV444: (height * 3,),
