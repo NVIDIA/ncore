@@ -71,7 +71,7 @@ class PILImageDecoder(ImageDecoder):
         native = [self._decode(image) for image in images]
         if form is ImageForm.NATIVE:
             return native
-        return [PILImageDecoder._read_only(_TO_RGB(image)) for image in native]
+        return [PILImageDecoder._read_only(NativeToRgb.convert(image)) for image in native]
 
     @staticmethod
     def _read_only(array: DLPackArray) -> DLPackArray:
@@ -98,6 +98,3 @@ class PILImageDecoder(ImageDecoder):
         array.flags.writeable = False
         return cast(DLPackArray, array)
 
-
-#: The RGB conversion of native images
-_TO_RGB = NativeToRgb()

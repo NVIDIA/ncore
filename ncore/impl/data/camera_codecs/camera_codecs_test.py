@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import inspect
 import io
 import os
 import subprocess
@@ -34,6 +35,7 @@ from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
 from ncore.impl.data.camera_codecs.native import NativeToRgb
 from ncore.impl.data.camera_codecs.pil import PILImageDecoder
 from ncore.impl.data.camera_codecs.testing import FakeImageDecoder
+from ncore.impl.data.camera_codecs.yuv import YuvToRgb
 from ncore.impl.data.types import DLPackArray
 
 
@@ -249,7 +251,7 @@ def test_native_to_rgb(channels: int) -> None:
     read-only arrays stay read-only; as Pillow converts them (L, LA, RGB, RGBA)"""
     array = np.arange(2 * 3 * channels, dtype=np.uint8).reshape(2, 3, channels)
     array.flags.writeable = False
-    rgb = np.asarray(NativeToRgb()(cast(DLPackArray, array)))
+    rgb = np.asarray(NativeToRgb.convert(cast(DLPackArray, array)))
     expected = np.repeat(array[..., :1], 3, axis=-1) if channels <= 2 else array[..., :3]
     np.testing.assert_array_equal(rgb, expected)
     if channels >= 3:  # views of the read-only image; gray: a new array
@@ -270,9 +272,9 @@ def test_native_to_rgb_of_torch_tensors(device: str) -> None:
     """Torch tensors stay torch tensors on their device, bit-exact as the numpy conversion"""
     rgba = torch.arange(24, dtype=torch.uint8, device=device).reshape(2, 3, 4)
     for tensor in (rgba[..., :1], rgba[..., :2], rgba[..., :3], rgba):
-        rgb = NativeToRgb()(tensor)
+        rgb = NativeToRgb.convert(tensor)
         assert isinstance(rgb, torch.Tensor) and rgb.device == tensor.device
-        assert rgb.tolist() == np.asarray(NativeToRgb()(cast(DLPackArray, tensor.cpu().numpy()))).tolist()
+        assert rgb.tolist() == np.asarray(NativeToRgb.convert(cast(DLPackArray, tensor.cpu().numpy()))).tolist()
 
 
 @pytest.mark.parametrize(
@@ -280,7 +282,7 @@ def test_native_to_rgb_of_torch_tensors(device: str) -> None:
 )
 def test_native_to_rgb_of_other_images(shape: Tuple[int, ...], dtype: type) -> None:
     with pytest.raises(ValueError, match="convert to RGB"):
-        NativeToRgb()(cast(DLPackArray, np.zeros(shape, dtype=dtype)))
+        NativeToRgb.convert(cast(DLPackArray, np.zeros(shape, dtype=dtype)))
 
 
 def test_encoded_image_encodings() -> None:
@@ -546,7 +548,7 @@ def test_pil_decoder_forms(mode: str) -> None:
     assert decoder.supports(encoded.encoding, form=ImageForm.NATIVE)
     native = _decode(encoded)
     try:
-        expected = np.asarray(NativeToRgb()(cast(DLPackArray, native)))
+        expected = np.asarray(NativeToRgb.convert(cast(DLPackArray, native)))
     except ValueError:
         with pytest.raises(ValueError, match="convert to RGB"):
             decoder.decode_images([encoded], form=ImageForm.RGB8)
@@ -567,3 +569,12 @@ def test_unknown_image_forms() -> None:
     assert not support and support.reason == "no 'future' form"
     with pytest.raises(ValueError, match="no 'future' form"):
         decoder.decode_images([_encode(_pil_image("L"), "png")], form=cast(ImageForm, "future"))
+
+
+def test_conversions_are_methods() -> None:
+    """The RGB conversions are named methods: NativeToRgb.convert (static, no configuration) and YuvToRgb.convert (of
+    a configured instance); the instances aren't callable (also rejected by the type checker)"""
+    gray = cast(DLPackArray, np.zeros((2, 3, 1), dtype=np.uint8))
+    assert np.asarray(NativeToRgb.convert(gray)).shape == (2, 3, 3)
+    assert isinstance(inspect.getattr_static(NativeToRgb, "convert"), staticmethod)
+    assert all("__call__" not in vars(conversion) for conversion in (NativeToRgb, YuvToRgb))

@@ -30,9 +30,14 @@ class NativeToRgb:
 
     Works on numpy arrays and torch tensors (on their device), without copies where it can: RGB is returned as it is,
     RGBA / RGBX as a view. Gray images are repeated to a new array.
+
+    .. code-block:: python
+
+        rgb = NativeToRgb.convert(native)
     """
 
-    def __call__(self, array: DLPackArray) -> DLPackArray:
+    @staticmethod
+    def convert(array: DLPackArray) -> DLPackArray:
         """Returns the RGB [H, W, 3] uint8 image of a native image [H, W, C] (numpy array or torch tensor)"""
         # Indexing and dtypes of numpy arrays and torch tensors alike
         image: Any = array

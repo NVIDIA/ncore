@@ -194,7 +194,6 @@ everything else with Pillow:
    class GpuJpegDecoder(ImageDecoder):
        def __init__(self) -> None:
            self._pil = PILImageDecoder()
-           self._to_rgb = NativeToRgb()
 
        def supports(self, encoding: ImageEncoding, *, form: ImageForm) -> DecoderSupport:
            if encoding.codec == ImageEncoding.Codec.JPEG and form in (ImageForm.NATIVE, ImageForm.RGB8):
@@ -210,7 +209,7 @@ everything else with Pillow:
            data = torch.frombuffer(bytearray(image.data), dtype=torch.uint8)
            # [C, H, W] uint8 on the GPU -> [H, W, C]
            native = torchvision.io.decode_jpeg(data, device="cuda").permute(1, 2, 0)
-           return self._to_rgb(native) if form is ImageForm.RGB8 else native
+           return NativeToRgb.convert(native) if form is ImageForm.RGB8 else native
 
    camera = loader.get_camera_sensor("camera_front", decoders={"image": GpuJpegDecoder()})
 
