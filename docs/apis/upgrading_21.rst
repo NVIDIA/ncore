@@ -270,7 +270,7 @@ for videos; :class:`~ncore.data.camera_codecs.PyAVDecoder` decodes videos on the
   with the reason (``DecoderSupport.yes()`` / ``DecoderSupport.no(reason)``, the reason is required; also for forms the
   decoder doesn't know, e.g. added in later versions). ``decode_images(images, *, form)`` / ``decode_clip(clip, *,
   form)`` return exactly the requested form: reads don't convert. Image decoders implement RGB8 from their NATIVE
-  images with :class:`~ncore.data.camera_codecs.NativeToRgb` (``NativeToRgb()(native)``), video decoders with
+  images with :class:`~ncore.data.camera_codecs.NativeToRgb` (``NativeToRgb.convert(native)``), video decoders with
   :class:`~ncore.data.camera_codecs.YuvToRgb` (``YuvToRgb().convert(samples, clip.encoding)``: NV12 / P016 samples by the
   encoding's bit depth, with its colour description).
 * Reads without a decoder of the camera's kind, or with one not supporting the encoding, raise
