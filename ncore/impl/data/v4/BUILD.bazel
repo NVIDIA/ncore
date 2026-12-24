@@ -66,6 +66,43 @@ pytest_test(
 )
 
 pytest_test(
+    name = "pytest_components_label_video",
+    srcs = ["components_label_video_test.py"],
+    deps = [
+        ":pylib_components",
+        "//ncore/impl/common:pylib_transformations",
+        "//ncore/impl/data:pylib_stores",
+        "//ncore/impl/data:pylib_types",
+        "//ncore/impl/data/camera_codecs:pylib",
+        "//ncore/impl/data/camera_codecs:pylib_label_video_testing",
+        requirement("av"),
+        requirement("numpy"),
+        requirement("universal_pathlib"),
+    ],
+)
+
+pytest_test(
+    name = "pytest_components_label_video_nvdec",
+    srcs = ["components_label_video_nvdec_test.py"],
+    # PyNvVideoCodec is locked for python 3.11 only
+    python_versions = ["3.11"],
+    deps = [
+        ":pylib_components",
+        "//ncore/impl/common:pylib_transformations",
+        "//ncore/impl/data:pylib_types",
+        "//ncore/impl/data/camera_codecs:pylib",
+        "//ncore/impl/data/camera_codecs:pylib_testing",
+        "//ncore/impl/data/camera_codecs:pylib_label_video_testing",
+        # The optional dependencies of the NVDEC decoder, the "nvdec" extra
+        requirement("PyNvVideoCodec"),
+        requirement("av"),
+        requirement("numpy"),
+        requirement("torch"),
+        requirement("universal_pathlib"),
+    ],
+)
+
+pytest_test(
     name = "pytest_components",
     srcs = ["components_test.py"],
     deps = [

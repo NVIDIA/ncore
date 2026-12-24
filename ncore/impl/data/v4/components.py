@@ -67,16 +67,31 @@ from ncore.impl.data import nodes, stores, types, util
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
 from ncore.impl.data.camera_codecs.decoders import CameraDecoders, ImageForm, video_decoder
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
-from ncore.impl.data.camera_codecs.video import EncodedVideo, EncodedVideoClip, VideoEncoding, VideoPacket
+from ncore.impl.data.camera_codecs.label_video_mapping import (
+    AnyArray,
+    CompressedMask,
+    Planes,
+    ValueMapping,
+    unpack_mask,
+    unpack_planes,
+)
+from ncore.impl.data.camera_codecs.video import (
+    EncodedVideo,
+    EncodedVideoClip,
+    VideoEncoding,
+    VideoPacket,
+    _TimestampsKind,
+)
 from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
 from ncore.impl.data.compat import CameraKind
 from ncore.impl.data.itar import DEFAULT_INDEX_TAIL_READ_SIZE, IndexTailRetention, check_index_tail_retention
 from ncore.impl.data.json_types import JsonDocument, JsonDocumentLike, to_json_document
-from ncore.impl.data.types import PointCloud
+from ncore.impl.data.types import DLPackArray, PointCloud
 
 
 if TYPE_CHECKING:
     import numpy.typing as npt
+    import torch
 
 if sys.version_info >= (3, 11):
     # Older python versions have issues with type-hints for nested types in
@@ -1933,6 +1948,13 @@ class _VideoStream:
             self._gop_decode_start.append(index - 1 if gop.decodes_from_previous_gop else index)
             self._gops_group.create_bytes_array(str(index), b"".join(packet.data for packet in gop.packets))
 
+        @property
+        def video_data_digest(self) -> str:
+            """The SHA-256 digest (hex) of the stored video data (raises ValueError if the video wasn't stored)"""
+            if self._video_attrs is None:
+                raise ValueError("The video needs to be stored before its digest is known")
+            return cast(str, self._video_attrs["video_data_digest"])
+
         def finalize(self) -> None:
             """Stores the packet index (raises ValueError if the video wasn't stored)"""
             if self._video_attrs is None:
@@ -2144,12 +2166,27 @@ class _VideoStream:
             data = await asyncio.gather(*(self._gops_group.array(str(gop)).read_bytes_async() for gop in gops))
             return [self._clip(*clip, dict(zip(gops, data))) for clip in clips]
 
+        def _decode_arrays(
+            self, frame_indices: Sequence[int], decoders: Optional[CameraDecoders], form: ImageForm
+        ) -> Dict[int, DLPackArray]:
+            """The decoded arrays of frames by frame index, in a form (via the frame cache: shared with it, not to be
+            modified)"""
+            decoder = video_decoder(self._encoding, decoders, form)
+            return self._frame_cache._decode_images(self, frame_indices, decoder, form)
+
+        async def _decode_arrays_async(
+            self, frame_indices: Sequence[int], decoders: Optional[CameraDecoders], form: ImageForm
+        ) -> Dict[int, DLPackArray]:
+            """Asynchronous :meth:`_decode_arrays`: reads the clips asynchronously (exact byte ranges), decodes on
+            worker threads"""
+            decoder = video_decoder(self._encoding, decoders, form)
+            return await self._frame_cache._decode_images_async(self, frame_indices, decoder, form)
+
         def _get_images(
             self, frame_indices: Sequence[int], decoders: Optional[CameraDecoders], form: ImageForm
         ) -> List[DecodedImage]:
             """The decoded images of frames by frame index, in their order, in a form (via the frame cache)"""
-            decoder = video_decoder(self._encoding, decoders, form)
-            images = self._frame_cache._decode_images(self, frame_indices, decoder, form)
+            images = self._decode_arrays(frame_indices, decoders, form)
             return [
                 DecodedImage.shared(images[frame_index], form=form, encoding=self._encoding)
                 for frame_index in frame_indices
@@ -2160,8 +2197,7 @@ class _VideoStream:
         ) -> List[DecodedImage]:
             """Asynchronous :meth:`_get_images`: reads the clips asynchronously (exact byte ranges), decodes on worker
             threads"""
-            decoder = video_decoder(self._encoding, decoders, form)
-            images = await self._frame_cache._decode_images_async(self, frame_indices, decoder, form)
+            images = await self._decode_arrays_async(frame_indices, decoders, form)
             return [
                 DecodedImage.shared(images[frame_index], form=form, encoding=self._encoding)
                 for frame_index in frame_indices
@@ -2339,13 +2375,17 @@ class CameraSensorComponent:
                 generic_meta_data: Meta-data of each frame of the video in display order, as ``generic_data``
 
             The frames kept are the ones within ``keep`` of the frame timestamps, by default the sequence time range of
-            the writer. Raises ValueError for videos without frame timestamps, kept frames outside of the sequence time
-            range (naming the frame), videos of which no frame is kept (naming the ranges), per-frame data of fewer /
-            more entries than frames, and videos video cameras don't store (other than 4:2:0 video of 8, 10 or 12
-            bits).
+            the writer. Raises ValueError for videos without frame timestamps (or with label timestamps / of labels),
+            kept frames outside of the sequence time range (naming the frame), videos of which no frame is kept (naming
+            the ranges), per-frame data of fewer / more entries than frames, and videos video cameras don't store (other
+            than 4:2:0 video of 8, 10 or 12 bits).
             """
             interval = self._sequence_timestamp_interval_us
-            rows = video._kept_timestamps(interval)
+            if video._label_schema is not None:
+                raise ValueError(
+                    "The video is a label video (of LabelVideoEncoder): store it with CameraLabelsComponent"
+                )
+            rows = video._kept_timestamps(_TimestampsKind.FRAMES, interval)
             data = _DisplayOrderData(len(rows), generic_data=generic_data, generic_meta_data=generic_meta_data)
 
             def frame(
@@ -3153,10 +3193,39 @@ class PointCloudsComponent:
             return cast(JsonDocument, self._pc_group(pc_index).attrs.get("generic_meta_data", {}))
 
 
+def _is_torch_tensor(array: Any) -> bool:
+    """Whether ``array`` is a torch tensor (without importing torch)"""
+    return type(array).__module__.split(".", 1)[0] == "torch"
+
+
+def _to_numpy(array: Any) -> npt.NDArray[Any]:
+    """A numpy array of an array (torch tensors: copied to the CPU)"""
+    if _is_torch_tensor(array):
+        return array.detach().cpu().numpy()
+    return np.asarray(array)
+
+
+def _channels_mask(valid: npt.NDArray[np.bool_], values: npt.NDArray[Any]) -> npt.NDArray[np.bool_]:
+    """The pixel mask [H, W] broadcast onto the channels of values [H, W] / [H, W, C]"""
+    return valid if valid.shape == values.shape else valid[..., None]
+
+
 class CameraLabelsComponent:
-    """Data component for storing per-camera image-aligned labels (depth, segmentation, flow, etc.)."""
+    """Data component for storing per-camera image-aligned labels (depth, segmentation, flow, etc.).
+
+    Labels are stored as raw arrays / encoded images (component version v1, written by :class:`Writer`), or as the
+    samples of a video (:attr:`~ncore.data.LabelEncoding.VIDEO_ENCODED`, component version v2, written by
+    :class:`VideoWriter`, see :ref:`camera_labels_video`). :class:`Reader` reads both.
+    """
 
     COMPONENT_NAME: str = "camera_labels"
+
+    #: The component version of raw / image-encoded labels
+    _VERSION: str = "v1"
+    #: The component version of labels stored as video
+    _VIDEO_VERSION: str = "v2"
+    #: The storage layout of labels stored as video (the ``storage`` attribute of v2 components)
+    _VIDEO_STORAGE: str = "video"
 
     # --------------------------------------------------------------------------
     # Writer
@@ -3171,7 +3240,7 @@ class CameraLabelsComponent:
 
         @staticmethod
         def get_component_version() -> str:
-            return "v1"
+            return CameraLabelsComponent._VERSION
 
         def __init__(
             self,
@@ -3181,6 +3250,11 @@ class CameraLabelsComponent:
         ) -> None:
             super().__init__(component_group, sequence_timestamp_interval_us)
 
+            if descriptor.label_schema.encoding not in (types.LabelEncoding.RAW, types.LabelEncoding.IMAGE_ENCODED):
+                raise ValueError(
+                    f"CameraLabelsComponent.Writer stores RAW and IMAGE_ENCODED labels, got "
+                    f"{descriptor.label_schema.encoding.name} (VIDEO_ENCODED labels: CameraLabelsComponent.VideoWriter)"
+                )
             self._descriptor = descriptor
 
             # Initialize labels group and timestamps list
@@ -3287,12 +3361,246 @@ class CameraLabelsComponent:
                 "timestamps_us", np.array(sorted(self._timestamps), dtype=np.uint64), chunks="single"
             )
 
+    class VideoWriter(ComponentWriter):
+        """Writer of camera labels stored as video (:attr:`~ncore.data.LabelEncoding.VIDEO_ENCODED`, component version
+        v2): the label values mapped to the samples of a video (see :class:`~ncore.data.VideoLabelEncoding`), encoded with
+        :class:`~ncore.data.camera_codecs.LabelVideoEncoder` and an encoder of the caller's, stored as is via
+        :meth:`store_labels`, with an exact validity mask per frame (see :ref:`camera_labels_video`)"""
+
+        @dataclass(frozen=True)
+        class _Frame:
+            """A packet of the label video, and the label it is (see :meth:`_store_packets`)"""
+
+            packet: VideoPacket
+            #: The timestamp of the label (None: a decode-only packet)
+            timestamp_us: Optional[int] = None
+            #: The valid pixels of the label, compressed (None: all valid); requires ``has_mask`` of the schema
+            valid_mask: Optional[CompressedMask] = None
+            #: Meta-data of the label
+            generic_meta_data: Optional[JsonDocumentLike] = None
+
+            @property
+            def frame_timestamps_us(self) -> Optional[npt.NDArray[np.uint64]]:
+                """The timestamps of the stream's frame: the label's timestamp as start and end of the frame"""
+                if self.timestamp_us is None:
+                    return None
+                return np.array([self.timestamp_us, self.timestamp_us], dtype=np.uint64)
+
+        @staticmethod
+        def get_component_name() -> str:
+            return CameraLabelsComponent.COMPONENT_NAME
+
+        @staticmethod
+        def get_component_version() -> str:
+            return CameraLabelsComponent._VIDEO_VERSION
+
+        def __init__(
+            self,
+            component_group: nodes.Group,
+            sequence_timestamp_interval_us: HalfClosedInterval,
+            descriptor: types.CameraLabelDescriptor,
+        ) -> None:
+            super().__init__(component_group, sequence_timestamp_interval_us)
+            schema = descriptor.label_schema
+            if (
+                schema.encoding != types.LabelEncoding.VIDEO_ENCODED
+                or schema.video is None
+                or not schema.video.is_known
+            ):
+                raise ValueError(
+                    f"CameraLabelsComponent.VideoWriter stores VIDEO_ENCODED labels, got {schema.encoding.name} (RAW "
+                    "and IMAGE_ENCODED labels: CameraLabelsComponent.Writer)"
+                )
+            self._descriptor = descriptor
+            self._video: types.VideoLabelEncoding = schema.video
+            self._group.create_group("labels", attributes={"descriptor": descriptor.to_dict()})
+            self._video_stream = _VideoStream.Writer(self._group, sequence_timestamp_interval_us)
+            # The stored labels: their row of the masks array (by timestamp), their masks' digests and meta-data
+            self._rows: Dict[int, int] = {}
+            self._mask_digests: Dict[int, Optional[bytes]] = {}
+            self._meta_data: Dict[int, JsonDocument] = {}
+            self._masks_array: Optional[nodes.Array] = None
+
+        def store_labels(
+            self,
+            video: EncodedVideo,
+            *,
+            generic_meta_data: Optional[Iterable[Optional[JsonDocumentLike]]] = None,
+        ) -> "Self":
+            """Stores the labels of a label video of :class:`~ncore.data.camera_codecs.LabelVideoEncoder` (:meth:`encode
+            <ncore.data.camera_codecs.LabelVideoEncoder.encode>`, or :meth:`attach
+            <ncore.data.camera_codecs.LabelVideoEncoder.attach>` of videos of other pipelines): the kept frames of the
+            video are the labels, at their timestamps, with the video's valid pixels.
+
+            .. code-block:: python
+
+                video = LabelVideoEncoder(schema).encode(depths, timestamps_us, x265, valid_masks=masks)
+                writer.store_labels(video)
+
+            The video carries what is stored: its label schema (it must be the writer's: video, dtype, channels),
+            label timestamps (the labels within ``keep`` of
+            :meth:`~ncore.data.camera_codecs.EncodedVideo.with_label_timestamps`, by default the sequence time range of
+            the writer) and valid pixels. Lossless videos are verified by
+            :class:`~ncore.data.camera_codecs.LabelVideoEncoder`; this doesn't decode the video.
+
+            Args:
+                video: The label video
+                generic_meta_data: Meta-data of each frame of the video in display order, one entry per frame (aligned
+                    with the timestamps; entries of decode-only frames ignored), consumed lazily. None: none
+
+            Raises ValueError for videos without a label schema (not of ``LabelVideoEncoder``) or of another schema
+            than the writer's, without label timestamps, kept labels outside of the sequence time range (naming the
+            label), videos of which no label is kept (naming the ranges), meta-data of fewer / more entries than frames,
+            and videos not of the schema's format.
+            """
+            if video._label_schema is None:
+                raise ValueError(
+                    "The video isn't a label video: encode labels with LabelVideoEncoder.encode, or attach the label "
+                    "schema of videos of other pipelines with LabelVideoEncoder.attach"
+                )
+            schema, own = video._label_schema, self._descriptor.label_schema
+            if (schema.video, np.dtype(schema.dtype), tuple(schema.shape_suffix)) != (
+                self._video,
+                np.dtype(own.dtype),
+                tuple(own.shape_suffix),
+            ):
+                raise ValueError(
+                    f"The video's label schema {schema} isn't the writer's {own} (encoded for other labels? Encode with "
+                    "LabelVideoEncoder(the writer's schema))"
+                )
+            interval = self._sequence_timestamp_interval_us
+            masks = video._valid_masks
+            timestamps = video._kept_timestamps(_TimestampsKind.LABELS, interval)
+            frames_of_video = video._timestamped_frames(timestamps)
+            data = _DisplayOrderData(len(timestamps), generic_meta_data=generic_meta_data)
+            # The rows of the masks array: the kept labels in timestamp order (frames are stored in decode order)
+            kept = sorted(int(row[1]) for row in timestamps if row is not None)
+
+            def frame(
+                packet: VideoPacket, index: int, timestamps: Optional[npt.NDArray[np.uint64]]
+            ) -> CameraLabelsComponent.VideoWriter._Frame:
+                timestamp_us = None if timestamps is None else int(timestamps[1])
+                if timestamp_us is not None and timestamp_us not in interval:
+                    raise ValueError(
+                        f"Label {index} (display order) at {timestamp_us} is kept but outside of the sequence time "
+                        f"range {interval} (keep only labels of the sequence: with_label_timestamps(..., keep=None))"
+                    )
+                return CameraLabelsComponent.VideoWriter._Frame(
+                    packet,
+                    timestamp_us,
+                    None if masks is None else masks[index],
+                    data.of_frame(index).get("generic_meta_data"),
+                )
+
+            frames = (frame(packet, index, timestamps) for packet, index, timestamps in frames_of_video)
+            return self._store_packets(video.encoding, video.codec_config, data.checked(frames), kept)
+
+        def _store_packets(
+            self,
+            encoding: VideoEncoding,
+            codec_config: bytes,
+            frames: Iterable[CameraLabelsComponent.VideoWriter._Frame],
+            timestamps_us: Sequence[int],
+        ) -> "Self":
+            """Stores the label video: its packets in decode order, starting with a keyframe, each with the label it is
+            (None: decode-only) and its mask, the masks as rows of one array (``timestamps_us``: the labels' timestamps,
+            ascending; see :meth:`store_labels`). The video's format must be the schema's."""
+            video = self._video
+            mapping, planes = ValueMapping.of(video.mapping), Planes.of(video.chroma_format)
+            if (encoding.chroma_format, encoding.bit_depth) != (planes.chroma_format, mapping.bits):
+                raise ValueError(
+                    f"Labels of {mapping.bits}-bit codes are stored as {planes.chroma_format.value} {mapping.bits}-bit "
+                    f"video, got {encoding}"
+                )
+            shape = (encoding.height, encoding.width)
+            self._rows = {timestamp_us: row for row, timestamp_us in enumerate(timestamps_us)}
+            # [N, H, ceil(W / 8)] packed masks, a chunk per label; labels without invalid pixels write none (0xFF)
+            packed_shape = (shape[0], (shape[1] + 7) // 8)
+            self._masks_array = masks_array = self._group.create_empty_array(
+                "masks",
+                shape=(len(timestamps_us), *packed_shape),
+                dtype=np.uint8,
+                chunks=(1, *packed_shape),
+                compression=CameraLabelsComponent._MASK_COMPRESSION,
+                fill_value=np.uint8(0xFF),
+            )
+
+            def store_frame(frame: CameraLabelsComponent.VideoWriter._Frame, _: npt.NDArray[np.uint64]) -> None:
+                timestamp_us = int(cast(int, frame.timestamp_us))
+                mask = frame.valid_mask
+                if mask is not None and mask.shape != shape:
+                    raise ValueError(f"The valid mask of the label {timestamp_us} isn't of the video's size {shape}")
+                if mask is not None and not video.has_mask:
+                    raise ValueError(
+                        f"The label {timestamp_us} has invalid pixels, but the schema states none (has_mask=False)"
+                    )
+                packed = None if mask is None else mask.packed()
+                if packed is not None:
+                    masks_array.write(self._rows[timestamp_us], packed)
+                self._mask_digests[timestamp_us] = None if packed is None else hashlib.sha256(packed.tobytes()).digest()
+                if frame.generic_meta_data:
+                    self._meta_data[timestamp_us] = to_json_document(frame.generic_meta_data)
+
+            self._video_stream.store(encoding, codec_config, frames, store_frame)
+            if sorted(self._mask_digests) != list(timestamps_us):
+                raise ValueError(
+                    "The stored labels aren't the kept labels of the video (leading frames of an open GOP?)"
+                )
+            return self
+
+        def finalize(self) -> None:
+            self._video_stream.finalize()
+            timestamps_us = list(self._rows)
+            self._group.create_array("timestamps_us", np.array(timestamps_us, dtype=np.uint64), chunks="single")
+            # The layout of the labels' data (as cameras v2), per-label meta-data (if any) and the labels' digest
+            self._component_meta_data["storage"] = CameraLabelsComponent._VIDEO_STORAGE
+            if self._meta_data:
+                self._component_meta_data["labels_generic_meta_data"] = [
+                    self._meta_data.get(ts, {}) for ts in timestamps_us
+                ]
+            self._component_meta_data["label_data_digest"] = CameraLabelsComponent._label_data_digest(
+                self._video_stream.video_data_digest,
+                self._descriptor.label_schema,
+                [self._mask_digests.get(ts) for ts in timestamps_us],
+            )
+
+    #: The compression of the masks' chunks (packed bits: zstd, no shuffle)
+    _MASK_COMPRESSION = nodes.BloscCompression(cname="zstd", clevel=9, shuffle="noshuffle")
+
+    @staticmethod
+    def _label_data_digest(
+        video_data_digest: str, schema: types.LabelSchema, mask_digests: Sequence[Optional[bytes]]
+    ) -> str:
+        """The digest of the data of labels stored as video: of their video (its digest), the mapping of its samples to
+        values (the schema's ``video``, dtype and channels) and their masks (in timestamp order: the SHA-256 of each
+        label's packed mask, its row of the masks array; None for labels without invalid pixels)"""
+        digest = hashlib.sha256()
+        storage = json.dumps(
+            {
+                "video": schema.to_dict().get("video"),
+                "dtype": str(schema.dtype),
+                "shape_suffix": list(schema.shape_suffix),
+            },
+            sort_keys=True,
+        ).encode()
+        for part in (video_data_digest.encode(), storage):
+            digest.update(len(part).to_bytes(8, "little") + part)
+        for mask_digest in mask_digests:
+            digest.update(b"\x00" if mask_digest is None else b"\x01" + mask_digest)
+        return digest.hexdigest()
+
     # --------------------------------------------------------------------------
     # Reader
     # --------------------------------------------------------------------------
 
+    class VideoStorageReader(_VideoStream.Reader):
+        """The video of labels stored as video (see :attr:`CameraLabelsComponent.Reader.video_storage`), read as encoded
+        clips of labels by their timestamps, with a cache of decoded frames (see
+        :meth:`~ncore.data.v4.CameraSensorComponent.VideoStorageReader`)"""
+
     class Reader(ComponentReader):
-        """Camera-labels component reader."""
+        """Camera-labels component reader of labels of all encodings: raw / image-encoded labels (component version
+        v1) and labels stored as video (v2, see :ref:`camera_labels_video`)."""
 
         @staticmethod
         def get_component_name() -> str:
@@ -3300,7 +3608,19 @@ class CameraLabelsComponent:
 
         @staticmethod
         def supports_component_version(version: str) -> bool:
-            return version == "v1"
+            return version in (CameraLabelsComponent._VERSION, CameraLabelsComponent._VIDEO_VERSION)
+
+        def __init__(self, component_instance_name: str, component_group: nodes.Group) -> None:
+            super().__init__(component_instance_name, component_group)
+            self._is_video = self.component_version == CameraLabelsComponent._VIDEO_VERSION
+            if self._is_video and (storage := self._component_meta_data.get("storage")) != (
+                CameraLabelsComponent._VIDEO_STORAGE
+            ):
+                raise ValueError(
+                    f"The camera labels {component_instance_name!r} (component version {self.component_version}) store "
+                    f"their data as {storage!r}, not as 'video' (written by another version of NCore?)"
+                )
+            self._frame_cache_parameters: Optional[VideoFrameCache.Parameters] = None
 
         # Timestamps (a chunk read) and the descriptor (a dataclass decode) are loaded on first use rather than
         # in the constructor, so opening sequences with many label components stays cheap until they are accessed.
@@ -3333,12 +3653,158 @@ class CameraLabelsComponent:
 
         # -- per-label access --------------------------------------------------
 
-        def _label_group(self, timestamp_us: int) -> nodes.Group:
-            if timestamp_us not in self._timestamp_to_index:
+        def _check_timestamp(self, timestamp_us: int) -> int:
+            """The index of a label by its timestamp (KeyError for other timestamps)"""
+            if (index := self._timestamp_to_index.get(timestamp_us)) is None:
                 raise KeyError(
                     f"Unknown timestamp: {timestamp_us}. Available: {list(self._timestamp_to_index.keys())[:5]}..."
                 )
+            return index
+
+        def _label_group(self, timestamp_us: int) -> nodes.Group:
+            self._check_timestamp(timestamp_us)
             return self._group.group(f"labels/{timestamp_us}")
+
+        # -- labels stored as video (component version v2) -----------------------
+
+        @property
+        def video_storage(self) -> Optional[CameraLabelsComponent.VideoStorageReader]:
+            """The video of labels stored as video (None for raw / image-encoded labels)"""
+            return self._video_storage if self._is_video else None
+
+        @functools.cached_property
+        def _video_storage(self) -> CameraLabelsComponent.VideoStorageReader:
+            storage = CameraLabelsComponent.VideoStorageReader(
+                self._group, self._timestamps_us, self._timestamp_to_index, f"camera labels {self.instance_name!r}"
+            )
+            if self._frame_cache_parameters is not None:
+                storage.set_video_frame_cache(VideoFrameCache(self._frame_cache_parameters))
+            return storage
+
+        def _set_video_frame_cache_parameters(self, parameters: Optional[VideoFrameCache.Parameters]) -> None:
+            """Sets the parameters of the cache of decoded frames of labels stored as video (applied when the video is
+            opened, on first use)"""
+            self._frame_cache_parameters = parameters
+            if "_video_storage" in self.__dict__:
+                self._video_storage.set_video_frame_cache(VideoFrameCache(parameters))
+
+        @property
+        def label_data_digest(self) -> Optional[str]:
+            """The SHA-256 digest (hex) of the data of labels stored as video: their video, the mapping of its samples to
+            values and their masks (None for raw / image-encoded labels)"""
+            return cast(Optional[str], self._component_meta_data.get("label_data_digest")) if self._is_video else None
+
+        @functools.cached_property
+        def _masks(self) -> nodes.Array:
+            """The packed masks [N, H, ceil(W / 8)] of the labels (one chunk each, read per label)"""
+            return self._group.array("masks")
+
+        @functools.cached_property
+        def _labels_generic_meta_data(self) -> List[JsonDocument]:
+            stored = self._component_meta_data.get("labels_generic_meta_data")
+            if stored is None:
+                return [{} for _ in range(self.labels_count)]
+            return cast(List[JsonDocument], stored)
+
+        def _video_label_encoding(self) -> types.VideoLabelEncoding:
+            video = self._descriptor.label_schema.video
+            if video is None or not video.is_known:
+                raise ValueError(
+                    f"The camera labels {self.instance_name!r} are stored as video of a value mapping / plane layout "
+                    "unknown to this version of NCore"
+                )
+            return video
+
+        def _shape(self) -> Tuple[int, int]:
+            encoding = self._video_storage.encoding
+            return encoding.height, encoding.width
+
+        def get_valid_masks(self, timestamps_us: Sequence[int]) -> List[npt.NDArray[np.bool_]]:
+            """Returns the valid pixels [H, W] bool of labels, in their order (labels stored as video: as stored; raw /
+            image-encoded labels: all True)"""
+            if not self._is_video:
+                return [np.ones(self._label_shape(timestamp_us), dtype=bool) for timestamp_us in timestamps_us]
+            shape = self._shape()
+            return [unpack_mask(self._masks.read(self._check_timestamp(ts)), shape) for ts in timestamps_us]
+
+        async def get_valid_masks_async(self, timestamps_us: Sequence[int]) -> List[npt.NDArray[np.bool_]]:
+            """Asynchronous :meth:`get_valid_masks` (masks read concurrently)"""
+            if not self._is_video:
+                return self.get_valid_masks(timestamps_us)
+            shape = self._shape()
+            rows = [self._check_timestamp(ts) for ts in timestamps_us]
+            packed = await asyncio.gather(*(self._masks.read_async(row) for row in rows))
+            return [unpack_mask(mask, shape) for mask in packed]
+
+        def _label_shape(self, timestamp_us: int) -> Tuple[int, int]:
+            """The size [H, W] of a raw / image-encoded label (read)"""
+            data = np.asarray(self.get_label(timestamp_us).get_data())
+            return int(data.shape[0]), int(data.shape[1])
+
+        def _fill(self, fill: Optional[float]) -> float:
+            """The value of invalid pixels of reads: ``fill``, else the schema's, else NaN (float) / 0 (integer)"""
+            if fill is not None:
+                return fill
+            video = self._video_label_encoding()
+            if video.fill_value is not None:
+                return video.fill_value
+            return float("nan") if np.issubdtype(self._descriptor.label_schema.dtype, np.floating) else 0.0
+
+        def _values(self, decoded: DLPackArray, packed: npt.NDArray[np.uint8], fill: float) -> DLPackArray:
+            """The label values of a decoded frame (NATIVE planes, numpy or torch on its device), mask applied"""
+            schema = self._descriptor.label_schema
+            video = self._video_label_encoding()
+            mapping, planes = ValueMapping.of(video.mapping), Planes.of(video.chroma_format)
+            array: AnyArray = cast("torch.Tensor", decoded) if _is_torch_tensor(decoded) else np.asarray(decoded)
+            valid = None if bool((packed == 0xFF).all()) else unpack_mask(packed, self._shape())
+            return mapping.decode(unpack_planes(array, planes, schema.channels), schema.dtype, valid, fill)
+
+        def get_labels_data(
+            self,
+            timestamps_us: Sequence[int],
+            *,
+            decoders: Optional[CameraDecoders] = None,
+            fill: Optional[float] = None,
+        ) -> List[DLPackArray]:
+            """Returns the data of labels, in their order: [H, W] / [H, W, C] of the schema's dtype.
+
+            Labels stored as video are decoded GOP-wise (frames sharing GOPs decoded together, via the cache of decoded
+            frames) to their stored values (:attr:`~ncore.data.camera_codecs.ImageForm.NATIVE`), mapped to the label
+            values on the decoder's device (numpy arrays of CPU decoders, torch tensors of decoders returning GPU
+            tensors), with ``fill`` at invalid pixels (None: the schema's ``fill_value``, else NaN of float labels, 0
+            of integer labels). Raw / image-encoded labels are read one by one (``fill`` doesn't apply).
+            """
+            if not self._is_video:
+                return [self.get_label(timestamp_us).get_data(decoders=decoders) for timestamp_us in timestamps_us]
+            fill_value = self._fill(fill)
+            indices = [self._check_timestamp(timestamp_us) for timestamp_us in timestamps_us]
+            decoded = self._video_storage._decode_arrays(indices, decoders, ImageForm.NATIVE)
+            return [self._values(decoded[index], self._masks.read(index), fill_value) for index in indices]
+
+        async def get_labels_data_async(
+            self,
+            timestamps_us: Sequence[int],
+            *,
+            decoders: Optional[CameraDecoders] = None,
+            fill: Optional[float] = None,
+        ) -> List[DLPackArray]:
+            """Asynchronous :meth:`get_labels_data`: reads the clips and masks concurrently, decodes on worker threads"""
+            if not self._is_video:
+                return list(
+                    await asyncio.gather(
+                        *(
+                            self.get_label(timestamp_us).get_data_async(decoders=decoders)
+                            for timestamp_us in timestamps_us
+                        )
+                    )
+                )
+            fill_value = self._fill(fill)
+            indices = [self._check_timestamp(timestamp_us) for timestamp_us in timestamps_us]
+            decoded, masks = await asyncio.gather(
+                self._video_storage._decode_arrays_async(indices, decoders, ImageForm.NATIVE),
+                asyncio.gather(*(self._masks.read_async(index) for index in indices)),
+            )
+            return [self._values(decoded[index], mask, fill_value) for index, mask in zip(indices, masks)]
 
         class CameraLabelHandle:
             """References label data without eagerly loading it.
@@ -3349,15 +3815,22 @@ class CameraLabelsComponent:
 
             def __init__(
                 self,
-                label_group: nodes.Group,
+                label_group: Optional[nodes.Group],
                 descriptor: types.CameraLabelDescriptor,
                 timestamp_us: int,
                 generic_meta_data: JsonDocument,
+                *,
+                reader: Optional[CameraLabelsComponent.Reader] = None,
             ) -> None:
+                # (labels stored as video: no group, read via their reader)
                 self._label_group = label_group
                 self._descriptor = descriptor
                 self._timestamp_us = timestamp_us
                 self._generic_meta_data = generic_meta_data
+                self._reader = reader
+
+            def _group(self) -> nodes.Group:
+                return cast(nodes.Group, self._label_group)
 
             @property
             def descriptor(self) -> types.CameraLabelDescriptor:
@@ -3371,14 +3844,23 @@ class CameraLabelsComponent:
             def generic_meta_data(self) -> JsonDocument:
                 return self._generic_meta_data
 
-            def get_data(self, *, decoders: Optional[CameraDecoders] = None) -> npt.NDArray[Any]:
-                """Load and return the label data as a numpy array.
+            def get_data(
+                self, *, decoders: Optional[CameraDecoders] = None, fill: Optional[float] = None
+            ) -> DLPackArray:
+                """Load and return the label data, as an array of the decoder that decoded it (numpy arrays of raw
+                labels and CPU decoders, torch tensors of decoders returning GPU tensors).
 
                 For RAW encoding, applies de-quantization if specified in the schema.
                 For IMAGE_ENCODED encoding, decodes the stored values of the image with the image decoder of
                 ``decoders`` (see :mod:`ncore.data.camera_codecs`), single-band images as [H, W].
+                For VIDEO_ENCODED encoding, decodes the label's frame with the video decoder of ``decoders`` and maps
+                its samples to the label values on the decoder's device, with ``fill`` at invalid pixels (None: the
+                schema's ``fill_value``, else NaN of float labels, 0 of integer labels); see
+                :meth:`CameraLabelsComponent.Reader.get_labels_data`. ``fill`` applies to labels stored as video only.
                 """
-                data = self._label_group.array("data")
+                if self._reader is not None:
+                    return self._reader.get_labels_data([self._timestamp_us], decoders=decoders, fill=fill)[0]
+                data = self._group().array("data")
                 if self._descriptor.label_schema.encoding == types.LabelEncoding.RAW:
                     return self._decode_raw(data.read())
                 elif self._descriptor.label_schema.encoding == types.LabelEncoding.IMAGE_ENCODED:
@@ -3386,9 +3868,16 @@ class CameraLabelsComponent:
                 else:
                     raise ValueError(f"Unsupported label encoding: {self._descriptor.label_schema.encoding}")
 
-            async def get_data_async(self, *, decoders: Optional[CameraDecoders] = None) -> npt.NDArray[Any]:
-                """Asynchronous :meth:`get_data` (image-encoded labels decoded on a worker thread)"""
-                data = self._label_group.array("data")
+            async def get_data_async(
+                self, *, decoders: Optional[CameraDecoders] = None, fill: Optional[float] = None
+            ) -> DLPackArray:
+                """Asynchronous :meth:`get_data` (image-encoded labels and videos decoded on a worker thread)"""
+                if self._reader is not None:
+                    labels = await self._reader.get_labels_data_async(
+                        [self._timestamp_us], decoders=decoders, fill=fill
+                    )
+                    return labels[0]
+                data = self._group().array("data")
                 if self._descriptor.label_schema.encoding == types.LabelEncoding.RAW:
                     return self._decode_raw(await data.read_async())
                 elif self._descriptor.label_schema.encoding == types.LabelEncoding.IMAGE_ENCODED:
@@ -3414,20 +3903,34 @@ class CameraLabelsComponent:
                 array = self._encoded_image(raw_bytes).decode(decoders, form=ImageForm.NATIVE).to_numpy()
                 return np.asarray(array[..., 0] if array.shape[-1] == 1 else array, dtype=schema.dtype)
 
+            def get_valid_mask(self) -> npt.NDArray[np.bool_]:
+                """Returns the valid pixels [H, W] bool of the label (labels stored as video: as stored; raw /
+                image-encoded labels: all True)"""
+                if self._reader is not None:
+                    return self._reader.get_valid_masks([self._timestamp_us])[0]
+                data = np.asarray(self.get_data())
+                return np.ones(data.shape[:2], dtype=bool)
+
             def get_encoded_data(self) -> Optional[EncodedImage]:
-                """Returns the encoded image of IMAGE_ENCODED labels (as stored), None for RAW labels"""
+                """Returns the encoded image of IMAGE_ENCODED labels (as stored), None for RAW and VIDEO_ENCODED labels
+                (the encoded clips of labels stored as video: :attr:`CameraLabelsComponent.Reader.video_storage`)"""
                 if self._descriptor.label_schema.encoding == types.LabelEncoding.IMAGE_ENCODED:
-                    return self._encoded_image(self._label_group.array("data").read_bytes())
+                    return self._encoded_image(self._group().array("data").read_bytes())
                 return None
 
             async def get_encoded_data_async(self) -> Optional[EncodedImage]:
                 """Asynchronous :meth:`get_encoded_data`"""
                 if self._descriptor.label_schema.encoding == types.LabelEncoding.IMAGE_ENCODED:
-                    return self._encoded_image(await self._label_group.array("data").read_bytes_async())
+                    return self._encoded_image(await self._group().array("data").read_bytes_async())
                 return None
 
         def get_label(self, timestamp_us: int) -> CameraLabelHandle:
             """Return a lazy handle to the label data at the given timestamp."""
+            if self._is_video:
+                index = self._check_timestamp(timestamp_us)
+                return self.CameraLabelHandle(
+                    None, self._descriptor, timestamp_us, self._labels_generic_meta_data[index], reader=self
+                )
             label_group = self._label_group(timestamp_us)
             return self.CameraLabelHandle(
                 label_group, self._descriptor, timestamp_us, label_group.attr_dict("generic_meta_data")

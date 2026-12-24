@@ -24,11 +24,13 @@ per sensor, else the built-in :class:`PILImageDecoder` / :class:`PyNvVideoCodecD
 
 Writers of video cameras store an :class:`EncodedVideo`: of a container file (:meth:`EncodedVideo.create`), or of an
 encoder's / their own demuxer's packets (:meth:`EncodedVideo.of_packets`).
+Writers of camera labels stored as video encode them with :class:`LabelVideoEncoder` and an encoder of their choice.
 """
 
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
 from ncore.impl.data.camera_codecs.decoders import CameraDecoders, DecoderSupport, ImageForm, UndecodableError
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageDecoder, ImageEncoding
+from ncore.impl.data.camera_codecs.label_video import LabelVideoEncoder
 from ncore.impl.data.camera_codecs.native import NativeToRgb
 from ncore.impl.data.camera_codecs.nvdec import PyNvVideoCodecDecoder
 from ncore.impl.data.camera_codecs.pil import PILImageDecoder
@@ -56,6 +58,7 @@ __all__ = [
     "PyNvVideoCodecDecoder",
     "PyAVDecoder",
     "EncodedVideo",
+    "LabelVideoEncoder",
     "VideoFrameCache",
     "YuvToRgb",
     "NativeToRgb",

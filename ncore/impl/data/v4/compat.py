@@ -70,6 +70,7 @@ from ncore.impl.data.types import (
     CameraLabelDescriptor,
     CameraModelParameters,
     CuboidTrackObservation,
+    DLPackArray,
     FrameTimepoint,
     LabelCategory,
     LabelType,
@@ -115,8 +116,8 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         cuboids_component_group_name: Name of the cuboids component group to load
         motion_compensator_parameters: Parameters of the motion compensation of the ray bundle sensors' point
             clouds (the exact method by default)
-        video_cache_parameters: Parameters of the caches of decoded images of the video cameras (see
-            :ref:`video_cameras`)
+        video_cache_parameters: Parameters of the caches of decoded images of the video cameras and of camera labels
+            stored as video (see :ref:`video_cameras`)
 
     ``None`` for a ``*_parameters`` argument means its default parameters.
     """
@@ -177,6 +178,8 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         self._camera_labels_readers: Dict[str, CameraLabelsComponent.Reader] = self._reader.open_component_readers(
             CameraLabelsComponent.Reader
         )
+        for labels_reader in self._camera_labels_readers.values():
+            labels_reader._set_video_frame_cache_parameters(video_cache_parameters)
 
         # init pose graph
         self._pose_graph: PoseGraphInterpolator = PoseGraphInterpolator(
@@ -1102,6 +1105,36 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         @override
         def get_label(self, timestamp_us: int) -> CameraLabelsComponent.Reader.CameraLabelHandle:
             return self._reader.get_label(timestamp_us)
+
+        @override
+        def get_labels_data(
+            self,
+            timestamps_us: Sequence[int],
+            *,
+            decoders: Optional[CameraDecoders] = None,
+            fill: Optional[float] = None,
+        ) -> List[DLPackArray]:
+            return self._reader.get_labels_data(timestamps_us, decoders=decoders, fill=fill)
+
+        @override
+        async def get_labels_data_async(
+            self,
+            timestamps_us: Sequence[int],
+            *,
+            decoders: Optional[CameraDecoders] = None,
+            fill: Optional[float] = None,
+        ) -> List[DLPackArray]:
+            return await self._reader.get_labels_data_async(timestamps_us, decoders=decoders, fill=fill)
+
+        @property
+        def label_data_digest(self) -> Optional[str]:
+            """The SHA-256 digest of the data of labels stored as video (None for raw / image-encoded labels)"""
+            return self._reader.label_data_digest
+
+        @property
+        def labels_reader(self) -> CameraLabelsComponent.Reader:
+            """The component reader of the labels (e.g., the video of labels stored as video: ``video_storage``)"""
+            return self._reader
 
     class PointCloudsSource(AsyncPointCloudsSourceProtocol):
         """Native point-clouds source wrapping a :class:`PointCloudsComponent.Reader`.

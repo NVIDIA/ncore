@@ -30,6 +30,7 @@ py_library(
         "decoders.py",
         "demux.py",
         "image.py",
+        "label_video.py",
         "label_video_mapping.py",
         "native.py",
         "nvdec.py",
@@ -84,6 +85,17 @@ pytest_test(
         requirement("pillow"),
         requirement("torch"),
         requirement("typing_extensions"),
+    ],
+)
+
+py_library(
+    name = "pylib_label_video_testing",
+    testonly = True,
+    srcs = ["label_video_testing.py"],
+    deps = [
+        ":pylib",
+        requirement("av"),
+        requirement("numpy"),
     ],
 )
 

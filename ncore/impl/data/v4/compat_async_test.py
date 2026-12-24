@@ -792,7 +792,7 @@ class TestSequenceLoaderV4AsyncPointCloudsAndLabels(_AsyncReadsTestCase):
             handle = camera_labels.get_label(500_000)
             with self.subTest(label_type=camera_labels.label_descriptor.label_type):
                 np.testing.assert_array_equal(
-                    self.run_async(handle.get_data_async(), expected_reads=1), handle.get_data()
+                    np.asarray(self.run_async(handle.get_data_async(), expected_reads=1)), np.asarray(handle.get_data())
                 )
                 encoded = handle.get_encoded_data()
                 if encoded is None:  # (raw labels: no encoded data, nothing read)

@@ -32,7 +32,7 @@ import numcodecs
 import numpy as np
 
 from ncore.impl.data.camera_codecs.video_formats import ChromaFormat
-from ncore.impl.data.types import DLPackArray
+from ncore.impl.data.types import DLPackArray, VideoLabelValueMapping, VideoLabelValueMappingKind
 
 
 if TYPE_CHECKING:
@@ -104,6 +104,13 @@ class ValueMapping:
             raise ValueError(f"The range of values must be finite with lo < hi, got [{self.lo}, {self.hi}]")
         if self.kind is not ValueMapping.Kind.LINEAR and not self.lo > 0:
             raise ValueError(f"{self.kind.value} mappings need a positive range, got lo = {self.lo}")
+
+    @staticmethod
+    def of(mapping: VideoLabelValueMapping) -> ValueMapping:
+        """The mapping of a label schema (ValueError for kinds of newer versions of NCore)"""
+        if mapping.kind == VideoLabelValueMappingKind.UNKNOWN or mapping.lo is None or mapping.hi is None:
+            raise ValueError("The value mapping of the labels is unknown to this version of NCore")
+        return _mapping(ValueMapping.Kind[mapping.kind.name], mapping.bits, float(mapping.lo), float(mapping.hi))
 
     @property
     def max_code(self) -> int:
@@ -198,6 +205,12 @@ class ValueMapping:
     def quantize(self, values: np.ndarray, dtype: npt.DTypeLike = np.float32) -> np.ndarray:
         """``decode(encode(values))``: the values as stored"""
         return self.decode(self.encode(values).codes, dtype)
+
+
+@functools.lru_cache(maxsize=64)
+def _mapping(kind: ValueMapping.Kind, bits: int, lo: float, hi: float) -> ValueMapping:
+    """The mappings of schemas, created once (their tables on first use)"""
+    return ValueMapping(kind, bits, lo, hi)
 
 
 @functools.lru_cache(maxsize=64)
