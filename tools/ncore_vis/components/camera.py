@@ -1054,7 +1054,7 @@ class CameraComponent(VisualizationComponent):
             ts = source.label_timestamps_us[closest_index_sorted(source.label_timestamps_us, frame_ts)]
 
         label = source.get_label(ts)
-        label_data = label.get_data()
+        label_data = np.asarray(label.get_data())
 
         # Render based on category
         category = source.label_descriptor.label_type.category

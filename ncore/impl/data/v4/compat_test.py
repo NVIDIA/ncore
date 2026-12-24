@@ -1340,14 +1340,14 @@ class TestCameraLabelsCompatIntegration(unittest.TestCase):
 
         # First label
         handle1 = labels.get_label(1_000_000)
-        np.testing.assert_array_almost_equal(handle1.get_data(), self.ref_depth1)
+        np.testing.assert_array_almost_equal(np.asarray(handle1.get_data()), self.ref_depth1)
         self.assertEqual(handle1.timestamp_us, 1_000_000)
         # RAW encoding -> get_encoded_data returns None
         self.assertIsNone(handle1.get_encoded_data())
 
         # Second label
         handle2 = labels.get_label(2_000_000)
-        np.testing.assert_array_almost_equal(handle2.get_data(), self.ref_depth2)
+        np.testing.assert_array_almost_equal(np.asarray(handle2.get_data()), self.ref_depth2)
         self.assertEqual(handle2.timestamp_us, 2_000_000)
 
     def test_get_camera_labels_segmentation(self) -> None:
@@ -1360,7 +1360,7 @@ class TestCameraLabelsCompatIntegration(unittest.TestCase):
         self.assertEqual(labels.label_descriptor.label_type.category, LabelCategory.SEGMENTATION)
 
         handle = labels.get_label(1_000_000)
-        np.testing.assert_array_equal(handle.get_data(), self.ref_seg1)
+        np.testing.assert_array_equal(np.asarray(handle.get_data()), self.ref_seg1)
 
     def test_get_camera_labels_rear(self) -> None:
         """Labels from a different camera are accessible."""
@@ -1370,7 +1370,7 @@ class TestCameraLabelsCompatIntegration(unittest.TestCase):
         self.assertEqual(labels.label_descriptor.camera_id, "rear")
 
         handle = labels.get_label(3_000_000)
-        np.testing.assert_array_almost_equal(handle.get_data(), self.ref_rear_depth1)
+        np.testing.assert_array_almost_equal(np.asarray(handle.get_data()), self.ref_rear_depth1)
 
     def test_get_camera_labels_unknown_raises(self) -> None:
         """Requesting a non-existent label ID raises KeyError."""

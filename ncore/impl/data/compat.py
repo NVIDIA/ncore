@@ -76,6 +76,7 @@ from ncore.impl.data.types import (
     CameraLabelDescriptor,
     CameraModelParameters,
     CuboidTrackObservation,
+    DLPackArray,
     FrameTimepoint,
     LabelCategory,
     LabelType,
@@ -1103,9 +1104,20 @@ class CameraLabelsProtocol(Protocol):
             """Per-label generic metadata."""
             raise NotImplementedError
 
-        def get_data(self, *, decoders: Optional[CameraDecoders] = None) -> npt.NDArray[Any]:
-            """Load and return the label data as a numpy array (image-encoded labels: their stored values, decoded
-            with ``decoders``, see :mod:`ncore.data.camera_codecs`)."""
+        def get_data(self, *, decoders: Optional[CameraDecoders] = None, fill: Optional[float] = None) -> DLPackArray:
+            """Load and return the label data [H, W] / [H, W, C] of the schema's dtype, as an array of the decoder that
+            decoded it (as camera reads): numpy arrays of raw labels and of CPU decoders (e.g., ``PILImageDecoder``,
+            ``PyAVDecoder``), torch tensors on the GPU of decoders returning GPU tensors (e.g.,
+            ``PyNvVideoCodecDecoder(device_output=True)``); ``np.asarray(...)`` of CPU arrays gives numpy arrays.
+            Image-encoded labels: their stored values, decoded with ``decoders`` (see :mod:`ncore.data.camera_codecs`).
+            Labels stored as video: their values, with ``fill`` at invalid pixels (None: the schema's ``fill_value``,
+            else NaN of float labels, 0 of integer labels, see :ref:`camera_labels_video`); ``fill`` applies to labels
+            stored as video only (others have no invalid pixels)."""
+            raise NotImplementedError
+
+        def get_valid_mask(self) -> npt.NDArray[np.bool_]:
+            """Returns the valid pixels [H, W] bool of the label (labels stored as video: as stored; raw /
+            image-encoded labels: all True)"""
             raise NotImplementedError
 
         def get_encoded_data(self) -> Optional[EncodedImage]:
@@ -1116,6 +1128,18 @@ class CameraLabelsProtocol(Protocol):
     def get_label(self, timestamp_us: int) -> CameraLabelHandleProtocol:
         """Return a lazy handle to the label data at the given timestamp."""
         raise NotImplementedError
+
+    def get_labels_data(
+        self,
+        timestamps_us: Sequence[int],
+        *,
+        decoders: Optional[CameraDecoders] = None,
+        fill: Optional[float] = None,
+    ) -> List[DLPackArray]:
+        """Returns the data of labels, in their order, as :meth:`CameraLabelHandleProtocol.get_data` (arrays of the
+        decoder; ``fill``: labels stored as video only). Labels stored as video are decoded GOP-wise (frames of a GOP
+        decoded together). The default implementation reads the labels one by one."""
+        return [self.get_label(timestamp_us).get_data(decoders=decoders, fill=fill) for timestamp_us in timestamps_us]
 
 
 # Asynchronous protocols
@@ -1317,8 +1341,10 @@ class AsyncCameraLabelsProtocol(CameraLabelsProtocol, Protocol):
     class CameraLabelHandleProtocol(CameraLabelsProtocol.CameraLabelHandleProtocol, Protocol):
         """A single camera label at a specific timestamp, loadable synchronously or asynchronously"""
 
-        async def get_data_async(self, *, decoders: Optional[CameraDecoders] = None) -> npt.NDArray[Any]:
-            """Loads and returns the label data as a numpy array, read asynchronously (see :meth:`get_data`)"""
+        async def get_data_async(
+            self, *, decoders: Optional[CameraDecoders] = None, fill: Optional[float] = None
+        ) -> DLPackArray:
+            """Loads and returns the label data, read asynchronously (see :meth:`get_data`)"""
             raise NotImplementedError
 
         async def get_encoded_data_async(self) -> Optional[EncodedImage]:
@@ -1328,6 +1354,23 @@ class AsyncCameraLabelsProtocol(CameraLabelsProtocol, Protocol):
     def get_label(self, timestamp_us: int) -> AsyncCameraLabelsProtocol.CameraLabelHandleProtocol:
         """Return a lazy handle to the label data at the given timestamp (loadable synchronously or asynchronously)"""
         raise NotImplementedError
+
+    async def get_labels_data_async(
+        self,
+        timestamps_us: Sequence[int],
+        *,
+        decoders: Optional[CameraDecoders] = None,
+        fill: Optional[float] = None,
+    ) -> List[DLPackArray]:
+        """Asynchronous :meth:`get_labels_data` (the default implementation reads the labels concurrently)"""
+        return list(
+            await asyncio.gather(
+                *(
+                    self.get_label(timestamp_us).get_data_async(decoders=decoders, fill=fill)
+                    for timestamp_us in timestamps_us
+                )
+            )
+        )
 
 
 @runtime_checkable

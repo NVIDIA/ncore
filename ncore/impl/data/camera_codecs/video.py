@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import collections.abc
 import dataclasses
+import enum
 import itertools
 import os
 
@@ -49,11 +50,13 @@ from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.data.camera_codecs import bitstream, video_formats
 from ncore.impl.data.camera_codecs.support import DecoderSupport, ImageForm
 from ncore.impl.data.json_types import JsonDocument
-from ncore.impl.data.types import DLPackArray
+from ncore.impl.data.types import DLPackArray, LabelSchema
 
 
 if TYPE_CHECKING:
     import numpy.typing as npt
+
+    from ncore.impl.data.camera_codecs.label_video_mapping import CompressedMask
 
 
 @dataclass(frozen=True)
@@ -236,6 +239,21 @@ class EncodedVideoClip:
             raise ValueError(f"Wanted frames {wanted} are not ascending frames of the clip's packets")
 
 
+class _TimestampsKind(enum.Enum):
+    """The kind of the timestamps of an :class:`EncodedVideo`: of camera frames or of labels (see
+    :meth:`EncodedVideo.with_frame_timestamps` / :meth:`EncodedVideo.with_label_timestamps`)"""
+
+    #: Start / end timestamps of camera frames (stored by ``CameraSensorComponent.VideoWriter``)
+    FRAMES = "with_frame_timestamps"
+    #: One timestamp per label (stored by ``CameraLabelsComponent.VideoWriter``)
+    LABELS = "with_label_timestamps"
+
+    @property
+    def noun(self) -> str:
+        """The thing a timestamp is of (frame / label)"""
+        return "frame" if self is _TimestampsKind.FRAMES else "label"
+
+
 class _Packets:
     """The packets of a video of :meth:`EncodedVideo.of_packets`: the first one read up front (its codec configuration
     split off), the others as iterated. Sequences and callables are iterated anew per pass; other iterables (e.g.,
@@ -305,6 +323,9 @@ class EncodedVideo:
         packet_count: Optional[int] = None,
         frame_timestamps_us: Optional[npt.NDArray[np.int64]] = None,
         keep: Optional[HalfClosedInterval] = None,
+        timestamps_kind: Optional[_TimestampsKind] = None,
+        label_schema: Optional[LabelSchema] = None,
+        valid_masks: Optional[Sequence[Optional[CompressedMask]]] = None,
     ) -> None:
         """Internal: create encoded videos with :meth:`create` / :meth:`of_packets`"""
         #: The encoding of the video (of the format its codec configuration states)
@@ -319,6 +340,12 @@ class EncodedVideo:
         #: (:meth:`_kept_timestamps`)
         self._frame_timestamps_us = frame_timestamps_us
         self._keep = keep
+        #: The kind of the timestamps (None: not attached)
+        self._timestamps_kind = timestamps_kind
+        #: Label videos (``LabelVideoEncoder``): the schema of the labels, and the valid pixels of its frames in display
+        #: order, compressed (a few KB per frame; None per frame / for all frames: all valid)
+        self._label_schema = label_schema
+        self._valid_masks = valid_masks
 
     def __repr__(self) -> str:
         count = "" if self._packet_count is None else f", {self._packet_count} packets"
@@ -436,24 +463,65 @@ class EncodedVideo:
         timestamps = np.asarray(frame_timestamps_us)
         if timestamps.ndim != 2 or timestamps.shape[1] != 2:
             raise ValueError(f"frame_timestamps_us must have shape (N, 2), got shape {timestamps.shape}")
+        return self._with_timestamps(timestamps, keep, _TimestampsKind.FRAMES)
+
+    def with_label_timestamps(
+        self, timestamps_us: npt.ArrayLike, *, keep: Optional[HalfClosedInterval] = None
+    ) -> EncodedVideo:
+        """Returns the label video with the timestamps of its labels (its frames, the packets in display order) and the
+        labels to store (for label videos of other pipelines, see ``LabelVideoEncoder.attach``; ``encode`` attaches
+        them itself).
+
+        .. code-block:: python
+
+            # labels within the writer's sequence time range are stored, the others decode-only
+            video = EncodedVideo.create("depth.mkv").with_label_timestamps(timestamps_us)
+
+        Args:
+            timestamps_us: The timestamp [N] of each label in display order, one per packet: labels have one timestamp
+                (the end-of-frame timestamp of the camera frame they belong to, for association only). Integers of any
+                dtype; the timestamps of labels not kept may be negative.
+            keep: The labels to store: labels whose timestamp lies in ``keep`` (a half-closed
+                :class:`~ncore.geometry.HalfClosedInterval`) are kept, the others are decode-only packets. None
+                (default): the sequence time range of the writer storing the labels.
+
+        Raises TypeError / ValueError as :meth:`with_frame_timestamps` (for timestamps of another shape than [N]).
+        """
+        timestamps = np.asarray(timestamps_us)
+        if timestamps.ndim != 1:
+            raise ValueError(f"timestamps_us must have shape (N,), got shape {timestamps.shape}")
+        return self._with_timestamps(np.stack([timestamps, timestamps], axis=1), keep, _TimestampsKind.LABELS)
+
+    def _with_timestamps(
+        self, timestamps: npt.NDArray[Any], keep: Optional[HalfClosedInterval], kind: _TimestampsKind
+    ) -> EncodedVideo:
+        """The video with start / end timestamps [N, 2] of a kind (see :meth:`with_frame_timestamps`)"""
         if not np.issubdtype(timestamps.dtype, np.integer):
-            raise ValueError(f"frame_timestamps_us must be of an integer dtype, got {timestamps.dtype}")
+            raise ValueError(f"The timestamps must be of an integer dtype, got {timestamps.dtype}")
         if keep is not None and not isinstance(keep, HalfClosedInterval):
             raise TypeError(f"keep must be a HalfClosedInterval (or None: the sequence time range), got {keep!r}")
         if self._packet_count is not None and len(timestamps) != self._packet_count:
             raise ValueError(f"The video has {self._packet_count} frames, got the timestamps of {len(timestamps)}")
         if timestamps.dtype == np.uint64 and len(timestamps) and int(timestamps.max()) > np.iinfo(np.int64).max:
             raise ValueError("The timestamps exceed the range of int64")
-        return self._replace(frame_timestamps_us=timestamps.astype(np.int64), keep=keep)
+        return self._replace(frame_timestamps_us=timestamps.astype(np.int64), keep=keep, timestamps_kind=kind)
 
-    def _kept_timestamps(self, sequence_range: HalfClosedInterval) -> List[Optional[npt.NDArray[np.uint64]]]:
+    def _kept_timestamps(
+        self, kind: _TimestampsKind, sequence_range: HalfClosedInterval
+    ) -> List[Optional[npt.NDArray[np.uint64]]]:
         """The timestamps [2] uint64 of the frames in display order to store (None per decode-only frame): of the
-        frames whose start and end lie in ``keep`` (None: the sequence time range). ValueError without timestamps,
-        for kept frames ending before they start, and if no frame is kept (naming the ranges: e.g., timestamps in
-        nanoseconds)."""
+        frames whose start and end lie in ``keep`` (None: the sequence time range). ValueError without timestamps of
+        the kind, for kept frames ending before they start, and if no frame is kept
+        (naming the ranges: e.g., timestamps in nanoseconds)."""
         timestamps = self._frame_timestamps_us
         if timestamps is None:
-            raise ValueError("The video has no frame timestamps: attach them with with_frame_timestamps()")
+            raise ValueError(f"The video has no {kind.noun} timestamps: attach them with {kind.value}()")
+        if self._timestamps_kind is not kind:
+            other = self._timestamps_kind.noun if self._timestamps_kind is not None else "other"
+            raise ValueError(
+                f"The video has {other} timestamps, but {kind.noun} timestamps are stored: attach them with "
+                f"{kind.value}()"
+            )
         keep = sequence_range if self._keep is None else self._keep
         rows: List[Optional[npt.NDArray[np.uint64]]] = []
         for index, (start, end) in enumerate(timestamps.tolist()):
@@ -461,6 +529,8 @@ class EncodedVideo:
                 rows.append(None)
                 continue
             if start < 0 or end < start:
+                if kind is _TimestampsKind.LABELS:
+                    raise ValueError(f"Label {index} (display order) has a negative timestamp {start}")
                 raise ValueError(
                     f"Frame {index} (display order) has invalid timestamps [{start}, {end}] (negative, or ending "
                     "before it starts)"
@@ -469,10 +539,15 @@ class EncodedVideo:
         if all(row is None for row in rows):
             span = f"[{int(timestamps.min())}, {int(timestamps.max())}]" if len(timestamps) else "none"
             raise ValueError(
-                f"No frame of the video is kept: its timestamps span {span}, keep is {keep} (the sequence time range "
-                f"{sequence_range}{'' if self._keep is None else ', keep given'}; timestamps in microseconds?)"
+                f"No {kind.noun} of the video is kept: its timestamps span {span}, keep is {keep} (the sequence time "
+                f"range {sequence_range}{'' if self._keep is None else ', keep given'}; timestamps in microseconds?)"
             )
         return rows
+
+    @property
+    def _reiterable(self) -> bool:
+        """Whether the packets can be read more than once (not of a one-shot iterator)"""
+        return not isinstance(self._read_packets, _Packets) or self._read_packets._factory is not None
 
     def _replace(self, **changes: Any) -> EncodedVideo:
         """The video with other attributes (encoding, timestamps, ...)"""

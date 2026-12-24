@@ -46,6 +46,7 @@ import numpy as np
 
 from dataclasses_json.core import Json
 from numpy.polynomial import polynomial as np_polynomial
+from typing_extensions import NotRequired
 
 
 if TYPE_CHECKING:
@@ -55,6 +56,7 @@ if TYPE_CHECKING:
 
 from ncore.impl.common.transformations import PoseGraphInterpolator, transform_bbox, transform_point_cloud
 from ncore.impl.data import util
+from ncore.impl.data.camera_codecs.video_formats import ChromaFormat
 
 
 if sys.version_info >= (3, 11):
@@ -1543,6 +1545,9 @@ class LabelEncoding(IntEnum):
 
     RAW = 0  #: Stored as a raw numeric array
     IMAGE_ENCODED = 1  #: Stored as an encoded image (e.g. PNG, JPEG)
+    VIDEO_ENCODED = (
+        2  #: Stored as the samples of a video, see :attr:`LabelSchema.video` (camera labels component version v2)
+    )
     UNKNOWN = -1  #: Unrecognised / fallback encoding (reader-only)
 
     @classmethod
@@ -1639,6 +1644,127 @@ class QuantizationParams(dataclasses_json.DataClassJsonMixin):
             raise ValueError(f"intermediate_dtype must be a floating type, got {self.intermediate_dtype}")
 
 
+@unique
+class VideoLabelValueMappingKind(IntEnum):
+    """How the values of labels stored as video (:attr:`LabelEncoding.VIDEO_ENCODED`) map to the integer samples (codes)
+    of the video (see :class:`VideoLabelValueMapping`)"""
+
+    LINEAR = 0  #: A constant step: ``t = (v - lo) / (hi - lo)`` (e.g., flow, normals, probabilities, disparity)
+    LOG = 1  #: A constant relative step: ``t = ln(v / lo) / ln(hi / lo)``, ``lo > 0`` (e.g., depth)
+    INVERSE = 2  #: A constant step of ``1 / v``: ``t = (1/lo - 1/v) / (1/lo - 1/hi)``, ``lo > 0``
+    IDENTITY = 3  #: The code is the value (integer labels, e.g., class / instance ids; stored losslessly)
+    UNKNOWN = -1  #: Unrecognised / fallback kind (reader-only)
+
+    @classmethod
+    def resolve(cls, name: str) -> VideoLabelValueMappingKind:
+        """Return the member matching *name*, or :py:attr:`UNKNOWN` if unrecognised."""
+        try:
+            return cls.__members__[name]
+        except KeyError:
+            return cls.UNKNOWN
+
+
+@dataclass(**({"slots": True, "frozen": True} if sys.version_info >= (3, 10) else {"frozen": True}))
+class VideoLabelValueMapping(dataclasses_json.DataClassJsonMixin):
+    """Maps the values of labels stored as video to integer codes in [0, 2^bits - 1], the samples of the video (all
+    channels of a label share the mapping).
+
+    The code of a value ``v`` is ``round(t * (2^bits - 1))`` with ``t`` its position in the range [lo, hi] (see
+    :class:`VideoLabelValueMappingKind`). Decoded codes map back to the values of the codes (the quantization step of 12-bit
+    LOG mappings of 0.25 to 256 m: 0.17 % of the value). Encoding raises for valid values outside the range (unless
+    clipping them is asked for), so the range is required, e.g., ``VideoLabelValueMapping(VideoLabelValueMappingKind.LOG, 12,
+    lo=0.25, hi=256.0)``; identity mappings range over ids (the same rule: ids outside [lo, hi] raise unless clipped,
+    to lo / hi), by default all codes, [0, 2^bits - 1].
+    """
+
+    kind: VideoLabelValueMappingKind = dataclasses.field(
+        default=cast(VideoLabelValueMappingKind, None),
+        metadata=dataclasses_json.config(encoder=lambda e: e.name, decoder=VideoLabelValueMappingKind.resolve),
+    )  #: The kind of the mapping
+    bits: int = 12  #: The bit depth of the codes: the bit depth of the video (8, 10 or 12)
+    #: The lower end of the range of values (constant per label instance; required except of identity mappings: 0 or
+    #: more, default 0)
+    lo: Optional[float] = None
+    #: The upper end of the range of values (required except of identity mappings: the largest id, at most
+    #: 2^bits - 1, the default)
+    hi: Optional[float] = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.kind, VideoLabelValueMappingKind):
+            raise ValueError(f"kind must be a VideoLabelValueMappingKind, got {type(self.kind).__name__}")
+        if self.kind == VideoLabelValueMappingKind.UNKNOWN:
+            # Mappings of newer versions of NCore, as read
+            return
+        if self.bits not in (8, 10, 12):
+            raise ValueError(f"Labels are stored as video samples of 8, 10 or 12 bits, got {self.bits} bits")
+        if self.kind == VideoLabelValueMappingKind.IDENTITY:
+            # (frozen: the defaults set once, as constructed)
+            object.__setattr__(self, "lo", 0.0 if self.lo is None else self.lo)
+            object.__setattr__(self, "hi", float((1 << self.bits) - 1) if self.hi is None else self.hi)
+        if self.lo is None or self.hi is None:
+            raise ValueError(
+                f"{self.kind.name} mappings need the range of the values: lo and hi (e.g., VideoLabelValueMapping("
+                f"VideoLabelValueMappingKind.{self.kind.name}, {self.bits}, lo=..., hi=...))"
+            )
+        if not (math.isfinite(self.lo) and math.isfinite(self.hi) and self.lo < self.hi):
+            raise ValueError(f"The range of values must be finite with lo < hi, got [{self.lo}, {self.hi}]")
+        if self.kind in (VideoLabelValueMappingKind.LOG, VideoLabelValueMappingKind.INVERSE) and not self.lo > 0:
+            raise ValueError(f"{self.kind.name} mappings need a positive range, got lo = {self.lo}")
+        if self.kind == VideoLabelValueMappingKind.IDENTITY and not (0 <= self.lo and self.hi <= (1 << self.bits) - 1):
+            raise ValueError(
+                f"IDENTITY mappings of {self.bits} bits map values in [0, {(1 << self.bits) - 1}], got [{self.lo}, "
+                f"{self.hi}]"
+            )
+
+
+def _resolve_chroma_format(name: str) -> Optional[ChromaFormat]:
+    """The chroma format of its stored name, None if unrecognised (of newer versions of NCore)"""
+    return ChromaFormat.__members__.get(name)
+
+
+@dataclass(**({"slots": True, "frozen": True} if sys.version_info >= (3, 10) else {"frozen": True}))
+class VideoLabelEncoding(dataclasses_json.DataClassJsonMixin):
+    """The storage of labels stored as video (:attr:`LabelEncoding.VIDEO_ENCODED`, see :attr:`LabelSchema.video`): their
+    values mapped to the samples of a video (:attr:`mapping`, :attr:`chroma_format`), and invalid pixels as an exact
+    validity mask beside it"""
+
+    mapping: VideoLabelValueMapping  #: How the values map to the samples (codes) of the video
+    #: The chroma format of the video (``VideoEncoding.ChromaFormat``, stored by name), how the channels of the labels
+    #: are its planes: single-channel labels as the luma of 4:2:0 video with constant mid-grey chroma (``YUV420``, the
+    #: default: decoded by GPUs) or of monochrome video (``MONO``); labels of 2 or 3 channels as the Y, U, V planes of
+    #: 4:4:4 video (``YUV444``, unused planes mid-grey). None: a chroma format of a newer version of NCore, as read.
+    chroma_format: Optional[ChromaFormat] = dataclasses.field(
+        default=ChromaFormat.YUV420,
+        metadata=dataclasses_json.config(
+            encoder=lambda c: c.name if c is not None else None, decoder=_resolve_chroma_format
+        ),
+    )
+    #: Whether the video is lossless (its decoded codes are the codes of the values; verified when encoded). Categorical
+    #: labels (segmentation, masks) are lossless.
+    lossless: bool = False
+    #: Whether frames may have invalid pixels (stored as validity masks); False: all pixels of all frames are valid
+    has_mask: bool = False
+    #: The value of invalid pixels of reads (None: NaN of float labels, 0 of integer labels), e.g., 0.0 of depth
+    #: labels using 0 for invalid depth
+    fill_value: Optional[float] = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.mapping, VideoLabelValueMapping):
+            raise ValueError(f"mapping must be a VideoLabelValueMapping, got {type(self.mapping).__name__}")
+        if self.chroma_format is not None and not isinstance(self.chroma_format, ChromaFormat):
+            raise ValueError(
+                f"chroma_format must be a VideoEncoding.ChromaFormat, got {type(self.chroma_format).__name__}"
+            )
+        if self.chroma_format is ChromaFormat.YUV422:
+            raise ValueError("Labels are stored as mono, yuv420 or yuv444 video, not yuv422")
+
+    @property
+    def is_known(self) -> bool:
+        """Whether the mapping and chroma format are known to this version of NCore (labels of newer versions may not
+        be)"""
+        return self.mapping.kind != VideoLabelValueMappingKind.UNKNOWN and self.chroma_format is not None
+
+
 @dataclass(**({"slots": True, "frozen": True} if sys.version_info >= (3, 10) else {"frozen": True}))
 class LabelSchema(dataclasses_json.DataClassJsonMixin):
     """Schema describing the dtype, shape, encoding and quantization of a single label layer."""
@@ -1656,6 +1782,11 @@ class LabelSchema(dataclasses_json.DataClassJsonMixin):
         None  #: Image format string (e.g. ``"png"``, ``"jpeg"``) when ``encoding == IMAGE_ENCODED``
     )
     quantization: Optional[QuantizationParams] = None  #: Optional quantization parameters
+    #: The storage of labels stored as video (``encoding == VIDEO_ENCODED`` only; omitted from the serialized schema if
+    #: None)
+    video: Optional[VideoLabelEncoding] = dataclasses.field(
+        default=None, metadata=dataclasses_json.config(exclude=lambda video: video is None)
+    )
 
     def __post_init__(self) -> None:
         # Sanity checks
@@ -1679,6 +1810,41 @@ class LabelSchema(dataclasses_json.DataClassJsonMixin):
                 raise ValueError(f"quantization must be a QuantizationParams, got {type(self.quantization).__name__}")
             if self.encoding not in (LabelEncoding.RAW, LabelEncoding.UNKNOWN):
                 raise ValueError("Quantization is only supported for RAW encoding")
+        if self.encoding == LabelEncoding.VIDEO_ENCODED:
+            self._check_video()
+        elif self.video is not None and self.encoding != LabelEncoding.UNKNOWN:
+            raise ValueError("video should only be provided when encoding is VIDEO_ENCODED")
+
+    @property
+    def channels(self) -> int:
+        """The number of channels of the label's values (the product of :attr:`shape_suffix`, 1 for scalar labels)"""
+        return math.prod(self.shape_suffix)
+
+    def _check_video(self) -> None:
+        """Raises ValueError for schemas of labels stored as video that can't be stored (mappings and planes of newer
+        versions of NCore, as read, are accepted)"""
+        if not isinstance(self.video, VideoLabelEncoding):
+            raise ValueError("video (a VideoLabelEncoding) must be provided when encoding is VIDEO_ENCODED")
+        if not self.video.is_known:
+            return
+        if self.shape_suffix not in ((), (2,), (3,)):
+            raise ValueError(
+                f"Labels stored as video have 1 to 3 channels, shape_suffix (), (2,) or (3,), got {self.shape_suffix}"
+            )
+        chroma_format, channels = cast(ChromaFormat, self.video.chroma_format), self.channels
+        if channels == 1 and chroma_format == ChromaFormat.YUV444:
+            raise ValueError("Single-channel labels are stored as the luma of mono or yuv420 video, not yuv444")
+        if channels > 1 and chroma_format != ChromaFormat.YUV444:
+            raise ValueError(
+                f"Labels of {channels} channels are stored as the planes of yuv444 video, not {chroma_format.value}"
+            )
+        identity = self.video.mapping.kind == VideoLabelValueMappingKind.IDENTITY
+        if identity and not np.issubdtype(self.dtype, np.integer):
+            raise ValueError(f"IDENTITY mappings map integer labels, got dtype {self.dtype}")
+        if identity and not self.video.lossless:
+            raise ValueError("Labels of IDENTITY mappings (ids) are stored losslessly (lossless=True)")
+        if not identity and not np.issubdtype(self.dtype, np.floating):
+            raise ValueError(f"{self.video.mapping.kind.name} mappings map float labels, got dtype {self.dtype}")
 
 
 @dataclass
@@ -1975,14 +2141,34 @@ class QuantizationParamsDict(TypedDict):
     offset: float
 
 
+class VideoLabelValueMappingDict(TypedDict):
+    """Serialized form of :class:`VideoLabelValueMapping`"""
+
+    kind: str
+    bits: int
+    lo: float
+    hi: float
+
+
+class VideoLabelEncodingDict(TypedDict):
+    """Serialized form of :class:`VideoLabelEncoding`"""
+
+    mapping: VideoLabelValueMappingDict
+    chroma_format: Optional[str]
+    lossless: bool
+    has_mask: bool
+    fill_value: Optional[float]
+
+
 class LabelSchemaDict(TypedDict):
-    """Serialized form of :class:`LabelSchema`"""
+    """Serialized form of :class:`LabelSchema` (``video``: of labels stored as video only, omitted otherwise)"""
 
     dtype: str
     shape_suffix: List[int]
     encoding: str
     encoded_format: Optional[str]
     quantization: Optional[QuantizationParamsDict]
+    video: NotRequired[VideoLabelEncodingDict]
 
 
 class CameraLabelDescriptorDict(TypedDict):
@@ -2053,3 +2239,15 @@ class CameraLabelDescriptor(dataclasses_json.DataClassJsonMixin):
             raise ValueError(f"label_schema must be a LabelSchema, got {type(self.label_schema).__name__}")
         if not isinstance(self.label_source, LabelSource):
             raise ValueError(f"label_source must be a LabelSource, got {type(self.label_source).__name__}")
+        video = self.label_schema.video
+        if (
+            self.label_schema.encoding == LabelEncoding.VIDEO_ENCODED
+            and video is not None
+            and video.is_known
+            and self.label_type.category in (LabelCategory.SEGMENTATION, LabelCategory.MASK)
+            and not (video.mapping.kind == VideoLabelValueMappingKind.IDENTITY and video.lossless)
+        ):
+            raise ValueError(
+                f"Categorical labels ({self.label_type.category.name}) are stored as video losslessly with the IDENTITY "
+                "mapping (lossy video changes ids)"
+            )

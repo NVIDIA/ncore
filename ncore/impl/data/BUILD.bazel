@@ -29,6 +29,7 @@ py_library(
         ":pylib_json_types",
         ":pylib_util",
         "//ncore/impl/common:pylib_transformations",
+        "//ncore/impl/data/camera_codecs:pylib_video_formats",
         requirement("dataclasses_json"),
         requirement("numpy"),
         requirement("typing_extensions"),

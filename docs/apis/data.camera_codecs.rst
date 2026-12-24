@@ -147,7 +147,7 @@ with the ``"image"`` decoder to their stored values, as :attr:`ImageForm.NATIVE`
    ego = masks["ego"].to_numpy()
    mask = masks_reader.get_camera_mask("camera_front", "ego")  # MasksComponent.Reader (get_camera_masks: all)
    labels = loader.get_camera_labels("camera_front_segmentation")
-   label = labels.get_label(timestamp_us).get_data()  # [H, W] / [H, W, C] numpy array of the label schema's dtype
+   label = labels.get_label(timestamp_us).get_data()  # [H, W] / [H, W, C] of the label schema's dtype
 
 Masks are stored encoded, as frames: ``get_encoded_masks()`` (sensors) / ``get_camera_encoded_mask(s)(...)``
 (``MasksComponent.Reader``) return them as stored, and ``MasksComponent.Writer.store_camera_masks`` stores
@@ -158,8 +158,10 @@ Masks are stored encoded, as frames: ``get_encoded_masks()`` (sensors) / ``get_c
 
    writer.store_camera_masks("camera_front", masks_reader.get_camera_encoded_masks("camera_front"))
 
-Label reads (``get_data(decoders=...)``) return numpy arrays as NCore 20.1: single-band images as ``[H, W]``, values
-of the dtype of the label schema.
+Label reads (``get_data(decoders=...)``, ``get_labels_data``) return arrays of the decoder that decoded them, as camera
+reads: numpy arrays of raw labels and CPU decoders (``PILImageDecoder``, ``PyAVDecoder``; as NCore 20.1), GPU tensors of
+decoders returning them (e.g., ``PyNvVideoCodecDecoder(device_output=True)`` of labels stored as video); single-band
+images as ``[H, W]``, values of the dtype of the label schema. ``np.asarray(label)`` gives numpy arrays of CPU arrays.
 
 Writing a Custom Decoder
 ------------------------
@@ -376,8 +378,8 @@ why they don't decode an encoding (or a form), used in the :class:`UndecodableEr
      - 4:2:0, 8 / 10 / 12 bits, of a YUV matrix
      - 4:2:0, 8 / 10 / 12 bits, of a YUV matrix
    * - ``NATIVE``
-     - monochrome, 4:2:0, 4:4:4 of 8 / 10 / 12 bits, as far as the GPU's NVDEC decodes them (e.g., Ampere GPUs: no
-       monochrome; ``supports`` names why)
+     - 4:2:0, 4:4:4 of 8 / 10 / 12 bits, and monochrome as far as the GPU's NVDEC decodes it (no GPU decodes
+       monochrome HEVC; ``supports`` names why, see below)
      - monochrome, 4:2:0, 4:4:4 of 8 / 10 / 12 bits
 
 Videos of the identity matrix (``VideoEncoding.Color.Matrix.IDENTITY``: RGB coded as YUV 4:4:4, e.g. sRGB AV1 streams)
@@ -550,6 +552,245 @@ GOP from the start (open GOPs: also the previous GOP). Random-access loaders on 
 - fetch exact byte ranges: ``itar_remote_range_reads=True`` of :meth:`~ncore.data.v4.SequenceLoaderV4.open`
   (synchronous reads; the asynchronous API always does, also for video cameras: their GOPs are fetched asynchronously
   and decoded on worker threads, see :ref:`async_reads`).
+
+.. _camera_labels_video:
+
+Camera Labels Stored as Video
+-----------------------------
+
+Camera labels (depth, disparity, flow, normals, confidences, class / instance ids) can be stored as the samples of a
+video (:attr:`~ncore.data.LabelEncoding.VIDEO_ENCODED`, layout in :ref:`data_formats`): label values map to integer *codes* of
+the video's bit depth, the codes are the frames' planes, and invalid pixels are an exact validity mask beside the
+video. Video coding exploits the spatial and temporal smoothness of such labels: e.g., 12-bit depth of 1280x720
+cameras takes about 20 KB per frame plus its mask, a tenth or less of float16 arrays compressed losslessly, at a median
+relative error of 0.2 %.
+
+The schema's :class:`~ncore.data.VideoLabelEncoding` states the storage:
+
+- ``mapping`` (:class:`~ncore.data.VideoLabelValueMapping`): the kind (:class:`~ncore.data.VideoLabelValueMappingKind`), bit depth
+  (8, 10 or 12) and the range ``[lo, hi]`` of values (per label instance, required; identity mappings: the range of
+  ids, all codes by default). Encoding raises for valid values (ids) outside of the range, unless ``clip=True`` asks
+  to store them as the nearest end of the range (ids: ``lo`` / ``hi``);
+- ``chroma_format`` (:class:`VideoEncoding.ChromaFormat`): the chroma format of the video, how the channels are its
+  planes: single-channel labels as the luma of 4:2:0 video with constant chroma (``YUV420``, the default: decoded on the
+  GPU) or of monochrome video (``MONO``: no NVDEC decodes monochrome HEVC, see below), labels of 2 or 3 channels as the
+  planes of 4:4:4 video (``YUV444``);
+- ``lossless``: required for class / instance ids (identity mapping; segmentation and mask labels): lossy coding changes
+  ids;
+- ``has_mask`` and ``fill_value``: whether labels have invalid pixels, and their value on reads (None: NaN of float
+  labels, 0 of integer labels; depth converters keeping 0 for invalid depth state 0.0).
+
+Writing
+~~~~~~~
+
+NCore doesn't encode video (encoders are GPL-licensed or patent-encumbered, as for video cameras). :class:`LabelVideoEncoder`
+does everything else: it maps the label values to codes, fills invalid pixels, packs the planes, runs an encoder of your
+choice on the raw frames, checks and verifies the result, and returns it as an :class:`EncodedVideo` carrying the
+labels' exact valid pixels, label timestamps and schema. ``CameraLabelsComponent.VideoWriter.store_labels`` stores it.
+Labels have one timestamp each (the end-of-frame timestamp of the camera frame they belong to, for association only);
+the labels within the sequence time range of the writer are stored. The encoder is a function of a
+:class:`LabelVideoEncoder.EncoderInput` (the raw frames, streamed, with their size, ffmpeg pixel format and bit depth,
+and whether to encode losslessly) returning the encoded video, e.g., ffmpeg with x265:
+
+.. code-block:: python
+
+   import subprocess
+   import tempfile
+
+   import numpy as np
+
+   from ncore.data import (
+       CameraLabelDescriptor,
+       LabelEncoding,
+       LabelSchema,
+       LabelSource,
+       LabelType,
+       VideoLabelValueMapping,
+       VideoLabelValueMappingKind,
+       VideoLabelEncoding,
+   )
+   from ncore.data.camera_codecs import LabelVideoEncoder
+   from ncore.data.v4 import CameraLabelsComponent
+
+
+   def x265(source: LabelVideoEncoder.EncoderInput) -> str:
+       # a file of its own per video: the file is read again when stored and must stay unchanged until then
+       path = tempfile.mkstemp(suffix=".mp4")[1]
+       quality = "lossless=1" if source.lossless else "qp=4"
+       ffmpeg = subprocess.Popen(
+           ["ffmpeg", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", source.pixel_format,
+            "-s", f"{source.width}x{source.height}", "-r", "30", "-i", "-", "-c:v", "libx265",
+            "-x265-params", f"{quality}:keyint=30:min-keyint=30:scenecut=0:open-gop=0:log-level=error", path],
+           stdin=subprocess.PIPE,
+       )
+       for frame in source.frames:  # one raw frame per label, in timestamp order
+           ffmpeg.stdin.write(frame)
+       ffmpeg.stdin.close()
+       if ffmpeg.wait():
+           raise RuntimeError("ffmpeg failed")
+       return path
+
+
+   # depth labels of the camera "front": 12-bit log depth of 0.25 to 256 m, invalid pixels (0 m) read as 0.0
+   depth_schema = LabelSchema(
+       np.dtype("float32"),
+       (),
+       LabelEncoding.VIDEO_ENCODED,
+       video=VideoLabelEncoding(
+           VideoLabelValueMapping(VideoLabelValueMappingKind.LOG, 12, lo=0.25, hi=256.0), has_mask=True, fill_value=0.0
+       ),
+   )
+   depth_writer = store_writer.register_component_writer(  # store_writer: a SequenceComponentGroupsWriter
+       CameraLabelsComponent.VideoWriter,
+       "depth",
+       descriptor=CameraLabelDescriptor("front", LabelType.DEPTH_RAY_M, depth_schema, LabelSource.AUTOLABEL),
+   )
+   # depths: [H, W] float32 arrays (or torch tensors) of the labels at timestamps_us (one per label), 0 where invalid
+   video = LabelVideoEncoder(depth_schema).encode(depths, timestamps_us, x265, valid_masks=[d > 0 for d in depths])
+   depth_writer.store_labels(video)
+
+   # class ids: [H, W] integer arrays of a lossless identity schema (verified when encoded)
+   class_schema = LabelSchema(
+       np.dtype("uint8"),
+       (),
+       LabelEncoding.VIDEO_ENCODED,
+       video=VideoLabelEncoding(VideoLabelValueMapping(VideoLabelValueMappingKind.IDENTITY, 8), lossless=True),
+   )
+   class_writer = store_writer.register_component_writer(
+       CameraLabelsComponent.VideoWriter,
+       "classes",
+       descriptor=CameraLabelDescriptor("front", LabelType.SEGMENTATION_SEMANTIC, class_schema, LabelSource.AUTOLABEL),
+   )
+   class_writer.store_labels(LabelVideoEncoder(class_schema).encode(class_ids, timestamps_us, x265))
+
+Encoders return the path of a container file (demuxed with :meth:`EncodedVideo.create`: requires the ``nvdec`` or
+``pyav`` extra, no GPU; read again when stored, so each video has a file of its own), or an :class:`EncodedVideo`
+(e.g., the packets of an encoder library such as PyAV's, with :meth:`EncodedVideo.of_packets`). The video must be of the schema's chroma
+format (4:2:0 for ``YUV420``, monochrome for ``MONO``, 4:4:4 for ``YUV444``) and bit depth, of the labels' size, with
+one packet per label; GOPs and B-frames are up to the encoder (the packets are the labels in display order).
+:class:`LabelVideoEncoder` checks the values against the schema before encoding (channels, kind of dtype, values
+outside of the range unless ``clip=True``) and the encoded video against the schema and the labels.
+``store_labels`` raises for videos of another schema than the writer's (e.g., of another range of values: their values
+would read back wrong; other channels or dtype), for kept labels outside of the sequence time range (an explicit
+``keep``), and for videos of which it keeps no label.
+
+Lossless labels are verified when encoded (``verify=True``, the default): ``encode`` decodes the encoded video once
+(with ``decoders``, by default the built-in decoder) and compares its codes with the codes of its input at valid
+pixels, and raises on any difference (e.g., of an encoder ignoring ``lossless``). Lossy labels aren't verified. The
+built-in decoder (NVDEC) decodes no HEVC below 144x144 and no monochrome HEVC: verify such labels with
+``decoders={"video": PyAVDecoder()}``. The
+verification reads the video's packets and storing reads them again: encoders of lossless labels return a container
+file or an :class:`EncodedVideo` of a re-iterable packet source (a sequence, or a callable returning the packets);
+videos of one-shot iterators raise (nothing is buffered), unless ``verify=False``.
+
+Labels are streamed: ``encode`` consumes ``values`` and ``valid_masks`` lazily (e.g., generators reading labels one by
+one), maps one label at a time as the encoder reads its frame, and keeps per label only its mask, compressed, and the
+digest of its codes (for the verification). Neither encoding, verifying nor storing holds the labels of all
+frames in memory. Encoding runs on the CPU (numpy): torch tensors given as values or masks are copied to the CPU, one
+label at a time. Reads map the decoded codes to values on the decoder's device (see below).
+
+Invalid pixels (``valid_masks``, by default the non-finite values) are filled before encoding (their codes are
+arbitrary, and edges to them cost bits); the video carries the exact masks, and ``store_labels`` stores them: NCore
+never changes label data. Sources with speckled
+invalid pixels (e.g., thousands of small holes per frame) have large masks, up to about half of the stored bytes:
+producers whose data allows it may fill small holes before writing.
+
+:meth:`LabelVideoEncoder.encode` is the normal path. Label videos of other pipelines (e.g., pre-encoded with an encoder of
+their own) get their label timestamps with :meth:`EncodedVideo.with_label_timestamps` (one per frame of the video; the
+labels within the writer's sequence time range are stored, the others decode-only; ``keep`` narrows it) and their
+schema and masks with :meth:`LabelVideoEncoder.attach`, which verifies lossless videos against their ``values``
+(required for lossless schemas with ``verify=True``, the default; such videos need a re-iterable packet source, as for
+``encode``):
+
+.. code-block:: python
+
+   video = EncodedVideo.create("ids.mkv").with_label_timestamps(timestamps_us)  # timestamps_us: one per frame
+   video = LabelVideoEncoder(class_schema).attach(video, values=class_ids)  # values of all frames of the video
+   class_writer.store_labels(video)
+
+Encoder settings
+^^^^^^^^^^^^^^^^
+
+Tested settings of encoders (closed GOPs of 30 frames; the pixel format is the encoder input's ``pixel_format``):
+
+.. code-block:: bash
+
+   # x265, 12-bit 4:2:0 (recommended for depth): constant QP 4 (QP 0 for higher precision)
+   ffmpeg -f rawvideo -pix_fmt yuv420p12le -s 1280x720 -r 30 -i labels.raw \
+     -c:v libx265 -x265-params qp=4:keyint=30:min-keyint=30:scenecut=0:open-gop=0 labels.hevc
+   # x265, lossless (class / instance ids, 8 or 12-bit)
+   ffmpeg -f rawvideo -pix_fmt yuv420p -s 1280x720 -r 30 -i ids.raw \
+     -c:v libx265 -x265-params lossless=1:keyint=30:min-keyint=30:scenecut=0:open-gop=0 ids.hevc
+   # NVENC, 10-bit 4:2:0 (GPU: faster, less precise; NVENC encodes no 12-bit or monochrome HEVC)
+   ffmpeg -f rawvideo -pix_fmt yuv420p10le -s 1280x720 -r 30 -i labels.raw \
+     -c:v hevc_nvenc -profile:v main10 -rc constqp -qp 8 -g 30 -bf 0 labels.hevc
+
+.. list-table:: Settings by label kind (quality of 1280x720 labels: synthetic data, real depth for depth)
+   :header-rows: 1
+   :widths: 18 30 20 32
+
+   * - Label
+     - Mapping, planes
+     - Encoder
+     - Quality
+   * - Depth
+     - log, 12-bit, YUV420, ``[0.25, 256]`` m (or the data's range)
+     - x265 QP 4 (QP 0)
+     - median relative error 0.2 % (0.16 %), 96 to 98 % (98 to 99 %) of pixels within 1 %
+   * - Depth (fast)
+     - log, 10-bit, YUV420
+     - NVENC QP 8
+     - 88 to 92 % of pixels within 1 %
+   * - Disparity
+     - linear, 12-bit, YUV420, ``[0, max]``
+     - x265 QP 0
+     - error p99 below 2 px (QP 4: about 3 px at object edges)
+   * - Optical flow
+     - linear, 12-bit, YUV444, ``[-max, max]``
+     - x265 QP 4
+     - endpoint error median 0.14 px, p99 1.1 px
+   * - Normals
+     - linear, 12-bit, YUV444, ``[-1, 1]``
+     - x265 QP 4
+     - angular error median 0.05 degrees, p99 0.5 degrees
+   * - Confidences, probabilities
+     - linear, 10-bit, YUV420, ``[0, 1]``
+     - x265 QP 4
+     - absolute error median 0.0004
+   * - Class / instance ids
+     - identity, 8 / 12-bit, YUV420
+     - x265 lossless
+     - exact (verified when encoded)
+
+Reading
+~~~~~~~
+
+Label reads decode the video GOP-wise with the video decoder (frames sharing a GOP are decoded together and cached,
+as for video cameras, see `Frame Cache`_) to the decoded codes (:attr:`ImageForm.NATIVE`) and map them to the label
+values on the decoder's device: numpy arrays of CPU decoders and of the built-in decoder (``PyNvVideoCodecDecoder()``,
+which decodes on the GPU and returns CPU memory), torch tensors only of decoders returning GPU tensors
+(``PyNvVideoCodecDecoder(device_output=True)``), for ``get_data`` and ``get_labels_data`` alike (typed as
+``DLPackArray``: ``np.asarray(...)`` of CPU arrays, ``torch.from_dlpack(...)`` of either). Invalid pixels are
+``fill`` (default: the schema's ``fill_value``); ``fill`` applies to labels stored as video only (raw and image-encoded
+labels have no invalid pixels):
+
+.. code-block:: python
+
+   labels = loader.get_camera_labels("depth")  # the labels' component instance name (camera_labels_ids)
+   timestamps = labels.label_timestamps_us.tolist()
+   depths = labels.get_labels_data(timestamps, decoders={"video": PyAVDecoder()})  # [H, W] float32 numpy arrays
+   depth = np.asarray(labels.get_label(timestamps[0]).get_data(fill=0.0))  # built-in decoder: numpy
+   on_gpu = labels.get_labels_data(timestamps, decoders={"video": PyNvVideoCodecDecoder(device_output=True)})  # tensors
+   valid = labels.get_label(timestamps[0]).get_valid_mask()  # [H, W] bool
+
+NVDEC decodes HEVC 4:2:0 and 4:4:4 of 8 to 12 bits on all current NVIDIA GPUs, but monochrome HEVC on none of them;
+monochrome AV1 (8 / 10 bits) decodes only on Ampere GA10x, Ada and Blackwell GPUs, not on A100 or H100, and no NVDEC
+decodes 12-bit or 4:4:4 AV1. Single-channel labels decoded on the GPU therefore use 4:2:0 video with constant chroma
+(``YUV420``, the default); ``MONO`` labels decode on the CPU (``PyAVDecoder``).
+Lossless labels (class / instance ids) use the same layout: lossless HEVC 4:2:0 (e.g., x265 ``lossless=1``) decodes on
+the GPU exactly, like lossy streams, with up to 256 ids at 8 bits and 4096 ids at 12 bits. Losslessness is a property
+of the encoder, which is why lossless labels are verified when they are encoded (``verify=True``); NVENC encodes lossless
+HEVC of 8 or 10 bits only, so ids beyond 1024 need a 12-bit encoder such as x265.
 
 API Reference
 -------------

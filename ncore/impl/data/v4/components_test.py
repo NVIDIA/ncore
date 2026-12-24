@@ -2530,8 +2530,8 @@ class TestCameraLabelsComponent(unittest.TestCase):
         )
 
         # Verify data via get_label()
-        np.testing.assert_array_almost_equal(reader.get_label(1_000_000).get_data(), depth1)
-        np.testing.assert_array_almost_equal(reader.get_label(2_000_000).get_data(), depth2)
+        np.testing.assert_array_almost_equal(np.asarray(reader.get_label(1_000_000).get_data()), depth1)
+        np.testing.assert_array_almost_equal(np.asarray(reader.get_label(2_000_000).get_data()), depth2)
 
         # RAW encoding should return None for get_encoded_data
         self.assertIsNone(reader.get_label(1_000_000).get_encoded_data())
@@ -2563,7 +2563,7 @@ class TestCameraLabelsComponent(unittest.TestCase):
         readers = self._finalize_and_open_readers(store_writer)
         reader = readers["flow.optical_forward@front"]
 
-        loaded = reader.get_label(500_000).get_data()
+        loaded = np.asarray(reader.get_label(500_000).get_data())
         self.assertEqual(loaded.shape, (48, 64, 2))
         np.testing.assert_array_almost_equal(loaded, flow)
 
@@ -2599,7 +2599,7 @@ class TestCameraLabelsComponent(unittest.TestCase):
 
         # Verify decoded data matches original
         label = reader.get_label(1_000_000)
-        decoded = label.get_data()
+        decoded = np.asarray(label.get_data())
         self.assertEqual(decoded.dtype, descriptor.label_schema.dtype)
         np.testing.assert_array_equal(decoded, mask)
 
@@ -2647,7 +2647,7 @@ class TestCameraLabelsComponent(unittest.TestCase):
         readers = self._finalize_and_open_readers(store_writer)
         reader = readers[descriptor.default_instance_name]
 
-        dequantized = reader.get_label(1_000_000).get_data()
+        dequantized = np.asarray(reader.get_label(1_000_000).get_data())
 
         # Ideal quantization error is at most 0.5 * scale. Both `original` and the
         # dequantized output are float32, so each carries up to ~max_value * eps_f32
@@ -2693,7 +2693,7 @@ class TestCameraLabelsComponent(unittest.TestCase):
         readers = self._finalize_and_open_readers(store_writer)
         reader = readers[descriptor.default_instance_name]
 
-        dequantized = reader.get_label(1_000_000).get_data()
+        dequantized = np.asarray(reader.get_label(1_000_000).get_data())
         np.testing.assert_allclose(dequantized, original, atol=quant.scale, rtol=0)
 
         tmpdir.cleanup()
@@ -2733,7 +2733,7 @@ class TestCameraLabelsComponent(unittest.TestCase):
         readers = self._finalize_and_open_readers(store_writer)
         reader = readers[descriptor.default_instance_name]
 
-        dequantized = reader.get_label(1_000_000).get_data()
+        dequantized = np.asarray(reader.get_label(1_000_000).get_data())
 
         # float32 intermediate introduces slightly more error than float64 due to
         # limited mantissa precision in the division; allow 1 LSB tolerance
@@ -2904,7 +2904,7 @@ class TestCameraLabelsComponent(unittest.TestCase):
         self.assertEqual(reader.label_descriptor.label_type, custom_type)
 
         # Data should still be readable
-        data = reader.get_label(1_000_000).get_data()
+        data = np.asarray(reader.get_label(1_000_000).get_data())
         np.testing.assert_array_equal(data, np.ones((8, 8), dtype=np.float32))
 
         tmpdir.cleanup()
@@ -3080,7 +3080,7 @@ class TestCameraLabelsComponent(unittest.TestCase):
         self.assertEqual(handle.timestamp_us, 1_000_000)
         self.assertEqual(handle.generic_meta_data, generic_meta_data)
 
-        np.testing.assert_array_almost_equal(handle.get_data(), depth)
+        np.testing.assert_array_almost_equal(np.asarray(handle.get_data()), depth)
         self.assertIsNone(handle.get_encoded_data())
 
         tmpdir.cleanup()
@@ -3130,7 +3130,7 @@ class TestCameraLabelsComponent(unittest.TestCase):
                 # Loaded once on first use, then cached
                 np.testing.assert_array_equal(reader.timestamps_us, np.array([1_000_000, 2_000_000], dtype=np.uint64))
                 self.assertEqual(reader.labels_count, 2)
-                np.testing.assert_array_equal(reader.get_label(1_000_000).get_data(), depth)
+                np.testing.assert_array_equal(np.asarray(reader.get_label(1_000_000).get_data()), depth)
                 self.assertEqual(timestamp_chunk_reads(), 1)
 
                 self.assertEqual(reader.label_descriptor, descriptor)
@@ -3954,7 +3954,7 @@ class TestZeroDimArraySupport(unittest.TestCase):
 
         self.assertEqual(label_reader.labels_count, 1)
         handle = label_reader.get_label(1_000_000)
-        result = handle.get_data()
+        result = np.asarray(handle.get_data())
         self.assertEqual(result.shape, (32, 48, 0))
 
         tmpdir.cleanup()
@@ -4505,12 +4505,15 @@ class TestMasksAndImageLabels(unittest.TestCase):
         for timestamp_us, image in zip((1, 2), self.images.values()):
             label = self.labels_reader.get_label(timestamp_us)
             expected = np.asarray(image).astype(np.uint8)
-            for data in (label.get_data(), asyncio.run(label.get_data_async())):
+            for data in (np.asarray(label.get_data()), np.asarray(asyncio.run(label.get_data_async()))):
                 self.assertEqual(data.dtype, np.uint8)
                 np.testing.assert_array_equal(data, expected)
         decoders: CameraDecoders = {"image": _FixedDecoder(ImageEncoding.Codec.PNG)}
         label = self.labels_reader.get_label(1)
-        for data in (label.get_data(decoders=decoders), asyncio.run(label.get_data_async(decoders=decoders))):
+        for data in (
+            np.asarray(label.get_data(decoders=decoders)),
+            np.asarray(asyncio.run(label.get_data_async(decoders=decoders))),
+        ):
             # Labels are their stored values: NATIVE (single-band as [H, W])
             self.assertEqual(data.shape, (4, 6))
             self.assertTrue((data == 7).all())
