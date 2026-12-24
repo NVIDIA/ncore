@@ -413,7 +413,7 @@ sources per camera.
             │     ├── label_schema: {                  (storage format descriptor)
             │     │     "dtype": str,                  (e.g., "float32", "uint8")
             │     │     "shape_suffix": [int, ...],    (trailing dims after [H, W])
-            │     │     "encoding": str,               ("RAW" | "IMAGE_ENCODED")
+            │     │     "encoding": str,               ("RAW" | "IMAGE_ENCODED" | "VIDEO_ENCODED")
             │     │     "encoded_format": str | null,  ("png", "jpeg", null)
             │     │     "quantization": {...} | null   (optional dequant params)
             │     │   }
@@ -454,7 +454,62 @@ Encoding
   (e.g., float32 depth quantized to uint16 with scale/offset).
 * ``IMAGE_ENCODED`` -- Pre-encoded image bytes (PNG, JPEG) stored as a 1-D
   uint8 array with no compression. Consumers can call ``get_encoded_data()`` for the encoded
-  image (an ``EncodedImage``, e.g. for GPU-based decoding) or ``get_data()`` for decoded numpy arrays.
+  image (an ``EncodedImage``, e.g. for GPU-based decoding) or ``get_data()`` for the decoded label (numpy arrays of CPU
+  decoders).
+* ``VIDEO_ENCODED``: the label values mapped to the samples of a video (component version v2, see below and
+  :ref:`camera_labels_video`).
+
+Labels stored as video (component version v2)
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Labels of the ``VIDEO_ENCODED`` encoding are stored as a video stream (the layout of video cameras, see
+:ref:`video_cameras`) with an exact validity mask per label. Their component has version ``v2`` and the attribute
+``storage: "video"``; raw and image-encoded labels keep version ``v1`` (readers without support for v2, e.g.
+NCore 21.0 and older, skip v2 instances with a warning). Per-label data are columns, not groups:
+
+.. code-block:: text
+
+   camera_labels/
+   └── {instance_name}/
+       ├── {attrs}
+       │     ├── component_version: "v2"
+       │     ├── storage: "video"
+       │     ├── label_data_digest: str              (SHA-256 of the video's digest, the value mapping and the
+       │     │                                        SHA-256 of each label's packed mask, see below)
+       │     └── labels_generic_meta_data: [{...}]   (per-label metadata in label order; only if any label has some)
+       ├── labels/
+       │     └── {descriptor}                        (as v1; label_schema.video: the value mapping, see below)
+       ├── video/                                    (the video stream, as video cameras: encoding, codec_config,
+       │     └── gops/{i}                             packet index, video_data_digest; frame i is label i)
+       ├── masks          [N, H, ceil(W / 8)] uint8  (valid pixels of label i: numpy.packbits(valid [H, W], axis=-1),
+       │                                              bits packed along W, row-major; one chunk per label, zstd;
+       │                                              fill value 0xFF = all valid: labels without invalid pixels
+       │                                              store no chunk)
+       └── timestamps_us  [N] uint64                 (sorted label timestamps)
+
+Reads open the masks array once and read the chunk of each label they need. ``label_data_digest`` is the SHA-256 of
+the video's ``video_data_digest`` and the JSON of the schema's ``video``, dtype and shape suffix (each prefixed by its
+8-byte little-endian length), then per label in timestamp order a byte ``0`` (all valid) or ``1`` followed by the
+SHA-256 of its packed mask (the bytes of its row of ``masks``).
+
+The schema's ``video`` (a :class:`~ncore.data.VideoLabelEncoding`) states the mapping of values to the video's
+samples:
+
+.. code-block:: text
+
+   "video": {
+     "mapping": {"kind": "LOG", "bits": 12, "lo": 0.25, "hi": 256.0},   (LINEAR | LOG | INVERSE | IDENTITY)
+     "chroma_format": "YUV420",                                         (MONO | YUV420 | YUV444, enum member names)
+     "lossless": false,
+     "has_mask": true,
+     "fill_value": 0.0                                                  (null: NaN of float labels, 0 of integer)
+   }
+
+The code (sample) of a value is ``round(t * (2^bits - 1))``, ``t`` its position in ``[lo, hi]``: linear
+``(v - lo) / (hi - lo)``, log ``ln(v / lo) / ln(hi / lo)``, inverse ``(1/lo - 1/v) / (1/lo - 1/hi)``; identity
+mappings store integer values (ids) as they are. Single-channel labels are the luma of monochrome (``MONO``) or 4:2:0
+video (``YUV420``, chroma constant ``2^(bits - 1)``); labels of 2 or 3 channels are the Y, U, V planes of 4:4:4 video
+in channel order (an unused plane constant ``2^(bits - 1)``).
 
 Instance naming convention
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -10,8 +10,9 @@ This page lists the changes of NCore 21 relative to NCore 20.1, the latest NCore
 
 NCore 21 keeps the data format of NCore 20.1: data written by NCore 20.1 is read by NCore 21, and the data NCore 20.1
 knows (image cameras and all other components) written by NCore 21 is read by NCore 20.1. NCore 21 adds video cameras
-(skipped by NCore 20.1, logged), new camera image reads with pluggable decoders, and optional dependencies; it changes
-the camera APIs of the loaders, sensors and components, and removes the image reads of NCore 20.1.
+and camera labels stored as video (both skipped by NCore 20.1, logged), new camera image reads with pluggable
+decoders, and optional dependencies; it changes the camera APIs of the loaders, sensors and components, and removes
+the image reads of NCore 20.1.
 
 Camera Images
 -------------
@@ -61,6 +62,29 @@ Video cameras (new) store the video bitstream of their recording (H.264 / HEVC /
 component (see `One Camera Component`_). Reading video cameras needs a video decoder: the ``nvdec`` (GPU) or ``pyav``
 (CPU) extra (see :ref:`installation`). The PAI converter stores cameras as video cameras with ``--camera-format
 video``, see :ref:`pai_data_conversions`.
+
+Camera Labels Stored as Video
+-----------------------------
+
+Camera labels can be stored as video (new, :attr:`~ncore.data.LabelEncoding.VIDEO_ENCODED`, see :ref:`camera_labels_video`):
+``CameraLabelsComponent.VideoWriter`` writes them as component version ``v2`` (skipped by readers without support,
+logged); raw and image-encoded labels are written as version ``v1`` as before (``CameraLabelsComponent.Writer`` rejects
+``VIDEO_ENCODED`` labels). Additions:
+
+- ``LabelSchema.video`` (:class:`~ncore.data.VideoLabelEncoding`, with :class:`~ncore.data.VideoLabelValueMapping`,
+  :class:`~ncore.data.VideoLabelValueMappingKind`, and the chroma format of the video, a
+  :class:`~ncore.data.camera_codecs.VideoEncoding.ChromaFormat`), serialized only if set;
+- ``get_labels_data`` / ``get_labels_data_async`` (batch reads) of :class:`~ncore.data.CameraLabelsProtocol` /
+  :class:`~ncore.data.AsyncCameraLabelsProtocol`, with default implementations reading label by label;
+- ``fill`` of ``get_data`` / ``get_data_async`` and ``get_valid_mask()`` of label handles (implementers of the protocols
+  add both; raw and image-encoded labels: ``fill`` doesn't apply, all pixels valid). ``get_data`` / ``get_data_async``
+  return arrays of the decoder (``DLPackArray``), as ``get_labels_data``: numpy arrays of raw labels and CPU decoders,
+  as before, GPU tensors of decoders returning them;
+- ``label_data_digest`` and ``video_storage`` of ``CameraLabelsComponent.Reader``;
+- :class:`~ncore.data.camera_codecs.LabelVideoEncoder` (of the labels' ``LabelSchema``), encoding labels with an
+  encoder of your choice to an :class:`~ncore.data.camera_codecs.EncodedVideo` that
+  ``CameraLabelsComponent.VideoWriter.store_labels`` stores (``LabelVideoEncoder.attach``: label videos of other
+  pipelines, with ``EncodedVideo.with_label_timestamps``).
 
 One Camera API
 --------------
@@ -274,6 +298,11 @@ Other Changes
 * ``CameraLabelHandle.get_encoded_data()`` (``_async``) returns the :class:`~ncore.data.camera_codecs.EncodedImage` of
   image-encoded labels (was their bytes: ``.data``), as the encoded reads of images and masks; decode it with
   ``.decode(decoders)``. ``get_data()`` (``_async``) takes ``decoders=``.
+* ``CameraLabelHandleProtocol.get_data()`` (``_async``) is typed to return a ``DLPackArray`` (was ``npt.NDArray``): the
+  decoder's array, as ``get_labels_data``. At run time raw and image-encoded labels, and labels stored as video read
+  with CPU decoders or the built-in one, are numpy arrays as before; type-checked code converts explicitly:
+  ``np.asarray(label.get_data())`` of CPU arrays, ``torch.from_dlpack(label.get_data())`` of GPU tensors
+  (``PyNvVideoCodecDecoder(device_output=True)``; ``torch.from_dlpack(...).cpu().numpy()`` for numpy).
 * Pillow is no longer imported by ``import ncore.data`` (it is an optional dependency, see below).
 * The wheel requires ``typing_extensions>=4.7``.
 
