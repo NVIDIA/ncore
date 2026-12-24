@@ -30,6 +30,7 @@ py_library(
         "decoders.py",
         "demux.py",
         "image.py",
+        "label_video_mapping.py",
         "native.py",
         "nvdec.py",
         "pil.py",
@@ -48,6 +49,7 @@ py_library(
         "//ncore/impl/data:pylib_json_types",
         "//ncore/impl/data:pylib_types",
         "//ncore/impl/data:pylib_util",
+        requirement("numcodecs"),
         requirement("numpy"),
         # Optional dependencies (extras of the wheel, see ncore/impl/common/optional_deps.py), imported on use: declared
         # for their typed imports and the tests, not required by the package
@@ -82,6 +84,16 @@ pytest_test(
         requirement("pillow"),
         requirement("torch"),
         requirement("typing_extensions"),
+    ],
+)
+
+pytest_test(
+    name = "pytest_label_video_mapping",
+    srcs = ["label_video_mapping_test.py"],
+    deps = [
+        ":pylib",
+        requirement("numpy"),
+        requirement("torch"),
     ],
 )
 
