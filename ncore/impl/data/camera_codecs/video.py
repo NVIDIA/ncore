@@ -624,7 +624,7 @@ class VideoDecoder(Protocol):
         :class:`~ncore.data.camera_codecs.UndecodableError` of reads"""
         raise NotImplementedError
 
-    def decode_clip(self, clip: EncodedVideoClip, *, form: ImageForm) -> List[DLPackArray]:
+    def decode_clip(self, clip: EncodedVideoClip, *, form: ImageForm) -> Sequence[DLPackArray]:
         """Decodes the images of the wanted frames of a clip in exactly the requested form (RGB8: RGB [H, W, 3] uint8,
         e.g. via :class:`~ncore.data.camera_codecs.YuvToRgb`; NATIVE: the YUV samples, see
         :attr:`~ncore.data.camera_codecs.ImageForm.NATIVE`) in the decoder's device memory, in the order of the wanted

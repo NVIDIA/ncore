@@ -145,7 +145,7 @@ class ImageDecoder(Protocol):
         :class:`UndecodableError` of reads"""
         raise NotImplementedError
 
-    def decode_images(self, images: Sequence[EncodedImage], *, form: ImageForm) -> List[DLPackArray]:
+    def decode_images(self, images: Sequence[EncodedImage], *, form: ImageForm) -> Sequence[DLPackArray]:
         """Returns the decoded images (in their order) in exactly the requested form: :attr:`ImageForm.NATIVE`, the
         channels of the image format as decoded, [H, W, C]; :attr:`ImageForm.RGB8`, RGB [H, W, 3] uint8 (e.g., the native
         channels converted by :class:`NativeToRgb`)"""

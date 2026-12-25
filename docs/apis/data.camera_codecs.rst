@@ -174,8 +174,9 @@ A decoder returns the requested form: NATIVE the decoded values, without convert
 palette images to colours, or dropping transparency, as OpenCV's ``imdecode`` does), and RGB8 its NATIVE image
 converted by :class:`NativeToRgb` (one line). Since reads raise UndecodableError for encodings a decoder doesn't
 support, a decoder for the camera images of a sequence handles masks and labels as well: delegate the images it doesn't
-decode to :class:`PILImageDecoder`, the reference of the decoded values. E.g., JPEG camera images decoded on the GPU,
-everything else with Pillow:
+decode to :class:`PILImageDecoder`, the reference of the decoded values. Decoders return any sequence of their array
+type (e.g., ``List[np.ndarray]``: the protocols return ``Sequence[DLPackArray]``), and :class:`NativeToRgb` returns the
+array type it is given. E.g., JPEG camera images decoded on the GPU, everything else with Pillow:
 
 .. code-block:: python
 

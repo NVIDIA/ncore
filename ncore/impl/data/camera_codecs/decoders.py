@@ -20,7 +20,7 @@ from __future__ import annotations
 import os
 import threading
 
-from typing import List, Optional, Tuple, Type
+from typing import List, Optional, Sequence, Tuple, Type
 
 from typing_extensions import TypedDict
 
@@ -129,7 +129,7 @@ class _BuiltinVideoDecoder(VideoDecoder):
         """Returns whether NVDEC or PyAV decode videos of the encoding to the form in this process, else why not"""
         return self._decoder(encoding, form)[1]
 
-    def decode_clip(self, clip: EncodedVideoClip, *, form: ImageForm) -> List[DLPackArray]:
+    def decode_clip(self, clip: EncodedVideoClip, *, form: ImageForm) -> Sequence[DLPackArray]:
         """Decodes the wanted frames of a clip with the decoder of its encoding (see :meth:`VideoDecoder.decode_clip`)"""
         decoder, support = self._decoder(clip.encoding, form)
         if decoder is None:

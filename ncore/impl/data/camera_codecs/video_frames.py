@@ -101,7 +101,7 @@ class VideoFrameCache:
         def __repr__(self) -> str:
             return repr(self.decoder)
 
-        def decode_clip(self, clip: EncodedVideoClip) -> List[DLPackArray]:
+        def decode_clip(self, clip: EncodedVideoClip) -> Sequence[DLPackArray]:
             return self.decoder.decode_clip(clip, form=self.form)
 
     class _GopImageCache:
@@ -362,7 +362,7 @@ class VideoFrameCache:
         source: VideoFrameCache._ClipSource,
         decoder: VideoFrameCache._FormDecoder,
         clip: EncodedVideoClip,
-        decoded: List[DLPackArray],
+        decoded: Sequence[DLPackArray],
         images: Dict[int, DLPackArray],
         caches: bool,
     ) -> None:

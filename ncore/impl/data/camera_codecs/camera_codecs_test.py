@@ -30,7 +30,7 @@ import torch
 from typing_extensions import assert_type
 
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
-from ncore.impl.data.camera_codecs.decoders import ImageForm
+from ncore.impl.data.camera_codecs.decoders import DecoderSupport, ImageForm
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
 from ncore.impl.data.camera_codecs.native import NativeToRgb
 from ncore.impl.data.camera_codecs.pil import PILImageDecoder
@@ -620,3 +620,30 @@ def test_conversions_are_methods() -> None:
     assert np.asarray(NativeToRgb.convert(gray)).shape == (2, 3, 3)
     assert isinstance(inspect.getattr_static(NativeToRgb, "convert"), staticmethod)
     assert all("__call__" not in vars(conversion) for conversion in (NativeToRgb, YuvToRgb))
+
+
+class _NumpyImageDecoder:
+    """A decoder annotated with its own array type (numpy), as decoders implementing the protocol structurally are"""
+
+    def supports(self, encoding: ImageEncoding, *, form: ImageForm) -> DecoderSupport:
+        return DecoderSupport.yes()
+
+    def decode_images(self, images: Sequence[EncodedImage], *, form: ImageForm) -> List[np.ndarray]:
+        native = [np.zeros((2, 3, 1), dtype=np.uint8) for _ in images]
+        return native if form is ImageForm.NATIVE else [NativeToRgb.convert(image) for image in native]
+
+
+def test_decoders_of_numpy_arrays_type_check() -> None:
+    """Decoders returning lists of numpy arrays are image decoders (type-checked by the build: the protocol returns a
+    covariant Sequence), and NativeToRgb.convert keeps the array type (numpy in, numpy out; tensors likewise)"""
+    from ncore.impl.data.camera_codecs.decoders import CameraDecoders
+    from ncore.impl.data.camera_codecs.image import ImageDecoder
+
+    decoder: ImageDecoder = _NumpyImageDecoder()
+    decoders: CameraDecoders = {"image": _NumpyImageDecoder()}
+    image = _encode(_pil_image("L"), "png")
+    assert image.decode(decoders).shape == (2, 3, 3) and decoder.supports(image.encoding, form=ImageForm.RGB8)
+    gray: np.ndarray = np.zeros((2, 3, 1), dtype=np.uint8)
+    tensor: torch.Tensor = torch.from_numpy(gray)
+    assert assert_type(NativeToRgb.convert(gray), np.ndarray).shape == (2, 3, 3)
+    assert assert_type(NativeToRgb.convert(tensor), torch.Tensor).shape == (2, 3, 3)
