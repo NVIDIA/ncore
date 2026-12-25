@@ -37,20 +37,27 @@ class _ForkGuard:
         with self._lock:
             self._pid = self._pid or os.getpid()
 
-    def check_not_forked(self) -> None:
-        """Raises RuntimeError in processes forked after their parent used CUDA (via a decoder or torch)"""
+    #: Why processes forked after their parent used CUDA can't decode on the GPU
+    FORKED_REASON = (
+        "GPU video decoding is not possible in processes forked after the parent used the GPU (e.g., data loader "
+        "workers): use the 'spawn' / 'forkserver' start method, or the CPU video decoder PyAVDecoder in them"
+    )
+
+    def is_forked(self) -> bool:
+        """Returns whether this process was forked after its parent used CUDA (via a decoder or torch), without
+        touching CUDA (CUDA calls in such processes fail)"""
         TORCH.require("GPU video decoding")
         import torch
 
         # torch's private check of processes forked after their parent initialized CUDA via torch (no public API;
         # without it, only forks after NCore's decoders used CUDA are detected)
         torch_in_bad_fork = getattr(torch.cuda, "_is_in_bad_fork", lambda: False)()
-        if (self._pid is not None and self._pid != os.getpid()) or torch_in_bad_fork:
-            raise RuntimeError(
-                "GPU video decoding is not possible in processes forked after the parent used the GPU (e.g., data "
-                "loader workers): use the 'spawn' / 'forkserver' start method, or the CPU video decoder PyAVDecoder "
-                "in them"
-            )
+        return (self._pid is not None and self._pid != os.getpid()) or bool(torch_in_bad_fork)
+
+    def check_not_forked(self) -> None:
+        """Raises RuntimeError in processes forked after their parent used CUDA (see :meth:`is_forked`)"""
+        if self.is_forked():
+            raise RuntimeError(_ForkGuard.FORKED_REASON)
 
 
 #: The fork guard of the process (inherited by forked processes, with the pid of the parent)

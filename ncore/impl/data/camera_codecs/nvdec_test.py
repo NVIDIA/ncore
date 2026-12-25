@@ -419,14 +419,33 @@ def _decode_in_fork() -> str:
     return "decoded"
 
 
+def _supports_in_fork() -> Tuple[bool, str]:
+    decoder, clip = _FORKED["decoding"]
+    support = decoder.supports(clip.encoding, form=ImageForm.RGB8)
+    return bool(support), support.reason or ""
+
+
+def _read_in_fork() -> str:
+    decoder, clip = _FORKED["decoding"]
+    try:
+        video_decoder(clip.encoding, {"video": decoder}, ImageForm.RGB8)
+    except LookupError as error:  # (UndecodableError)
+        return str(error)
+    return "decodable"
+
+
 def test_forked_processes_fail_clearly() -> None:
-    """Processes forked after the parent used CUDA can't decode: a clear error instead of CUDA errors / crashes"""
+    """Processes forked after the parent used CUDA can't decode: a clear error instead of CUDA errors / crashes. Reads
+    ask ``supports`` first: it answers without touching CUDA, so reads raise UndecodableError naming the fork."""
     reader, _ = write_fixture("h264_bframes")
     (clip,) = _video(reader).get_encoded_video_clips([0])
     _FORKED["decoding"] = (_decoder(), clip)
     _decode_in_fork()  # uses CUDA in this process
     with multiprocessing.get_context("fork").Pool(1) as pool:
         assert "forked after the parent used the GPU" in pool.apply(_decode_in_fork)
+        supported, reason = pool.apply(_supports_in_fork)
+        assert not supported and "forked after the parent used the GPU" in reason
+        assert "forked after the parent used the GPU" in pool.apply(_read_in_fork)
 
 
 def _store_demuxed(container: str) -> CameraSensorComponent.Reader:

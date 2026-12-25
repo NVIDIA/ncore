@@ -151,6 +151,9 @@ class PyNvVideoCodecDecoder(VideoDecoder):
         TORCH.require("The NVDEC video decoder")
         import torch
 
+        # (before any CUDA call: CUDA calls fail in such processes)
+        if FORK_GUARD.is_forked():
+            return DecoderSupport.no(FORK_GUARD.FORKED_REASON)
         gpu = torch.cuda.current_device() if self._gpu is None else self._gpu
         key = (gpu, encoding.codec, encoding.chroma_format, encoding.bit_depth)
         with self._lock:
