@@ -367,6 +367,36 @@ def test_shared_video_frame_cache(loader: SequenceLoaderV4) -> None:
     assert camera.video_storage.video_frame_cache is cache
 
 
+def _share_cache_by_protocol(
+    loader: compat.SequenceLoaderProtocol, cache: VideoFrameCache, decoder: FakeDecoder
+) -> int:
+    """Shares the cache with a loader's video camera through the protocols only (as code typed by the protocols does:
+    no casts to the V4 classes, type-checked by the build), returning its frame 1's value"""
+    camera = loader.get_camera_sensor("video_camera", decoders={"video": decoder})
+    assert camera.kind is compat.CameraKind.VIDEO
+    camera.video_storage.set_video_frame_cache(cache)
+    assert camera.video_storage.video_frame_cache is cache
+    return _values([camera.get_image(1)])[0]
+
+
+def _group_by_clip(loader: compat.SequenceLoaderProtocol, frame_indices: List[int]) -> List[List[int]]:
+    video = loader.get_camera_sensor("video_camera").video_storage
+    assert video is not None
+    return video.group_by_clip(frame_indices)
+
+
+def test_video_storage_protocol_shares_caches_and_groups_clips(loader: SequenceLoaderV4) -> None:
+    """The video storage protocol has the frame cache and the clip grouping: loaders opened anew share decoded frames
+    through the protocols"""
+    cache = VideoFrameCache(VideoFrameCache.Parameters(mode=VideoFrameCache.Parameters.Mode.ALWAYS))
+    decoder = FakeDecoder()
+    for _ in range(2):
+        fresh = SequenceLoaderV4(loader._reader, masks_component_group_name=None, cuboids_component_group_name=None)
+        assert _share_cache_by_protocol(fresh, cache, decoder) == 10
+    assert [clip.wanted_frame_indices for clip in decoder.clips] == [(1,)]  # decoded by the first loader only
+    assert _group_by_clip(loader, [4, 0, 5]) == [[1], [0, 2]]
+
+
 CameraKind = compat.CameraKind
 
 

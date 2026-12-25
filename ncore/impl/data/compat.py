@@ -71,6 +71,7 @@ from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
 from ncore.impl.data.camera_codecs.decoders import CameraDecoders, ImageForm
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
 from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoEncoding
+from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
 from ncore.impl.data.json_types import JsonDocument
 from ncore.impl.data.types import (
     CameraLabelDescriptor,
@@ -472,6 +473,22 @@ class VideoCameraStorageProtocol(Protocol):
 
     def get_encoded_video_clips(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
         """Returns the encoded video clips decoding the frames (frames sharing GOPs share their clip)"""
+        raise NotImplementedError
+
+    def group_by_clip(self, frame_indices: Sequence[int]) -> List[List[int]]:
+        """Returns the positions in ``frame_indices`` of frames grouped by the clips :meth:`get_encoded_video_clips`
+        reads them in (IndexError for other frame indices), without reading video data: reads of whole groups read
+        and decode each GOP once"""
+        raise NotImplementedError
+
+    @property
+    def video_frame_cache(self) -> VideoFrameCache:
+        """Returns the cache of decoded images of the camera (see :meth:`set_video_frame_cache`)"""
+        raise NotImplementedError
+
+    def set_video_frame_cache(self, cache: VideoFrameCache) -> None:
+        """Sets the cache of decoded images of the camera, e.g., one cache shared by the loaders of a sequence opened
+        anew for each read (raises ValueError for caches of another video, see :ref:`video_cameras`)"""
         raise NotImplementedError
 
 

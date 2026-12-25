@@ -187,6 +187,9 @@ Implementing the Protocols
   ``get_mask_images``, ...). Subclasses of ``ImageCameraSensorProtocol`` / ``VideoCameraSensorProtocol`` inherit
   ``kind`` and the None storage of the other kind; structural implementations declare them, as properties: ``kind``
   returning ``Literal[CameraKind.IMAGE]`` (or ``VIDEO``) and the other storage returning None.
+* Video camera storages (``VideoCameraStorageProtocol``) implement ``encoding``, ``video_data_digest``,
+  ``get_encoded_video_clips``, ``group_by_clip`` (frame indices) and the frame cache (``video_frame_cache``,
+  ``set_video_frame_cache``), so code typed by the protocols shares caches without casts to the V4 classes.
 * ``kind`` and the storages must be properties, not attributes (type checkers reject attributes narrowed by the kind
   protocols).
 * mypy before 2.0 rejects classes deriving from a shared camera base class and a kind protocol (e.g.,

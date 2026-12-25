@@ -514,10 +514,12 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
             return self._storage.video_data_digest
 
         @property
+        @override
         def video_frame_cache(self) -> VideoFrameCache:
             """The cache of decoded images of the camera (see :meth:`set_video_frame_cache`)"""
             return self._storage.video_frame_cache
 
+        @override
         def set_video_frame_cache(self, cache: VideoFrameCache) -> None:
             """Sets the cache of decoded images of the camera, e.g., one cache shared by the loaders of a sequence
             opened anew for each read (raises ValueError for caches of another video, see :ref:`video_cameras`)"""
@@ -539,6 +541,7 @@ class SequenceLoaderV4(AsyncSequenceLoaderProtocol):
         async def get_encoded_video_clips_async(self, frame_indices: Sequence[int]) -> List[EncodedVideoClip]:
             return await self._storage.get_encoded_video_clips_async(self._timestamps_us(frame_indices))
 
+        @override
         def group_by_clip(self, frame_indices: Sequence[int]) -> List[List[int]]:
             """Returns the positions in ``frame_indices`` of frames grouped by the clips :meth:`get_encoded_video_clips`
             reads them in (IndexError for other frame indices), without reading video data: reads of whole groups read
