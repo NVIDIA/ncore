@@ -394,9 +394,10 @@ reordering to display order assign the timestamps they were given in increasing 
 Images of decode-only packets are decoded, but not returned. Decoders may stop once the wanted images are out (the
 built-in ones do).
 
-Without a configured video decoder, reads use :class:`PyNvVideoCodecDecoder` if it is installed. Without a decoder (or
-with one not decoding the camera's video), reads raise :class:`UndecodableError` naming why (the unavailable built-in
-decoder's error, or the decoder's reason).
+Without a configured video decoder, reads use the built-in video decoder: :class:`PyNvVideoCodecDecoder` where it
+decodes the camera's video in the process, else :class:`PyAVDecoder` (see below). Without a decoder (or with one not
+decoding the camera's video), reads raise :class:`UndecodableError` naming why (the reasons of the built-in decoders,
+or the decoder's reason).
 
 The Built-in Decoders
 ~~~~~~~~~~~~~~~~~~~~~
@@ -404,11 +405,18 @@ The Built-in Decoders
 NCore has two video decoders:
 
 - :class:`PyNvVideoCodecDecoder` decodes on the GPU with NVDEC (``pip install nvidia-ncore[nvdec]``, CUDA required):
-  the default video decoder, the fast choice on GPU machines;
+  the fast choice on GPU machines;
 - :class:`PyAVDecoder` decodes on the CPU with PyAV, i.e., FFmpeg (``pip install nvidia-ncore[pyav]``): for machines
   without NVDEC, videos NVDEC doesn't decode (see the table above), and processes forked after the parent used CUDA
-  (e.g., data loader workers with the ``fork`` start method; other fork-based pools: see below). Configure it
-  explicitly:
+  (e.g., data loader workers with the ``fork`` start method; other fork-based pools: see below).
+
+Reads without a configured video decoder decode each video with NVDEC where it decodes it in the process (the
+``nvdec`` extra installed, CUDA available, not a process forked after its parent used CUDA, the GPU decoding the
+video's codec, format and size), else with PyAV (the ``pyav`` extra installed). The decoders are created on first use
+in each process (also in forked data loader workers, which then decode with PyAV); both return images in CPU memory.
+Install both extras to decode on GPUs where possible and on the CPU elsewhere. Configure a decoder explicitly to
+always decode with it (e.g., ``PyNvVideoCodecDecoder(device_output=True)`` for images in GPU memory, or PyAV to keep
+GPUs free for training):
 
 .. code-block:: python
 
@@ -702,9 +710,9 @@ would read back wrong; other channels or dtype), for kept labels outside of the 
 
 Lossless labels are verified when encoded (``verify=True``, the default): ``encode`` decodes the encoded video once
 (with ``decoders``, by default the built-in decoder) and compares its codes with the codes of its input at valid
-pixels, and raises on any difference (e.g., of an encoder ignoring ``lossless``). Lossy labels aren't verified. The
-built-in decoder (NVDEC) decodes no HEVC below 144x144 and no monochrome HEVC: verify such labels with
-``decoders={"video": PyAVDecoder()}``. The
+pixels, and raises on any difference (e.g., of an encoder ignoring ``lossless``). Lossy labels aren't verified. NVDEC
+decodes no HEVC below 144x144 and no monochrome HEVC: the built-in decoder verifies such labels with PyAV (the ``pyav``
+extra). The
 verification reads the video's packets and storing reads them again: encoders of lossless labels return a container
 file or an :class:`EncodedVideo` of a re-iterable packet source (a sequence, or a callable returning the packets);
 videos of one-shot iterators raise (nothing is buffered), unless ``verify=False``.
@@ -793,8 +801,8 @@ Reading
 
 Label reads decode the video GOP-wise with the video decoder (frames sharing a GOP are decoded together and cached,
 as for video cameras, see `Frame Cache`_) to the decoded codes (:attr:`ImageForm.NATIVE`) and map them to the label
-values on the decoder's device: numpy arrays of CPU decoders and of the built-in decoder (``PyNvVideoCodecDecoder()``,
-which decodes on the GPU and returns CPU memory), torch tensors only of decoders returning GPU tensors
+values on the decoder's device: numpy arrays of CPU decoders and of the built-in decoder (NVDEC or PyAV, both returning
+CPU memory), torch tensors only of decoders returning GPU tensors
 (``PyNvVideoCodecDecoder(device_output=True)``), for ``get_data`` and ``get_labels_data`` alike (typed as
 ``DLPackArray``: ``np.asarray(...)`` of CPU arrays, ``torch.from_dlpack(...)`` of either). Invalid pixels are
 ``fill`` (default: the schema's ``fill_value``); ``fill`` applies to labels stored as video only (raw and image-encoded

@@ -14,6 +14,7 @@
 # limitations under the License.
 
 import concurrent.futures
+import contextlib
 import os
 import pickle
 import subprocess
@@ -341,15 +342,17 @@ def test_video_decoder_resolution() -> None:
     assert decoders.video_decoder(ENCODING, {"video": decoder}, ImageForm.RGB8) is decoder
     with pytest.raises(LookupError, match="doesn't decode av1"):
         decoders.video_decoder(VideoEncoding(VideoEncoding.Codec.AV1, 4, 2), {"video": decoder}, ImageForm.RGB8)
-    decoders._builtin_video_decoder.cache_clear()
+    decoders.BUILTIN_VIDEO_DECODER.reset()
     try:
         with unittest.mock.patch.object(optional_deps.importlib, "import_module", side_effect=ImportError) as imported:
             for _ in range(2):
                 with pytest.raises(LookupError, match=r"nvidia-ncore\[nvdec\]"):
                     decoders.video_decoder(ENCODING, {"image": unittest.mock.Mock()}, ImageForm.RGB8)
-        imported.assert_called_once()  # the failed import is not retried on every read
+        # the failed imports (of PyNvVideoCodec and av, and torch, by NVDEC's fork check) are not retried per read
+        imports = [call.args[0] for call in imported.call_args_list]
+        assert sorted(imports) == sorted(set(imports)) and {"PyNvVideoCodec", "av"} <= set(imports)
     finally:
-        decoders._builtin_video_decoder.cache_clear()
+        decoders.BUILTIN_VIDEO_DECODER.reset()
 
 
 def test_builtin_video_decoder_is_imported_lazily() -> None:
@@ -490,7 +493,7 @@ def test_unsupported_video_encodings_name_the_decoders_reason() -> None:
 
 def test_missing_video_decoder_raises_undecodable_error() -> None:
     """Without a video decoder (no built-in one), reads raise UndecodableError (a LookupError)"""
-    decoders._builtin_video_decoder.cache_clear()
+    decoders.BUILTIN_VIDEO_DECODER.reset()
     try:
         with unittest.mock.patch.object(optional_deps.importlib, "import_module", side_effect=ImportError):
             with pytest.raises(
@@ -499,4 +502,91 @@ def test_missing_video_decoder_raises_undecodable_error() -> None:
                 decoders.video_decoder(ENCODING, None, ImageForm.RGB8)
         assert isinstance(raised.value, LookupError)
     finally:
-        decoders._builtin_video_decoder.cache_clear()
+        decoders.BUILTIN_VIDEO_DECODER.reset()
+
+
+class _NamedDecoder(FakeDecoder):
+    """A fake decoder standing in for NVDEC / PyAV in the built-in decoder (decoding the encodings it is given)"""
+
+    def __init__(self, name: str, encodings: Sequence[VideoEncoding] = (ENCODING,)) -> None:
+        super().__init__()
+        self.name, self._encodings = name, list(encodings)
+
+    def __repr__(self) -> str:
+        return self.name
+
+    def supports(self, encoding: VideoEncoding, *, form: ImageForm) -> DecoderSupport:
+        if encoding in self._encodings:
+            return DecoderSupport.yes()
+        return DecoderSupport.no(f"{self.name} doesn't decode {encoding.codec.value}")
+
+
+def _builtin_with(nvdec_decoder: Any, pyav_decoder: Any) -> Any:
+    """Patches the decoders the built-in decoder creates (a decoder, or an exception its construction raises)"""
+
+    def create(decoder_type: Any) -> Tuple[Optional[VideoDecoder], Any]:
+        created = nvdec_decoder if decoder_type is nvdec.PyNvVideoCodecDecoder else pyav_decoder
+        if isinstance(created, Exception):
+            return None, decoders.Support.no(str(created))
+        return created, decoders.Support.yes()
+
+    decoders.BUILTIN_VIDEO_DECODER.reset()
+    patched = unittest.mock.patch.object(decoders._BuiltinVideoDecoder, "_create", staticmethod(create))
+    not_forked = unittest.mock.patch.object(decoders.FORK_GUARD, "is_forked", return_value=False)
+    stack = contextlib.ExitStack()
+    stack.enter_context(patched)
+    stack.enter_context(not_forked)
+    return stack
+
+
+def test_builtin_video_decoder_prefers_nvdec_and_falls_back_to_pyav() -> None:
+    """The built-in video decoder decodes with NVDEC where it decodes the video, else with PyAV: without NVDEC (no
+    nvdec extra, no CUDA), and for encodings NVDEC doesn't decode (e.g., monochrome HEVC); with neither, reads name
+    both reasons"""
+    av1 = VideoEncoding(VideoEncoding.Codec.AV1, 4, 2)
+    try:
+        nv, av = _NamedDecoder("nvdec"), _NamedDecoder("pyav", [ENCODING, av1])
+        with _builtin_with(nv, av):
+            decoder = decoders.video_decoder(ENCODING, None, ImageForm.RGB8)
+            assert decoder is decoders.BUILTIN_VIDEO_DECODER
+            assert _values(_SourceCache(FakeSource())._decode_images([1], decoder)) == {1: 1}
+            assert (len(nv.clips), len(av.clips)) == (1, 0)
+            decoder.decode_clip(EncodedVideoClip(av1, b"", (Packet(b"1", 0, 0),), (0,)), form=ImageForm.RGB8)
+            assert (len(nv.clips), len(av.clips)) == (1, 1)  # NVDEC doesn't decode it: PyAV
+        av = _NamedDecoder("pyav")
+        with _builtin_with(RuntimeError("The NVDEC video decoder requires CUDA"), av):
+            decoder = decoders.video_decoder(ENCODING, None, ImageForm.RGB8)
+            _SourceCache(FakeSource())._decode_images([1], decoder)
+            assert len(av.clips) == 1
+            with pytest.raises(UndecodableError) as raised:
+                decoders.video_decoder(av1, None, ImageForm.RGB8)
+            assert "NVDEC: The NVDEC video decoder requires CUDA; PyAV: pyav doesn't decode av1" in str(raised.value)
+        with _builtin_with(ImportError("requires PyNvVideoCodec"), ImportError("requires av")):
+            with pytest.raises(UndecodableError, match="unavailable: requires PyNvVideoCodec; requires av"):
+                decoders.video_decoder(ENCODING, None, ImageForm.RGB8)
+    finally:
+        decoders.BUILTIN_VIDEO_DECODER.reset()
+
+
+def test_builtin_video_decoder_creates_its_decoders_per_process() -> None:
+    """The built-in decoder's decoders are created once per process (also in forked processes: NVDEC sessions don't
+    survive forks) and it pickles as the built-in decoder of the unpickling process"""
+    created: List[str] = []
+
+    def create(decoder_type: Any) -> Tuple[Optional[VideoDecoder], Any]:
+        created.append(decoder_type.__name__)
+        return _NamedDecoder(decoder_type.__name__), decoders.Support.yes()
+
+    decoders.BUILTIN_VIDEO_DECODER.reset()
+    try:
+        with unittest.mock.patch.object(decoders._BuiltinVideoDecoder, "_create", staticmethod(create)):
+            with unittest.mock.patch.object(decoders.FORK_GUARD, "is_forked", return_value=False):
+                for _ in range(2):
+                    decoders.BUILTIN_VIDEO_DECODER.supports(ENCODING, form=ImageForm.RGB8)
+                assert created == ["PyNvVideoCodecDecoder", "PyAVDecoder"]
+                with unittest.mock.patch.object(os, "getpid", return_value=os.getpid() + 1):
+                    decoders.BUILTIN_VIDEO_DECODER.supports(ENCODING, form=ImageForm.RGB8)
+                assert len(created) == 4
+        assert pickle.loads(pickle.dumps(decoders.BUILTIN_VIDEO_DECODER)) is decoders.BUILTIN_VIDEO_DECODER
+    finally:
+        decoders.BUILTIN_VIDEO_DECODER.reset()

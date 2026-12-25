@@ -529,7 +529,7 @@ try:
     loader.get_camera_sensor("video_camera", decoders={"video": pyav}).get_image(0)
 except UndecodableError as error:
     results["pyav"].append(str(error))
-try:  # the built-in video decoder (NVDEC) needs torch as well: unavailable
+try:  # the built-in video decoder: NVDEC needs torch, PyAV's RGB8 too
     loader.get_camera_sensor("video_camera").get_image(0)
 except UndecodableError as error:
     results["builtin"] = str(error)
@@ -567,8 +567,8 @@ def test_without_torch(tmp_path: Path) -> None:
     supported, reason, error = results["pyav"]
     assert not supported and reason == f"YUV to RGB conversion {hint}" and error.endswith(reason), results
     assert results["yuv"] == f"YUV to RGB conversion {hint}", results
-    assert results["builtin"].startswith("No video decoder (the built-in one is unavailable: "), results
-    assert "requires" in results["builtin"] and "pip install nvidia-ncore[" in results["builtin"], results
+    assert "the built-in video decoder" in results["builtin"], results
+    assert f"PyAV: YUV to RGB conversion {hint}" in results["builtin"], results
 
 
 @pytest.mark.parametrize("mode", ["L", "LA", "RGB", "RGBA", "P", "I;16", "CMYK"])

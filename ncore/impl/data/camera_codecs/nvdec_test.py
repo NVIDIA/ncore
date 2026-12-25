@@ -38,6 +38,7 @@ from ncore.impl.common import optional_deps
 from ncore.impl.common.transformations import HalfClosedInterval
 from ncore.impl.data.camera_codecs import nvdec
 from ncore.impl.data.camera_codecs.decoders import ImageForm, video_decoder
+from ncore.impl.data.camera_codecs.pyav import PyAVDecoder
 from ncore.impl.data.camera_codecs.testing import gpu_tests_enabled, lossless_hevc_clip
 from ncore.impl.data.camera_codecs.testing_fixtures import (
     FIXTURES,
@@ -48,7 +49,7 @@ from ncore.impl.data.camera_codecs.testing_fixtures import (
     reference_p016,
     write_fixture,
 )
-from ncore.impl.data.camera_codecs.video import EncodedVideo, EncodedVideoClip, VideoEncoding
+from ncore.impl.data.camera_codecs.video import EncodedVideo, EncodedVideoClip, VideoDecoder, VideoEncoding
 from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
 from ncore.impl.data.camera_codecs.yuv import YuvToRgb
 from ncore.impl.data.types import DLPackArray
@@ -123,7 +124,7 @@ class _ObservedSessions:
         return observed_module
 
 
-def _decode(decoder: nvdec.PyNvVideoCodecDecoder, clips: List[EncodedVideoClip]) -> Dict[int, str]:
+def _decode(decoder: VideoDecoder, clips: List[EncodedVideoClip]) -> Dict[int, str]:
     return {
         f: md5(image)
         for clip in clips
@@ -302,8 +303,17 @@ def test_concurrent_decodes() -> None:
 
 
 def test_builtin_decoder() -> None:
+    """The built-in video decoder decodes with NVDEC where it decodes the video (on GPUs, in processes not forked after
+    CUDA use), to the images NVDEC decodes"""
     reader, _ = write_fixture("h264_bframes")
-    assert isinstance(video_decoder(_video(reader).encoding, None, ImageForm.RGB8), nvdec.PyNvVideoCodecDecoder)
+    decoder = video_decoder(_video(reader).encoding, None, ImageForm.RGB8)
+    clips = _video(reader).get_encoded_video_clips(list(range(reader.frames_count)))
+    decode_clip = nvdec.PyNvVideoCodecDecoder.decode_clip
+    with unittest.mock.patch.object(nvdec.PyNvVideoCodecDecoder, "decode_clip", autospec=True) as nvdec_decode:
+        nvdec_decode.side_effect = decode_clip
+        decoded = _decode(decoder, clips)
+    assert nvdec_decode.call_count == len(clips)
+    assert decoded == _decode(nvdec.PyNvVideoCodecDecoder(), clips)
 
 
 def test_10bit_h264() -> None:
@@ -432,6 +442,41 @@ def _read_in_fork() -> str:
     except LookupError as error:  # (UndecodableError)
         return str(error)
     return "decodable"
+
+
+_FORKED_READ: Dict[str, Any] = {}
+
+
+def _read_with_builtin_in_fork() -> Tuple[List[str], List[np.ndarray]]:
+    """Reads frames with the built-in video decoder, returning the types of the decoders decoding them and the images"""
+    reader, wanted = _FORKED_READ["reader"]
+    used: List[str] = []
+    for decoder_type in (PyAVDecoder, nvdec.PyNvVideoCodecDecoder):
+        decode_clip = decoder_type.decode_clip
+
+        def recording(self: Any, clip: EncodedVideoClip, *, form: ImageForm, decode: Any = decode_clip) -> Any:
+            used.append(type(self).__name__)
+            return decode(self, clip, form=form)
+
+        setattr(decoder_type, "decode_clip", recording)  # (the forked process only)
+    images = [image.to_numpy() for image in reader.get_images(wanted)]  # the built-in video decoder
+    return used, images
+
+
+def test_builtin_decoder_decodes_in_processes_forked_after_cuda_use() -> None:
+    """Reads with the built-in video decoder in processes forked after the parent used CUDA (e.g., data loader workers)
+    decode with PyAV: the parent's images, within the decoders' conversions"""
+    pytest.importorskip("av")
+    reader, _ = write_fixture("h264_bframes")
+    wanted = [int(timestamp) for timestamp in reader.frames_timestamps_us[:4, 1]]
+    _FORKED_READ["reader"] = (reader, wanted)
+    parent = [image.to_numpy() for image in reader.get_images(wanted)]  # NVDEC, uses CUDA in this process
+    with multiprocessing.get_context("fork").Pool(1) as pool:
+        used, forked = pool.apply(_read_with_builtin_in_fork)
+    assert used and set(used) == {"PyAVDecoder"}
+    for nvdec_image, pyav_image in zip(parent, forked):
+        assert nvdec_image.shape == pyav_image.shape
+        assert np.abs(nvdec_image.astype(int) - pyav_image.astype(int)).max() <= 2
 
 
 def test_forked_processes_fail_clearly() -> None:

@@ -59,7 +59,7 @@ Video Cameras
 
 Video cameras (new) store the video bitstream of their recording (H.264 / HEVC / AV1, without re-encoding, see
 :ref:`video_cameras`), next to image cameras storing an encoded image per frame. Both are instances of the ``cameras``
-component (see `One Camera Component`_). Reading video cameras needs a video decoder: the ``nvdec`` (GPU) or ``pyav``
+component (see `One Camera Component`_). Reading video cameras needs a video decoder: the ``nvdec`` (GPU) and / or ``pyav``
 (CPU) extra (see :ref:`installation`). The PAI converter stores cameras as video cameras with ``--camera-format
 video``, see :ref:`pai_data_conversions`.
 
@@ -268,8 +268,9 @@ Decoders
 Decoded reads (camera images, masks, image-encoded labels, video frames) decode with the decoder of the camera's kind
 of a :class:`~ncore.data.camera_codecs.CameraDecoders` dict: per read (``decoders=`` of the reads), per sensor
 (``get_camera_sensor(..., decoders=...)``, ``set_decoders``), else the built-in ones
-(:class:`~ncore.data.camera_codecs.PILImageDecoder` for images, :class:`~ncore.data.camera_codecs.PyNvVideoCodecDecoder`
-for videos; :class:`~ncore.data.camera_codecs.PyAVDecoder` decodes videos on the CPU). See :ref:`camera_codecs`.
+(:class:`~ncore.data.camera_codecs.PILImageDecoder` for images; for videos
+:class:`~ncore.data.camera_codecs.PyNvVideoCodecDecoder` where it decodes the video in the process, else
+:class:`~ncore.data.camera_codecs.PyAVDecoder` on the CPU). See :ref:`camera_codecs`.
 
 * Custom decoders implement :class:`~ncore.data.camera_codecs.ImageDecoder` /
   :class:`~ncore.data.camera_codecs.VideoDecoder`: ``supports(encoding, *, form)`` returns a
