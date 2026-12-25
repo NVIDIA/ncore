@@ -49,7 +49,13 @@ and labels). The image reads of NCore 20.1 are removed:
      - ``get_camera_mask(...)`` (``_async``) / ``get_camera_masks(...)``, each ``.to_pil_image()``; as stored:
        ``get_camera_encoded_mask(s)``
 
-Masks are read as their stored values (NATIVE, e.g. palette masks as indices). RGB8 reads of images without an RGB
+Masks are read as their stored values (NATIVE, e.g. palette masks as indices), so ``to_pil_image()`` of masks is not
+NCore 20.1's mask image: bilevel masks (stored as 1-bit PNGs) read as 0 / 1 (NCore 20.1: mode ``"1"``, 0 / 255 when
+converted to ``"L"``), palette masks as their indices without the palette (NCore 20.1: mode ``"P"``). Code resizing
+or thresholding the 20.1 images opens the stored image instead, the exact 20.1 image:
+``PIL.Image.open(io.BytesIO(camera.get_encoded_masks()[name].data))``. Implementations of ``get_masks`` decode in
+NATIVE (``encoded_mask.decode(decoders, form=ImageForm.NATIVE)``: ``decode()`` defaults to RGB8, the form of camera
+images). RGB8 reads of images without an RGB
 conversion (e.g., 16-bit or palette images) raise ValueError: read them as NATIVE. Images stored in formats outside
 :class:`~ncore.data.camera_codecs.ImageEncoding.Codec` don't decode; camera writers reject them and store aliases
 normalized (e.g., ``"jpg"`` as ``"jpeg"``).

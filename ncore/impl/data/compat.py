@@ -548,7 +548,8 @@ class BaseCameraSensorProtocol(SensorProtocol, Protocol):
 
     def get_masks(self, *, decoders: Optional[CameraDecoders] = None) -> Dict[str, DecodedImage]:
         """Returns all named camera masks, their stored values decoded (:attr:`ImageForm.NATIVE
-        <ncore.data.camera_codecs.ImageForm.NATIVE>`, see :mod:`ncore.data.camera_codecs`)"""
+        <ncore.data.camera_codecs.ImageForm.NATIVE>`, see :mod:`ncore.data.camera_codecs`; implementations decode in
+        NATIVE: ``EncodedImage.decode`` defaults to RGB8, the form of camera images)"""
         raise NotImplementedError
 
     def get_encoded_masks(self) -> Dict[str, EncodedImage]:

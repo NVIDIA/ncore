@@ -281,8 +281,10 @@ and the number of frames are checked as the packets are stored.
 
 Frames are kept only if their start and end lie in ``keep``, a :class:`~ncore.geometry.HalfClosedInterval` (the default,
 None: the sequence time range of the writer storing the video); frames straddling its bounds are decode-only.
-``store_video`` raises for kept frames outside of the sequence time range (an explicit ``keep``), naming the frame, and
-for videos of which no frame is kept, naming the ranges (e.g., timestamps in nanoseconds). Stored timestamps are uint64, as readers return them (``frames_timestamps_us``).
+``store_video`` raises for kept frames outside of the sequence time range (an explicit ``keep``), naming the frame.
+Videos of which no frame is kept (e.g., of sequences shorter than a frame, or recordings starting after the sequence
+ends) are stored as video cameras without frames, as image cameras without frames are, with a warning naming the ranges
+(e.g., of timestamps in nanoseconds). Stored timestamps are uint64, as readers return them (``frames_timestamps_us``).
 ``generic_data`` / ``generic_meta_data`` are iterables of one entry per frame of the video in display order (aligned with
 the frame timestamps; entries of decode-only frames are ignored), consumed lazily as the GOPs are stored, as the
 packets: recordings don't need to fit into memory. Streams stating another colour
@@ -425,8 +427,11 @@ GPUs free for training):
 
 :class:`PyNvVideoCodecDecoder` decodes on the current CUDA device (``gpu=`` for a fixed one) to RGB images in CPU
 memory (``device_output=True``: GPU memory). Threads sharing it decode concurrently, in up to ``max_sessions`` NVDEC
-sessions (default 8) per GPU and stream format. Processes forked after their parent used CUDA can't decode on the GPU:
-use the ``spawn`` / ``forkserver`` start methods, or :class:`PyAVDecoder` there.
+sessions (default 8) per GPU and stream format. Processes forked after their parent used CUDA can't decode on the GPU
+(the built-in decoder decodes with PyAV there): use the ``spawn`` / ``forkserver`` start methods, or
+:class:`PyAVDecoder`. The forkserver imports the main module in its server process by default: if importing it
+initializes CUDA (e.g., a training script using CUDA at import), the server and its workers are forked after CUDA use
+again; ``multiprocessing.set_forkserver_preload([])`` before starting workers avoids it.
 
 :class:`PyAVDecoder` decodes the clip's packets directly (no demuxer) to RGB images in CPU memory, a decoder context
 per clip (threads decode concurrently). It converts RGB8 with torch on the CPU (:class:`YuvToRgb`), whose thread pool
@@ -477,7 +482,10 @@ Reads decode each GOP of their frames once, and cache decoded images per camera,
   previous read of their thread (the next frame, or a later frame of the same GOP) are *sequential*: they also decode
   the rest of their GOP and cache, so that sequential readers decode each frame once. Other reads (backwards, jumps,
   the first read of a thread) are *random*: they decode the requested frames only, without caching.
-  :attr:`~VideoFrameCache.Parameters.Mode.ALWAYS` also caches the images random reads decode.
+  :attr:`~VideoFrameCache.Parameters.Mode.ALWAYS` also caches the images random reads decode. Sequential reads are
+  detected per thread: thread pools reading consecutive windows of a camera on different threads read randomly
+  (decoding GOPs again); read each camera's sequence on one thread (e.g., a thread per camera), or use
+  ``Mode.ALWAYS`` with a cache of the GOPs the threads read at a time.
 
 ``SequenceLoaderV4(..., video_cache_parameters=...)`` applies parameters to all its video cameras, and
 ``set_video_frame_cache(VideoFrameCache(parameters))`` of a video camera's ``video_storage`` (of the loader's sensor,
@@ -706,8 +714,8 @@ one packet per label; GOPs and B-frames are up to the encoder (the packets are t
 :class:`LabelVideoEncoder` checks the values against the schema before encoding (channels, kind of dtype, values
 outside of the range unless ``clip=True``) and the encoded video against the schema and the labels.
 ``store_labels`` raises for videos of another schema than the writer's (e.g., of another range of values: their values
-would read back wrong; other channels or dtype), for kept labels outside of the sequence time range (an explicit
-``keep``), and for videos of which it keeps no label.
+would read back wrong; other channels or dtype) and for kept labels outside of the sequence time range (an explicit
+``keep``). Videos of which it keeps no label are stored without labels, with a warning.
 
 Lossless labels are verified when encoded (``verify=True``, the default): ``encode`` decodes the encoded video once
 (with ``decoders``, by default the built-in decoder) and compares its codes with the codes of its input at valid
