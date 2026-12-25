@@ -100,26 +100,32 @@ class EncodedImage:
         *,
         form: ImageForm = ImageForm.RGB8,
     ) -> List[DecodedImage]:
-        """Returns the decoded images of images of one encoding, in their order, in a form (see :meth:`decode`).
+        """Returns the decoded images, in their order, in a form (see :meth:`decode`), decoded by one call of the
+        decoder (images of several encodings too, e.g. masks of PNG and JPEG images: the decoder is asked whether it
+        decodes each encoding first).
 
         Args:
-            images: The images, of one encoding
+            images: The images
             decoders: The image decoder (``"image"``), else the built-in one (:class:`PILImageDecoder`)
             form: The form of the decoded images
 
-        Raises :class:`UndecodableError` if the decoder doesn't decode the encoding of the images to the form.
+        Raises :class:`UndecodableError` if the decoder doesn't decode an encoding of the images to the form, and
+        RuntimeError if the decoder returns another number of images than it was given.
         """
         if not images:
             return []
         form = ImageForm(form)
         decoder = (decoders or {}).get("image") or EncodedImage._builtin_decoder()
-        encoding = images[0].encoding
-        if not (support := decoder.supports(encoding, form=form)):
-            raise UndecodableError(
-                f"The image decoder {decoder!r} doesn't decode {encoding.codec.value} images to {form.value}: "
-                f"{support.reason}"
-            )
-        return [DecodedImage(array, form=form, encoding=encoding) for array in decoder.decode_images(images, form=form)]
+        for encoding in dict.fromkeys(image.encoding for image in images):
+            if not (support := decoder.supports(encoding, form=form)):
+                raise UndecodableError(
+                    f"The image decoder {decoder!r} doesn't decode {encoding.codec.value} images to {form.value}: "
+                    f"{support.reason}"
+                )
+        arrays = decoder.decode_images(images, form=form)
+        if len(arrays) != len(images):
+            raise RuntimeError(f"The image decoder {decoder!r} returned {len(arrays)} images of {len(images)}")
+        return [DecodedImage(array, form=form, encoding=image.encoding) for array, image in zip(arrays, images)]
 
     @staticmethod
     @functools.lru_cache(maxsize=None)

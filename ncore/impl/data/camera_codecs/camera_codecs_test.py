@@ -20,7 +20,7 @@ import subprocess
 import sys
 
 from pathlib import Path
-from typing import Any, Dict, List, Tuple, cast
+from typing import Any, Dict, List, Sequence, Tuple, cast
 
 import numpy as np
 import PIL.Image as PILImage
@@ -135,6 +135,27 @@ def test_decoder_resolution() -> None:
     np.testing.assert_array_equal(native.to_numpy(), _decode(image))
     with pytest.raises(LookupError, match="doesn't decode png images"):
         image.decode({"image": _Decoder(ImageEncoding.Codec.JPEG, 1)})
+
+
+def test_decoding_images_of_several_encodings() -> None:
+    """Each encoding of the images is checked (not only the first one's), the decoded images carry their own image's
+    encoding, and decoders returning another number of images raise"""
+    png, jpeg = _encode(_pil_image("L"), "png"), _encode(_pil_image("L"), "jpeg")
+    with pytest.raises(LookupError, match="doesn't decode jpeg images"):
+        EncodedImage.decode_all([png, jpeg], {"image": _Decoder(ImageEncoding.Codec.PNG, 7)})
+    decoded = EncodedImage.decode_all([png, jpeg, png], {}, form=ImageForm.NATIVE)
+    assert [image.encoding.codec for image in decoded] == [
+        ImageEncoding.Codec.PNG,
+        ImageEncoding.Codec.JPEG,
+        ImageEncoding.Codec.PNG,
+    ]
+
+    class DroppingDecoder(_Decoder):
+        def decode_images(self, images: Sequence[EncodedImage], *, form: ImageForm) -> List[DLPackArray]:
+            return super().decode_images(images[1:], form=form)
+
+    with pytest.raises(RuntimeError, match="returned 1 images of 2"):
+        EncodedImage.decode_all([png, png], {"image": DroppingDecoder(ImageEncoding.Codec.PNG, 7)})
 
 
 @pytest.mark.parametrize("form", list(ImageForm))

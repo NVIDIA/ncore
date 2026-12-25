@@ -113,8 +113,9 @@ it as ``decoders=``; sensors take it as default for their reads:
    camera = loader.get_camera_sensor("camera_front", decoders=decoders)  # per sensor object, when getting it
 
 Encoded images held in memory (e.g., read with ``get_encoded_image``) decode the same way:
-``image.decode(decoders, form=...)`` (``EncodedImage.decode_all(images, decoders, form=...)`` for several images of one
-encoding; RGB8 by default).
+``image.decode(decoders, form=...)`` (``EncodedImage.decode_all(images, decoders, form=...)`` for several images, in one
+call of the decoder; RGB8 by default). Camera images read as RGB8; masks and labels are values, decode them in
+``ImageForm.NATIVE``.
 
 Per kind, the read's decoder takes precedence over the sensor's, which takes precedence over the built-in
 :class:`PILImageDecoder`. ``set_decoders`` changes the sensor object it is called on (and the reads of all code
