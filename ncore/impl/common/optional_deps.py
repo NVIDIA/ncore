@@ -56,11 +56,12 @@ class OptionalDependency:
     def reset(self) -> None:
         """Forgets the cached result of the import (e.g., in tests mocking imports)"""
         self._availability: Optional[Support] = None
-        self._error: Optional[ImportError] = None
+        self._error: Optional[Exception] = None
 
     def available(self) -> Support:
         """Returns whether the module imports, else why not (``requires <module>: pip install
-        nvidia-ncore[<extra>]``), without raising"""
+        nvidia-ncore[<extra>]``; installed modules failing to import with other errors, e.g. native modules without
+        their driver: ``requires <module>, which fails to import (<error>)``), without raising"""
         if self._availability is None:
             try:
                 importlib.import_module(self.module_name)
@@ -68,11 +69,16 @@ class OptionalDependency:
             except ImportError as error:
                 self._error = error
                 self._availability = Support.no(f"requires {self.module_name}: pip install nvidia-ncore[{self.extra}]")
+            except Exception as error:  # (installed, but failing to import, e.g., without its native libraries)
+                self._error = error
+                self._availability = Support.no(
+                    f"requires {self.module_name}, which fails to import ({type(error).__name__}: {error})"
+                )
         return self._availability
 
     def require(self, user: str) -> None:
         """Raises :class:`OptionalDependencyError` (``<user> requires <module>: pip install nvidia-ncore[<extra>]``,
-        chaining the original ImportError) unless the module is available
+        chaining the original error) unless the module is available
 
         Args:
             user: What requires it, the subject of the error message (e.g., "The PyAV video decoder")

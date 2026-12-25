@@ -79,6 +79,20 @@ class TestOptionalDependency(unittest.TestCase):
             Support.no(f"requires {_MISSING}: pip install nvidia-ncore[missing]"),
         )
 
+    def test_modules_failing_to_import(self) -> None:
+        """Installed modules failing to import with other errors (e.g., native modules without their driver) are not
+        available, naming the error, instead of raising from available()"""
+        failure = RuntimeError("no NVIDIA driver")
+        dependency = OptionalDependency(_MISSING, extra="missing")
+        with mock.patch.object(optional_deps.importlib, "import_module", side_effect=failure):
+            self.assertEqual(
+                dependency.available(),
+                Support.no(f"requires {_MISSING}, which fails to import (RuntimeError: no NVIDIA driver)"),
+            )
+            with self.assertRaises(OptionalDependencyError) as raised:
+                dependency.require("The test")
+        self.assertIs(raised.exception.__cause__, failure)
+
     def test_import_is_attempted_once(self) -> None:
         """The import is attempted once per instance, also of missing modules: later calls answer from the cache, until
         reset()"""
