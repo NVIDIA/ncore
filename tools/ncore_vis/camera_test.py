@@ -93,25 +93,25 @@ def test_video_camera_shown(tmp_path: Path) -> None:
 
 
 def test_video_camera_without_video_decoder(tmp_path: Path) -> None:
-    """Without a video decoder (the built-in one without the nvdec extra), video cameras are reported once and not
-    shown, image cameras still are"""
+    """Without a video decoder (the built-in one without the nvdec and pyav extras), video cameras are reported once
+    and not shown, image cameras still are"""
     import_module = optional_deps.importlib.import_module
 
-    def without_nvdec(name: str) -> Any:
-        if name == "PyNvVideoCodec":
-            raise ImportError("no nvdec extra")
+    def without_video_decoders(name: str) -> Any:
+        if name in ("PyNvVideoCodec", "av"):
+            raise ImportError(f"no {name}")
         return import_module(name)
 
-    decoders._builtin_video_decoder.cache_clear()
+    decoders.BUILTIN_VIDEO_DECODER.reset()
     try:
-        with mock.patch.object(optional_deps.importlib, "import_module", side_effect=without_nvdec):
+        with mock.patch.object(optional_deps.importlib, "import_module", side_effect=without_video_decoders):
             client = _show_cameras(tmp_path, None)
     finally:
-        decoders._builtin_video_decoder.cache_clear()
+        decoders.BUILTIN_VIDEO_DECODER.reset()
     assert sorted(_frustum_images(client)) == ["image_camera"]
     client.add_notification.assert_called_once()
     title, body = client.add_notification.call_args.args
-    assert "video_camera" in title and "nvidia-ncore[nvdec]" in body
+    assert "video_camera" in title and "nvidia-ncore[pyav]" in body and "nvidia-ncore[nvdec]" in body
 
 
 def test_video_camera_of_unsupported_encoding(tmp_path: Path) -> None:

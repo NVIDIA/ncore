@@ -43,8 +43,8 @@ from ncore.impl.data.types import DLPackArray
 
 
 class PyNvVideoCodecDecoder(VideoDecoder):
-    """Decodes video clips with NVDEC to RGB images [H, W, 3] uint8 (the built-in video decoder, see
-    :ref:`video_cameras`).
+    """Decodes video clips with NVDEC to RGB images [H, W, 3] uint8 (the built-in video decoder's choice where it decodes
+    the video, see :ref:`video_cameras`).
 
     Raises ImportError without the ``nvdec`` extra (``pip install nvidia-ncore[nvdec]``), RuntimeError without CUDA
     (e.g., CPU-only torch). Picklable (e.g., to spawned data loader workers): unpickled decoders start new NVDEC
@@ -151,6 +151,9 @@ class PyNvVideoCodecDecoder(VideoDecoder):
         TORCH.require("The NVDEC video decoder")
         import torch
 
+        # (before any CUDA call: CUDA calls fail in such processes)
+        if FORK_GUARD.is_forked():
+            return DecoderSupport.no(FORK_GUARD.FORKED_REASON)
         gpu = torch.cuda.current_device() if self._gpu is None else self._gpu
         key = (gpu, encoding.codec, encoding.chroma_format, encoding.bit_depth)
         with self._lock:

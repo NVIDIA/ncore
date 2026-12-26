@@ -2397,9 +2397,10 @@ class CameraSensorComponent:
                 generic_meta_data: Meta-data of each frame of the video in display order, as ``generic_data``
 
             The frames kept are the ones within ``keep`` of the frame timestamps, by default the sequence time range of
-            the writer. Raises ValueError for videos without frame timestamps (or with label timestamps / of labels),
-            kept frames outside of the sequence time range (naming the frame), videos of which no frame is kept (naming
-            the ranges), per-frame data of fewer / more entries than frames, and videos video cameras don't store (other
+            the writer. Videos of which no frame is kept (e.g., of sequences shorter than a frame) are stored as video
+            cameras without frames, with a warning naming the ranges. Raises ValueError for videos without frame
+            timestamps (or with label timestamps / of labels), kept frames outside of the sequence time range (naming
+            the frame), per-frame data of fewer / more entries than frames, and videos video cameras don't store (other
             than 4:2:0 video of 8, 10 or 12 bits).
             """
             interval = self._sequence_timestamp_interval_us
@@ -3481,10 +3482,10 @@ class CameraLabelsComponent:
                 generic_meta_data: Meta-data of each frame of the video in display order, one entry per frame (aligned
                     with the timestamps; entries of decode-only frames ignored), consumed lazily. None: none
 
-            Raises ValueError for videos without a label schema (not of ``LabelVideoEncoder``) or of another schema
-            than the writer's, without label timestamps, kept labels outside of the sequence time range (naming the
-            label), videos of which no label is kept (naming the ranges), meta-data of fewer / more entries than frames,
-            and videos not of the schema's format.
+            Videos of which no label is kept are stored without labels, with a warning naming the ranges. Raises
+            ValueError for videos without a label schema (not of ``LabelVideoEncoder``) or of another schema than the
+            writer's, without label timestamps, kept labels outside of the sequence time range (naming the label),
+            meta-data of fewer / more entries than frames, and videos not of the schema's format.
             """
             if video._label_schema is None:
                 raise ValueError(

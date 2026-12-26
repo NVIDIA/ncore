@@ -17,9 +17,13 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TypeVar
 
 from ncore.impl.data.types import DLPackArray
+
+
+#: The array type of a conversion (its input's: numpy arrays convert to numpy arrays, tensors to tensors)
+_Array = TypeVar("_Array", bound=DLPackArray)
 
 
 class NativeToRgb:
@@ -38,8 +42,9 @@ class NativeToRgb:
     """
 
     @staticmethod
-    def convert(array: DLPackArray) -> DLPackArray:
-        """Returns the RGB [H, W, 3] uint8 image of a native image [H, W, C] (numpy array or torch tensor)"""
+    def convert(array: _Array) -> _Array:
+        """Returns the RGB [H, W, 3] uint8 image of a native image [H, W, C], of its array type (numpy array or torch
+        tensor)"""
         # Indexing and dtypes of numpy arrays and torch tensors alike
         image: Any = array
         shape = tuple(int(size) for size in image.shape)

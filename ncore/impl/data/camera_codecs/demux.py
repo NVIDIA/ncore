@@ -28,6 +28,7 @@ from typing import Any, Callable, Iterator, List, Optional, Tuple
 import numpy as np
 
 from ncore.impl.common.optional_deps import NVDEC, PYAV, OptionalDependencyError
+from ncore.impl.common.support import Support
 from ncore.impl.data.camera_codecs.video import EncodedVideo, VideoEncoding, VideoPacket
 
 
@@ -37,20 +38,31 @@ _Packet = Tuple[Callable[[], bytes], bool, Optional[int]]
 
 
 def demux_file(path: str) -> EncodedVideo:
-    """The encoded video of a local container file (see :meth:`EncodedVideo.create`)"""
-    if NVDEC.available():
+    """The encoded video of a local container file (see :meth:`EncodedVideo.create`): with PyNvVideoCodec's demuxer if
+    it is usable, else with PyAV's"""
+    if nv_demuxer := _NvDemuxer.availability():
         return _DemuxedFile(path, _NvDemuxer()).video()
     if PYAV.available():
         return _DemuxedFile(path, _PyAvDemuxer()).video()
     raise OptionalDependencyError(
         f"Demuxing videos requires PyNvVideoCodec or PyAV: pip install nvidia-ncore[nvdec] or nvidia-ncore[pyav] "
-        f"({NVDEC.available().reason}; {PYAV.available().reason})",
+        f"({nv_demuxer.reason}; {PYAV.available().reason})",
         name=PYAV.module_name,
     )
 
 
 class _NvDemuxer:
     """PyNvVideoCodec's demuxer"""
+
+    @staticmethod
+    def availability() -> Support:
+        """Whether PyNvVideoCodec's demuxer is usable: the module imports (e.g., not without the NVIDIA driver, whose
+        libraries it loads on import) and has the demuxer (builds of it may leave it out)"""
+        if not (available := NVDEC.available()):
+            return available
+        if not hasattr(NVDEC.module(), "CreateDemuxer"):
+            return Support.no("the installed PyNvVideoCodec has no demuxer (CreateDemuxer)")
+        return Support.yes()
 
     #: The codecs of PyNvVideoCodec's codec ids (cudaVideoCodec member names)
     _CODECS = {"H264": VideoEncoding.Codec.H264, "HEVC": VideoEncoding.Codec.HEVC, "AV1": VideoEncoding.Codec.AV1}

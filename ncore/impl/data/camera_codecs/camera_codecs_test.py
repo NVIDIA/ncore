@@ -20,7 +20,7 @@ import subprocess
 import sys
 
 from pathlib import Path
-from typing import Any, Dict, List, Tuple, cast
+from typing import Any, Dict, List, Sequence, Tuple, cast
 
 import numpy as np
 import PIL.Image as PILImage
@@ -30,7 +30,7 @@ import torch
 from typing_extensions import assert_type
 
 from ncore.impl.data.camera_codecs.decoded_images import DecodedImage
-from ncore.impl.data.camera_codecs.decoders import ImageForm
+from ncore.impl.data.camera_codecs.decoders import DecoderSupport, ImageForm
 from ncore.impl.data.camera_codecs.image import EncodedImage, ImageEncoding
 from ncore.impl.data.camera_codecs.native import NativeToRgb
 from ncore.impl.data.camera_codecs.pil import PILImageDecoder
@@ -135,6 +135,27 @@ def test_decoder_resolution() -> None:
     np.testing.assert_array_equal(native.to_numpy(), _decode(image))
     with pytest.raises(LookupError, match="doesn't decode png images"):
         image.decode({"image": _Decoder(ImageEncoding.Codec.JPEG, 1)})
+
+
+def test_decoding_images_of_several_encodings() -> None:
+    """Each encoding of the images is checked (not only the first one's), the decoded images carry their own image's
+    encoding, and decoders returning another number of images raise"""
+    png, jpeg = _encode(_pil_image("L"), "png"), _encode(_pil_image("L"), "jpeg")
+    with pytest.raises(LookupError, match="doesn't decode jpeg images"):
+        EncodedImage.decode_all([png, jpeg], {"image": _Decoder(ImageEncoding.Codec.PNG, 7)})
+    decoded = EncodedImage.decode_all([png, jpeg, png], {}, form=ImageForm.NATIVE)
+    assert [image.encoding.codec for image in decoded] == [
+        ImageEncoding.Codec.PNG,
+        ImageEncoding.Codec.JPEG,
+        ImageEncoding.Codec.PNG,
+    ]
+
+    class DroppingDecoder(_Decoder):
+        def decode_images(self, images: Sequence[EncodedImage], *, form: ImageForm) -> List[DLPackArray]:
+            return super().decode_images(images[1:], form=form)
+
+    with pytest.raises(RuntimeError, match="returned 1 images of 2"):
+        EncodedImage.decode_all([png, png], {"image": DroppingDecoder(ImageEncoding.Codec.PNG, 7)})
 
 
 @pytest.mark.parametrize("form", list(ImageForm))
@@ -508,7 +529,7 @@ try:
     loader.get_camera_sensor("video_camera", decoders={"video": pyav}).get_image(0)
 except UndecodableError as error:
     results["pyav"].append(str(error))
-try:  # the built-in video decoder (NVDEC) needs torch as well: unavailable
+try:  # the built-in video decoder: NVDEC needs torch, PyAV's RGB8 too
     loader.get_camera_sensor("video_camera").get_image(0)
 except UndecodableError as error:
     results["builtin"] = str(error)
@@ -546,8 +567,8 @@ def test_without_torch(tmp_path: Path) -> None:
     supported, reason, error = results["pyav"]
     assert not supported and reason == f"YUV to RGB conversion {hint}" and error.endswith(reason), results
     assert results["yuv"] == f"YUV to RGB conversion {hint}", results
-    assert results["builtin"].startswith("No video decoder (the built-in one is unavailable: "), results
-    assert "requires" in results["builtin"] and "pip install nvidia-ncore[" in results["builtin"], results
+    assert "the built-in video decoder" in results["builtin"], results
+    assert f"PyAV: YUV to RGB conversion {hint}" in results["builtin"], results
 
 
 @pytest.mark.parametrize("mode", ["L", "LA", "RGB", "RGBA", "P", "I;16", "CMYK"])
@@ -599,3 +620,30 @@ def test_conversions_are_methods() -> None:
     assert np.asarray(NativeToRgb.convert(gray)).shape == (2, 3, 3)
     assert isinstance(inspect.getattr_static(NativeToRgb, "convert"), staticmethod)
     assert all("__call__" not in vars(conversion) for conversion in (NativeToRgb, YuvToRgb))
+
+
+class _NumpyImageDecoder:
+    """A decoder annotated with its own array type (numpy), as decoders implementing the protocol structurally are"""
+
+    def supports(self, encoding: ImageEncoding, *, form: ImageForm) -> DecoderSupport:
+        return DecoderSupport.yes()
+
+    def decode_images(self, images: Sequence[EncodedImage], *, form: ImageForm) -> List[np.ndarray]:
+        native = [np.zeros((2, 3, 1), dtype=np.uint8) for _ in images]
+        return native if form is ImageForm.NATIVE else [NativeToRgb.convert(image) for image in native]
+
+
+def test_decoders_of_numpy_arrays_type_check() -> None:
+    """Decoders returning lists of numpy arrays are image decoders (type-checked by the build: the protocol returns a
+    covariant Sequence), and NativeToRgb.convert keeps the array type (numpy in, numpy out; tensors likewise)"""
+    from ncore.impl.data.camera_codecs.decoders import CameraDecoders
+    from ncore.impl.data.camera_codecs.image import ImageDecoder
+
+    decoder: ImageDecoder = _NumpyImageDecoder()
+    decoders: CameraDecoders = {"image": _NumpyImageDecoder()}
+    image = _encode(_pil_image("L"), "png")
+    assert image.decode(decoders).shape == (2, 3, 3) and decoder.supports(image.encoding, form=ImageForm.RGB8)
+    gray: np.ndarray = np.zeros((2, 3, 1), dtype=np.uint8)
+    tensor: torch.Tensor = torch.from_numpy(gray)
+    assert assert_type(NativeToRgb.convert(gray), np.ndarray).shape == (2, 3, 3)
+    assert assert_type(NativeToRgb.convert(tensor), torch.Tensor).shape == (2, 3, 3)

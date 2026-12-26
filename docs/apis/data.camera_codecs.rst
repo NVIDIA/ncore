@@ -113,8 +113,9 @@ it as ``decoders=``; sensors take it as default for their reads:
    camera = loader.get_camera_sensor("camera_front", decoders=decoders)  # per sensor object, when getting it
 
 Encoded images held in memory (e.g., read with ``get_encoded_image``) decode the same way:
-``image.decode(decoders, form=...)`` (``EncodedImage.decode_all(images, decoders, form=...)`` for several images of one
-encoding; RGB8 by default).
+``image.decode(decoders, form=...)`` (``EncodedImage.decode_all(images, decoders, form=...)`` for several images, in one
+call of the decoder; RGB8 by default). Camera images read as RGB8; masks and labels are values, decode them in
+``ImageForm.NATIVE``.
 
 Per kind, the read's decoder takes precedence over the sensor's, which takes precedence over the built-in
 :class:`PILImageDecoder`. ``set_decoders`` changes the sensor object it is called on (and the reads of all code
@@ -173,8 +174,9 @@ A decoder returns the requested form: NATIVE the decoded values, without convert
 palette images to colours, or dropping transparency, as OpenCV's ``imdecode`` does), and RGB8 its NATIVE image
 converted by :class:`NativeToRgb` (one line). Since reads raise UndecodableError for encodings a decoder doesn't
 support, a decoder for the camera images of a sequence handles masks and labels as well: delegate the images it doesn't
-decode to :class:`PILImageDecoder`, the reference of the decoded values. E.g., JPEG camera images decoded on the GPU,
-everything else with Pillow:
+decode to :class:`PILImageDecoder`, the reference of the decoded values. Decoders return any sequence of their array
+type (e.g., ``List[np.ndarray]``: the protocols return ``Sequence[DLPackArray]``), and :class:`NativeToRgb` returns the
+array type it is given. E.g., JPEG camera images decoded on the GPU, everything else with Pillow:
 
 .. code-block:: python
 
@@ -279,8 +281,10 @@ and the number of frames are checked as the packets are stored.
 
 Frames are kept only if their start and end lie in ``keep``, a :class:`~ncore.geometry.HalfClosedInterval` (the default,
 None: the sequence time range of the writer storing the video); frames straddling its bounds are decode-only.
-``store_video`` raises for kept frames outside of the sequence time range (an explicit ``keep``), naming the frame, and
-for videos of which no frame is kept, naming the ranges (e.g., timestamps in nanoseconds). Stored timestamps are uint64, as readers return them (``frames_timestamps_us``).
+``store_video`` raises for kept frames outside of the sequence time range (an explicit ``keep``), naming the frame.
+Videos of which no frame is kept (e.g., of sequences shorter than a frame, or recordings starting after the sequence
+ends) are stored as video cameras without frames, as image cameras without frames are, with a warning naming the ranges
+(e.g., of timestamps in nanoseconds). Stored timestamps are uint64, as readers return them (``frames_timestamps_us``).
 ``generic_data`` / ``generic_meta_data`` are iterables of one entry per frame of the video in display order (aligned with
 the frame timestamps; entries of decode-only frames are ignored), consumed lazily as the GOPs are stored, as the
 packets: recordings don't need to fit into memory. Streams stating another colour
@@ -393,9 +397,10 @@ reordering to display order assign the timestamps they were given in increasing 
 Images of decode-only packets are decoded, but not returned. Decoders may stop once the wanted images are out (the
 built-in ones do).
 
-Without a configured video decoder, reads use :class:`PyNvVideoCodecDecoder` if it is installed. Without a decoder (or
-with one not decoding the camera's video), reads raise :class:`UndecodableError` naming why (the unavailable built-in
-decoder's error, or the decoder's reason).
+Without a configured video decoder, reads use the built-in video decoder: :class:`PyNvVideoCodecDecoder` where it
+decodes the camera's video in the process, else :class:`PyAVDecoder` (see below). Without a decoder (or with one not
+decoding the camera's video), reads raise :class:`UndecodableError` naming why (the reasons of the built-in decoders,
+or the decoder's reason).
 
 The Built-in Decoders
 ~~~~~~~~~~~~~~~~~~~~~
@@ -403,11 +408,18 @@ The Built-in Decoders
 NCore has two video decoders:
 
 - :class:`PyNvVideoCodecDecoder` decodes on the GPU with NVDEC (``pip install nvidia-ncore[nvdec]``, CUDA required):
-  the default video decoder, the fast choice on GPU machines;
+  the fast choice on GPU machines;
 - :class:`PyAVDecoder` decodes on the CPU with PyAV, i.e., FFmpeg (``pip install nvidia-ncore[pyav]``): for machines
   without NVDEC, videos NVDEC doesn't decode (see the table above), and processes forked after the parent used CUDA
-  (e.g., data loader workers with the ``fork`` start method; other fork-based pools: see below). Configure it
-  explicitly:
+  (e.g., data loader workers with the ``fork`` start method; other fork-based pools: see below).
+
+Reads without a configured video decoder decode each video with NVDEC where it decodes it in the process (the
+``nvdec`` extra installed, CUDA available, not a process forked after its parent used CUDA, the GPU decoding the
+video's codec, format and size), else with PyAV (the ``pyav`` extra installed). The decoders are created on first use
+in each process (also in forked data loader workers, which then decode with PyAV); both return images in CPU memory.
+Install both extras to decode on GPUs where possible and on the CPU elsewhere. Configure a decoder explicitly to
+always decode with it (e.g., ``PyNvVideoCodecDecoder(device_output=True)`` for images in GPU memory, or PyAV to keep
+GPUs free for training):
 
 .. code-block:: python
 
@@ -415,8 +427,11 @@ NCore has two video decoders:
 
 :class:`PyNvVideoCodecDecoder` decodes on the current CUDA device (``gpu=`` for a fixed one) to RGB images in CPU
 memory (``device_output=True``: GPU memory). Threads sharing it decode concurrently, in up to ``max_sessions`` NVDEC
-sessions (default 8) per GPU and stream format. Processes forked after their parent used CUDA can't decode on the GPU:
-use the ``spawn`` / ``forkserver`` start methods, or :class:`PyAVDecoder` there.
+sessions (default 8) per GPU and stream format. Processes forked after their parent used CUDA can't decode on the GPU
+(the built-in decoder decodes with PyAV there): use the ``spawn`` / ``forkserver`` start methods, or
+:class:`PyAVDecoder`. The forkserver imports the main module in its server process by default: if importing it
+initializes CUDA (e.g., a training script using CUDA at import), the server and its workers are forked after CUDA use
+again; ``multiprocessing.set_forkserver_preload([])`` before starting workers avoids it.
 
 :class:`PyAVDecoder` decodes the clip's packets directly (no demuxer) to RGB images in CPU memory, a decoder context
 per clip (threads decode concurrently). It converts RGB8 with torch on the CPU (:class:`YuvToRgb`), whose thread pool
@@ -467,7 +482,10 @@ Reads decode each GOP of their frames once, and cache decoded images per camera,
   previous read of their thread (the next frame, or a later frame of the same GOP) are *sequential*: they also decode
   the rest of their GOP and cache, so that sequential readers decode each frame once. Other reads (backwards, jumps,
   the first read of a thread) are *random*: they decode the requested frames only, without caching.
-  :attr:`~VideoFrameCache.Parameters.Mode.ALWAYS` also caches the images random reads decode.
+  :attr:`~VideoFrameCache.Parameters.Mode.ALWAYS` also caches the images random reads decode. Sequential reads are
+  detected per thread: thread pools reading consecutive windows of a camera on different threads read randomly
+  (decoding GOPs again); read each camera's sequence on one thread (e.g., a thread per camera), or use
+  ``Mode.ALWAYS`` with a cache of the GOPs the threads read at a time.
 
 ``SequenceLoaderV4(..., video_cache_parameters=...)`` applies parameters to all its video cameras, and
 ``set_video_frame_cache(VideoFrameCache(parameters))`` of a video camera's ``video_storage`` (of the loader's sensor,
@@ -696,14 +714,14 @@ one packet per label; GOPs and B-frames are up to the encoder (the packets are t
 :class:`LabelVideoEncoder` checks the values against the schema before encoding (channels, kind of dtype, values
 outside of the range unless ``clip=True``) and the encoded video against the schema and the labels.
 ``store_labels`` raises for videos of another schema than the writer's (e.g., of another range of values: their values
-would read back wrong; other channels or dtype), for kept labels outside of the sequence time range (an explicit
-``keep``), and for videos of which it keeps no label.
+would read back wrong; other channels or dtype) and for kept labels outside of the sequence time range (an explicit
+``keep``). Videos of which it keeps no label are stored without labels, with a warning.
 
 Lossless labels are verified when encoded (``verify=True``, the default): ``encode`` decodes the encoded video once
 (with ``decoders``, by default the built-in decoder) and compares its codes with the codes of its input at valid
-pixels, and raises on any difference (e.g., of an encoder ignoring ``lossless``). Lossy labels aren't verified. The
-built-in decoder (NVDEC) decodes no HEVC below 144x144 and no monochrome HEVC: verify such labels with
-``decoders={"video": PyAVDecoder()}``. The
+pixels, and raises on any difference (e.g., of an encoder ignoring ``lossless``). Lossy labels aren't verified. NVDEC
+decodes no HEVC below 144x144 and no monochrome HEVC: the built-in decoder verifies such labels with PyAV (the ``pyav``
+extra). The
 verification reads the video's packets and storing reads them again: encoders of lossless labels return a container
 file or an :class:`EncodedVideo` of a re-iterable packet source (a sequence, or a callable returning the packets);
 videos of one-shot iterators raise (nothing is buffered), unless ``verify=False``.
@@ -792,8 +810,8 @@ Reading
 
 Label reads decode the video GOP-wise with the video decoder (frames sharing a GOP are decoded together and cached,
 as for video cameras, see `Frame Cache`_) to the decoded codes (:attr:`ImageForm.NATIVE`) and map them to the label
-values on the decoder's device: numpy arrays of CPU decoders and of the built-in decoder (``PyNvVideoCodecDecoder()``,
-which decodes on the GPU and returns CPU memory), torch tensors only of decoders returning GPU tensors
+values on the decoder's device: numpy arrays of CPU decoders and of the built-in decoder (NVDEC or PyAV, both returning
+CPU memory), torch tensors only of decoders returning GPU tensors
 (``PyNvVideoCodecDecoder(device_output=True)``), for ``get_data`` and ``get_labels_data`` alike (typed as
 ``DLPackArray``: ``np.asarray(...)`` of CPU arrays, ``torch.from_dlpack(...)`` of either). Invalid pixels are
 ``fill`` (default: the schema's ``fill_value``); ``fill`` applies to labels stored as video only (raw and image-encoded

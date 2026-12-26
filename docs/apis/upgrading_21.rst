@@ -49,7 +49,13 @@ and labels). The image reads of NCore 20.1 are removed:
      - ``get_camera_mask(...)`` (``_async``) / ``get_camera_masks(...)``, each ``.to_pil_image()``; as stored:
        ``get_camera_encoded_mask(s)``
 
-Masks are read as their stored values (NATIVE, e.g. palette masks as indices). RGB8 reads of images without an RGB
+Masks are read as their stored values (NATIVE, e.g. palette masks as indices), so ``to_pil_image()`` of masks is not
+NCore 20.1's mask image: bilevel masks (stored as 1-bit PNGs) read as 0 / 1 (NCore 20.1: mode ``"1"``, 0 / 255 when
+converted to ``"L"``), palette masks as their indices without the palette (NCore 20.1: mode ``"P"``). Code resizing
+or thresholding the 20.1 images opens the stored image instead, the exact 20.1 image:
+``PIL.Image.open(io.BytesIO(camera.get_encoded_masks()[name].data))``. Implementations of ``get_masks`` decode in
+NATIVE (``encoded_mask.decode(decoders, form=ImageForm.NATIVE)``: ``decode()`` defaults to RGB8, the form of camera
+images). RGB8 reads of images without an RGB
 conversion (e.g., 16-bit or palette images) raise ValueError: read them as NATIVE. Images stored in formats outside
 :class:`~ncore.data.camera_codecs.ImageEncoding.Codec` don't decode; camera writers reject them and store aliases
 normalized (e.g., ``"jpg"`` as ``"jpeg"``).
@@ -59,7 +65,7 @@ Video Cameras
 
 Video cameras (new) store the video bitstream of their recording (H.264 / HEVC / AV1, without re-encoding, see
 :ref:`video_cameras`), next to image cameras storing an encoded image per frame. Both are instances of the ``cameras``
-component (see `One Camera Component`_). Reading video cameras needs a video decoder: the ``nvdec`` (GPU) or ``pyav``
+component (see `One Camera Component`_). Reading video cameras needs a video decoder: the ``nvdec`` (GPU) and / or ``pyav``
 (CPU) extra (see :ref:`installation`). The PAI converter stores cameras as video cameras with ``--camera-format
 video``, see :ref:`pai_data_conversions`.
 
@@ -187,6 +193,9 @@ Implementing the Protocols
   ``get_mask_images``, ...). Subclasses of ``ImageCameraSensorProtocol`` / ``VideoCameraSensorProtocol`` inherit
   ``kind`` and the None storage of the other kind; structural implementations declare them, as properties: ``kind``
   returning ``Literal[CameraKind.IMAGE]`` (or ``VIDEO``) and the other storage returning None.
+* Video camera storages (``VideoCameraStorageProtocol``) implement ``encoding``, ``video_data_digest``,
+  ``get_encoded_video_clips``, ``group_by_clip`` (frame indices) and the frame cache (``video_frame_cache``,
+  ``set_video_frame_cache``), so code typed by the protocols shares caches without casts to the V4 classes.
 * ``kind`` and the storages must be properties, not attributes (type checkers reject attributes narrowed by the kind
   protocols).
 * mypy before 2.0 rejects classes deriving from a shared camera base class and a kind protocol (e.g.,
@@ -268,8 +277,9 @@ Decoders
 Decoded reads (camera images, masks, image-encoded labels, video frames) decode with the decoder of the camera's kind
 of a :class:`~ncore.data.camera_codecs.CameraDecoders` dict: per read (``decoders=`` of the reads), per sensor
 (``get_camera_sensor(..., decoders=...)``, ``set_decoders``), else the built-in ones
-(:class:`~ncore.data.camera_codecs.PILImageDecoder` for images, :class:`~ncore.data.camera_codecs.PyNvVideoCodecDecoder`
-for videos; :class:`~ncore.data.camera_codecs.PyAVDecoder` decodes videos on the CPU). See :ref:`camera_codecs`.
+(:class:`~ncore.data.camera_codecs.PILImageDecoder` for images; for videos
+:class:`~ncore.data.camera_codecs.PyNvVideoCodecDecoder` where it decodes the video in the process, else
+:class:`~ncore.data.camera_codecs.PyAVDecoder` on the CPU). See :ref:`camera_codecs`.
 
 * Custom decoders implement :class:`~ncore.data.camera_codecs.ImageDecoder` /
   :class:`~ncore.data.camera_codecs.VideoDecoder`: ``supports(encoding, *, form)`` returns a

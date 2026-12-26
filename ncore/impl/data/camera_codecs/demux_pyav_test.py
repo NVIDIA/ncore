@@ -17,6 +17,8 @@
 packets of the test data's annexb reference stream, as ``ffmpeg -c copy -bsf:v hevc_mp4toannexb`` writes it"""
 
 import os
+import types
+import unittest.mock
 
 import numpy as np
 import pytest
@@ -58,3 +60,31 @@ def test_pyav_demux_of_the_fixtures(container: str) -> None:
     assert video.encoding == VideoEncoding.parse(video.encoding.codec, fixture["codec_config"].tobytes())
     assert [p.display_rank for p in packets] == list(fixture["packet_display_ranks"])
     assert [p.is_keyframe for p in packets] == list(fixture["packet_keyframes"])
+
+
+@pytest.mark.parametrize(
+    "pynvvideocodec",
+    [
+        pytest.param(RuntimeError("no NVIDIA driver"), id="failing-import"),
+        pytest.param(types.ModuleType("stub"), id="no-demuxer"),
+    ],
+)
+def test_unusable_pynvvideocodec_falls_back_to_pyav(pynvvideocodec: object) -> None:
+    """PyNvVideoCodec installed but unusable (failing to import without the NVIDIA driver, or a build without the
+    demuxer) demuxes with PyAV"""
+    import_module = optional_deps.importlib.import_module
+
+    def imported(name: str) -> object:
+        if name != "PyNvVideoCodec":
+            return import_module(name)
+        if isinstance(pynvvideocodec, Exception):
+            raise pynvvideocodec
+        return pynvvideocodec
+
+    optional_deps.NVDEC.reset()
+    try:
+        with unittest.mock.patch.object(optional_deps.importlib, "import_module", side_effect=imported):
+            video = EncodedVideo.create(_testdata("h264_bframes.mp4"))
+            assert video.encoding.codec is VideoEncoding.Codec.H264 and len(list(video.packets())) > 0
+    finally:
+        optional_deps.NVDEC.reset()

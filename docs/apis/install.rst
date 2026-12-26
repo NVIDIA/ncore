@@ -39,8 +39,11 @@ Extras install optional dependencies:
 The video decoders of video cameras (see :ref:`video_cameras`):
 
 - ``nvdec``: the GPU decoder (NVDEC via `PyNvVideoCodec <https://pypi.org/project/PyNvVideoCodec>`_, an NVIDIA GPU and
-  Python 3.10 or above), the default video decoder;
+  Python 3.10 or above);
 - ``pyav``: the CPU decoder (`PyAV <https://pypi.org/project/av>`_, i.e., FFmpeg; ``av>=12``).
+
+Reads decode with NVDEC where it decodes the video, else with PyAV: install both to decode on GPUs where possible and
+on the CPU elsewhere (e.g., machines without GPUs, data loader workers forked after CUDA use).
 
 Either one demuxes container files for writing video cameras (``EncodedVideo.create``, no GPU needed).
 
