@@ -43,7 +43,7 @@ from ncore.impl.data.camera_codecs.testing import (
     FakeVideoDecoder,
     write_image_and_video_camera_sequence,
 )
-from ncore.impl.data.camera_codecs.video import EncodedVideoClip, VideoEncoding, VideoPacket
+from ncore.impl.data.camera_codecs.video import EncodedVideo, EncodedVideoClip, VideoEncoding, VideoPacket
 from ncore.impl.data.camera_codecs.video_frames import VideoFrameCache
 from ncore.impl.data.types import DLPackArray, IdealPinholeCameraModelParameters, ShutterType
 from ncore.impl.data.v4.compat import SequenceLoaderV4
@@ -395,6 +395,48 @@ def test_video_storage_protocol_shares_caches_and_groups_clips(loader: SequenceL
         assert _share_cache_by_protocol(fresh, cache, decoder) == 10
     assert [clip.wanted_frame_indices for clip in decoder.clips] == [(1,)]  # decoded by the first loader only
     assert _group_by_clip(loader, [4, 0, 5]) == [[1], [0, 2]]
+
+
+def test_cameras_without_frames(tmp_path: Path) -> None:
+    """Sequences shorter than a frame have cameras without frames: video cameras keeping no frame (store_video) are
+    stored empty, as image cameras without frames, and both read as cameras without frames through the loader"""
+    writer = SequenceComponentGroupsWriter(UPath(tmp_path), "seq", "seq", HalfClosedInterval(0, 500), {})
+    poses = writer.register_component_writer(PosesComponent.Writer, "default")
+    poses.store_dynamic_pose("rig", "world", np.stack([np.eye(4)] * 2), np.array([0, 499], dtype=np.uint64))
+    intrinsics = writer.register_component_writer(IntrinsicsComponent.Writer, "default")
+    for camera_id in ("image_camera", "video_camera"):
+        poses.store_static_pose(camera_id, "rig", np.eye(4, dtype=np.float32))
+        intrinsics.store_camera_intrinsics(
+            camera_id,
+            IdealPinholeCameraModelParameters(
+                resolution=np.array([8, 4], dtype=np.uint64),
+                shutter_type=ShutterType.GLOBAL,
+                principal_point=np.array([4.0, 2.0], dtype=np.float32),
+                focal_length=np.array([4.0, 4.0], dtype=np.float32),
+            ),
+        )
+    writer.register_component_writer(CameraSensorComponent.ImageWriter, "image_camera")
+    # Frames of 1 ms readout: none lies within the 0.5 ms sequence
+    packets = [VideoPacket(b"p%d" % rank, rank == 0, rank) for rank in range(3)]
+    video = EncodedVideo.of_packets(packets, codec_config=CONFIG).with_frame_timestamps(
+        np.array([[rank * 1_000, rank * 1_000 + 1_000] for rank in range(3)], dtype=np.int64)
+    )
+    writer.register_component_writer(CameraSensorComponent.VideoWriter, "video_camera").store_video(video)
+    loader = SequenceLoaderV4(
+        SequenceComponentGroupsReader(writer.finalize()),
+        masks_component_group_name=None,
+        cuboids_component_group_name=None,
+    )
+    assert sorted(loader.camera_ids) == ["image_camera", "video_camera"]
+    assert loader.get_camera_kind("video_camera") is compat.CameraKind.VIDEO
+    for camera_id in loader.camera_ids:
+        camera = loader.get_camera_sensor(camera_id)
+        assert camera.frames_count == 0 and camera.frames_timestamps_us.shape == (0, 2)
+        assert camera.get_images([]) == []
+        with pytest.raises(IndexError):
+            camera.get_image(0)
+    video_storage = _video_camera(loader).video_storage
+    assert video_storage.group_by_clip([]) == [] and video_storage.get_encoded_video_clips([]) == []
 
 
 CameraKind = compat.CameraKind

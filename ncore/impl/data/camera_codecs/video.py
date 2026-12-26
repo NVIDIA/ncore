@@ -22,6 +22,7 @@ import collections.abc
 import dataclasses
 import enum
 import itertools
+import logging
 import os
 
 from dataclasses import dataclass, field
@@ -50,6 +51,9 @@ from ncore.impl.data.camera_codecs import bitstream, video_formats
 from ncore.impl.data.camera_codecs.support import DecoderSupport, ImageForm
 from ncore.impl.data.json_types import JsonDocument
 from ncore.impl.data.types import DLPackArray, LabelSchema
+
+
+_logger = logging.getLogger(__name__)
 
 
 if TYPE_CHECKING:
@@ -512,8 +516,8 @@ class EncodedVideo:
     ) -> List[Optional[npt.NDArray[np.uint64]]]:
         """The timestamps [2] uint64 of the frames in display order to store (None per decode-only frame): of the
         frames whose start and end lie in ``keep`` (None: the sequence time range). ValueError without timestamps of
-        the kind, for kept frames ending before they start, and if no frame is kept
-        (naming the ranges: e.g., timestamps in nanoseconds)."""
+        the kind and for kept frames ending before they start. Videos keeping no frame are stored empty (e.g., of
+        sequences shorter than a frame), with a warning naming the ranges (e.g., of timestamps in nanoseconds)."""
         timestamps = self._frame_timestamps_us
         if timestamps is None:
             raise ValueError(f"The video has no {kind.noun} timestamps: attach them with {kind.value}()")
@@ -539,9 +543,10 @@ class EncodedVideo:
             rows.append(np.array([start, end], dtype=np.uint64))
         if all(row is None for row in rows):
             span = f"[{int(timestamps.min())}, {int(timestamps.max())}]" if len(timestamps) else "none"
-            raise ValueError(
-                f"No {kind.noun} of the video is kept: its timestamps span {span}, keep is {keep} (the sequence time "
-                f"range {sequence_range}{'' if self._keep is None else ', keep given'}; timestamps in microseconds?)"
+            _logger.warning(
+                f"No {kind.noun} of the video is kept, it is stored without {kind.noun}s: its timestamps span {span}, "
+                f"keep is {keep} (the sequence time range {sequence_range}{'' if self._keep is None else ', keep given'}"
+                "; timestamps in microseconds?)"
             )
         return rows
 

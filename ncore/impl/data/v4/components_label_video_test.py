@@ -1174,8 +1174,10 @@ def test_label_timestamps_keep() -> None:
         video.with_label_timestamps(shifted, keep=(0, 10**6))  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError, match="Label 0 \\(display order\\) has a negative timestamp -99000"):
         _stored_labels(schema, video.with_label_timestamps(shifted, keep=HalfClosedInterval(-(10**6), 10**6)))
-    with pytest.raises(ValueError, match=r"No label of the video is kept: its timestamps span \[1000000, 234331000\]"):
-        _stored_labels(schema, video.with_label_timestamps(np.array(TIMESTAMPS) * 1000))
+    # A store keeping no label stores empty labels (with a warning naming the ranges)
+    reader, directory = _stored_labels(schema, video.with_label_timestamps(np.array(TIMESTAMPS) * 1000))
+    with directory:
+        assert len(reader.timestamps_us) == 0 and reader.get_labels_data([]) == []
 
 
 def test_attach() -> None:

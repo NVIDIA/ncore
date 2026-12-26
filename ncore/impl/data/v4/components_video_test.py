@@ -751,16 +751,29 @@ def test_frame_timestamps_keep_the_sequence_by_default() -> None:
         _store_stream(negative, HalfClosedInterval(0, 10**6))
 
 
-def test_stores_keeping_no_frame_raise() -> None:
-    """A store keeping no frame raises, naming the video's timestamps and the kept range (e.g., nanoseconds)"""
+def test_stores_keeping_no_frame_store_empty_cameras(caplog: pytest.LogCaptureFixture) -> None:
+    """A store keeping no frame (e.g., of a sequence shorter than a frame) stores an empty video camera, with a warning
+    naming the video's timestamps and the kept range (e.g., nanoseconds); the empty camera reads as one without frames"""
     nanoseconds = _video_of_frames().with_frame_timestamps(STREAM_TIMESTAMPS * 1_000_000)
-    with pytest.raises(
-        ValueError, match=r"No frame of the video is kept: its timestamps span \[0, 16500000000\], keep"
-    ):
-        _store_stream(nanoseconds, HalfClosedInterval(0, 10**6))
+    with caplog.at_level(logging.WARNING):
+        reader = _store_stream(nanoseconds, HalfClosedInterval(0, 10**6))
+    assert "No frame of the video is kept, it is stored without frames: its timestamps span [0, 16500000000]" in (
+        caplog.text
+    )
+    assert reader.kind is CameraKind.VIDEO and reader.frames_count == 0
+    assert reader.frames_timestamps_us.shape == (0, 2)
+    video = reader.video_storage
+    assert video is not None
+    assert video.encoding == _video_of_frames().encoding and len(video.video_data_digest) == 64
+    assert video.group_by_clip([]) == [] and video.get_encoded_video_clips([]) == []
+    assert reader.get_images([]) == []
+    with pytest.raises(KeyError):
+        reader.get_images([0])
+    caplog.clear()
     outside = _video_of_frames().with_frame_timestamps(STREAM_TIMESTAMPS, keep=HalfClosedInterval(10**6, 2 * 10**6))
-    with pytest.raises(ValueError, match="No frame of the video is kept.*keep given"):
-        _store_stream(outside, HalfClosedInterval(0, 10**7))
+    with caplog.at_level(logging.WARNING):
+        assert _store_stream(outside, HalfClosedInterval(0, 10**7)).frames_count == 0
+    assert "keep given" in caplog.text
 
 
 def test_keep_is_a_half_closed_interval() -> None:
